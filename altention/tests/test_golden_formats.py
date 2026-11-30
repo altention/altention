@@ -63,6 +63,17 @@ class Posts(unittest.TestCase):
                "length": len(text)}
         testing.golden("formats/card", got, "§13.4")
 
+    def test_a_cut_card_fits_in_every_language(self):
+        """#code-review on 3e2 (nit): the cut card, the line it ends with included, stays within TEXT_MAX whatever
+        the installation's language (en's line is the longest)."""
+        from unittest import mock
+        from altention import text
+        for lang in text.LANGUAGES:
+            with mock.patch.object(text, "lang", return_value=lang):
+                c = card.build("update-v0.6.0", "x" * (card.TEXT_MAX * 2), channel="update", host="host-a")
+            self.assertLessEqual(len(c["card"]["text"]), card.TEXT_MAX, lang)
+            self.assertTrue(c["card"]["text"].endswith(text.table(lang, "card")["card.cut"]), lang)
+
 
 class Sources(unittest.TestCase):
     def test_the_words_of_a_bad_source(self):

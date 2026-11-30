@@ -9,6 +9,7 @@ Standard library only: tools/dcctl runs this with the system Python."""
 import re
 
 from . import senders, util
+from altention import text as alt_text
 
 EVERYONE = re.compile(r"@(everyone|here)\b")
 PINGS = ("owner", "user", "role")  # what a ping may name: the owner, or (when the instance lets it) a user or a role
@@ -39,12 +40,12 @@ def ping_refused(ping, allow="owner", how="send-json"):
     """Why a ping is refused, or None: the owner always may be; a user or a role only when the instance's
     dcbot.json_mentions is "any" (`allow`); @everyone and @here never."""
     if any(str(p).strip().lstrip("@") in ("everyone", "here") for p in ping or ()):
-        return "%s：沒有送出：不能 @everyone 或 @here" % util.tool(how)
+        return alt_text.t("rules.no_everyone", tool=util.tool(how))
     got = ping_parsed(ping)
     if got is None:
-        return "%s：沒有送出：--mention 只能寫 owner、user:ID 或 role:ID" % util.tool(how)
+        return alt_text.t("rules.mention_shape", tool=util.tool(how))
     if allow != "any" and any(kind != "owner" for kind, _ in got):
-        return "%s：沒有送出：這個安裝只允許 @ 使用者本人（--mention owner）；要 @ 其他人或身分組，實例的 dcbot.json_mentions 要設成 \"any\"" % util.tool(how)
+        return alt_text.t("rules.owner_only", tool=util.tool(how))
     return None
 
 
@@ -82,8 +83,7 @@ def everyone_refused(body, how="send-json"):
     it would not ping, but it reads as if it did (manager 11-16). An embed's words never ping and are not looked at."""
     content = body.get("content") if isinstance(body.get("content"), str) else ""
     if EVERYONE.search(content) or EVERYONE.search(util.components_text(body.get("components"))):
-        return "%s：%s：內容裡有 @everyone 或 @here（不會響，但看起來像在叫所有人），請拿掉" % (
-            util.tool(how), "沒有改" if how == "edit" else "沒有送出")
+        return alt_text.t("rules.everyone_in_words", tool=util.tool(how), result=alt_text.t("rules.not_changed") if how == "edit" else alt_text.t("rules.not_sent"))
     return None
 
 
@@ -109,7 +109,7 @@ def buttons_refused(body, how="send-json"):
     bot's own prefixes stay the bot's); a link button has none and is never refused."""
     bad = [str(c) for c in custom_ids(body.get("components")) if not str(c).startswith("user:")]
     if bad:
-        return "%s：沒有送出：按鈕和選單的 custom_id 要以 user: 開頭（%s 不是；連結按鈕不用）" % (util.tool(how), "、".join(bad[:3]))
+        return alt_text.t("rules.custom_id_prefix", tool=util.tool(how), ids=alt_text.items(bad[:3]))
     return None
 
 
@@ -123,19 +123,19 @@ def change_refused(entry, who, how="edit", ids_of_name=None):
     permission menu, an update or setup card) never; a board goes by its own way (--board); a 📨 relay card is not
     edited (it would lose where it comes from). Taking a message away goes by other rules (bot/deleting.py, C-205)."""
     if not entry:
-        return "%s：沒有改：機器人的紀錄（ledger）裡沒有這則，只能改用 dcctl send／send-json 發的訊息" % util.tool(how)
+        return alt_text.t("rules.not_in_ledger", tool=util.tool(how))
     intent = entry.get("intent")
     if intent == "card":
-        return "%s：沒有改：這則是機器人的卡片（提問、計畫、權限選單、更新或設定），按鈕和內容都由機器人管" % util.tool(how)
+        return alt_text.t("rules.is_card", tool=util.tool(how))
     if intent == "board":
-        return "%s：沒有改：這則是看板，看板要用 --board 更新" % util.tool(how)
+        return alt_text.t("rules.is_board", tool=util.tool(how))
     if intent not in CHANGEABLE:
-        return "%s：沒有改：這則不是用工具發的訊息（是機器人或 Claude 的回覆、通知或狀態）" % util.tool(how)
+        return alt_text.t("rules.not_tool_post", tool=util.tool(how))
     if "card" in (entry.get("framed") or ()):  # (a post's 📨 card in another's channel: changed, it would read as
-        return "%s：沒有改：這則是「📨 來自」轉傳卡片，改了就沒有來源；請重新發一則" % util.tool(how)  # nobody's; manager 11-17)
+        return alt_text.t("rules.relay_card", tool=util.tool(how))  # nobody's; manager 11-17)
     said = entry.get("from")
     if said != who and senders.old_key(said, ids_of_name or (lambda name: ())) != who:
-        return "%s：沒有改：這則是 %s 發的，只能改自己發的" % (util.tool(how), senders.who(entry.get("from")) or "機器人")
+        return alt_text.t("rules.not_yours", tool=util.tool(how), sender=senders.who(entry.get("from")) or alt_text.t("rules.the_bot"))
     return None
 
 

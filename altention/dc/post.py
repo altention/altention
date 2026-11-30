@@ -57,6 +57,18 @@
                                                                    it is idle (no turn, background work, subagent or workflow),
                                                                    else refused with why; --then is then handed to it as your
                                                                    post. Said in #audit and in that channel; the answer is printed
+  altention dc post st-0 --detach --why "…"                         as the owner's /detach: the bot no longer follows that channel's
+                                                                   conversation (it keeps running), the channel goes to the archive
+  altention dc post st-0 --archive [--force] --why "…"              as /archive; a channel at work is refused unless --force (the
+                                                                   owner's 「還是封存」). Not your own channel's conversation
+  altention dc post st-0 --unarchive back|new|restore [--force] --why "…"
+                                                                   an archived channel back, as its buttons: back (its original
+                                                                   conversation; --force moves it from the channel following it
+                                                                   now), new (the setup card), restore (not a conversation)
+  altention dc post st-0 --stop --why "…"                           as /stop: that channel's running turn stopped (not your own).
+                                                                   Each of these four: said in #audit and in that channel; what
+                                                                   the owner would be asked with a button is refused with why;
+                                                                   the answer is printed
   altention dc post st-0 --delete <id> [<id>…] --why "…"           take away messages in that channel (at most 20): the bot's,
                                                                    a Claude's, the owner's or anyone's. Each is saved whole
                                                                    in #audit first (masked, its JSON as a file); one that
@@ -71,6 +83,9 @@
   altention dc post st-0 --rename 回測 --why "…"                    rename that channel and what its record takes along (its Claude
                                                                    Code conversation, its tmux window, the bot's own session of
                                                                    it), as /rename; the card there and #audit say whose
+  altention dc post st-0 --model sonnet --why "…"               the model that channel's NEXT new conversation opens with
+                                                                   (the one running now keeps its own); --model default: back
+                                                                   to the installation's. The channel and #audit say whose
   altention dc post st-0 --move session work --why "…"             move that channel's Claude to another session of its tmux
                                                                    (same pane, nothing stops); --move tmux bot, --move tmux user
                                                                    <session>: to the bot's tmux or the owner's (the old Claude
@@ -86,7 +101,10 @@
                                                                    found by the bot itself, for plugins; posts and notifications only
   altention dc post @notify --wait 30 "…"                          wait until the bot has put it on Discord: exit 0 and the message's ID
                                                                    on the last line; 3 still queued when the time was up; 4 not shown
-                                                                   (why on stderr); without --wait, 0 means queued. To a paused
+                                                                   (why on stderr); 5 no channel of that name (several of it: 1); 6
+                                                                   Discord refused it (the last line on stderr: ALT-DISCORD <HTTP
+                                                                   status>); without --wait, 0 means queued (5 too when the name is
+                                                                   not a channel). To a paused
                                                                    channel: 0 with the words that it is held; 4 when it could not
                                                                    be kept (also past a full talk-limit card): it is on Discord
                                                                    all the same, its ID on the last line
@@ -112,6 +130,9 @@
   altention dc post 行程 --board 本週 "…"                          a board: one message kept up to date, edited in place each time
                                                                    (its title on top, with when it was last updated); never handed
                                                                    to a Claude
+       … --board week --title 本週 "…"                             the same with a fixed id: the board stays the same one when
+                                                                   its title changes (another language); a board posted by its
+                                                                   title before is taken over in place (i18n 2b)
   altention dc post st-0 --activity demo/files --arg path=~/r.pdf "報告"
                                                                    a message with an 「打開」 button that opens that page of a
                                                                    plugin's Discord Activity (the plugin declares it; an "owner"
@@ -146,9 +167,13 @@ import sys
 
 HOME_REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # altention/dc/ -> the engine
 sys.path.insert(0, HOME_REPO)
+from altention import text as alt_text  # noqa: E402
 from altention.dc import botside  # noqa: E402  (which machine runs the bot, and the one way to its dcctl)
 
 quote, dcctl_on, this_engine = botside.quote, botside.dcctl_on, botside.this_engine
+BOARD_ID = re.compile(r"^[a-z0-9-]{1,40}$")  # --board <id> with --title (i18n 2b)
+MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$")  # --model: an alias (sonnet), a model id, or
+# "default"; never anything a command line would split or take for a flag (the bot checks the same: bot/models.py)
 
 
 def local_dcctl(engine=None):
@@ -188,14 +213,14 @@ def pane_by_id(ident):
     try:
         ref = tmuxref.parse(ident)
     except tmuxref.BadId as e:
-        sys.exit("altention dc post：%s" % e)
+        sys.exit(alt_text.t("post.error", e=e))
     code, out, err = tmux.dcremote(ref["machine"], "tmux-at", ident)
     try:
         got = json.loads(out)
     except ValueError:
-        got = {"error": (err or out).strip()[-300:] or "結束碼 %s" % code}
+        got = {"error": (err or out).strip()[-300:] or alt_text.t("post.exit_code", code=code)}
     if code != 0 or "error" in got:
-        sys.exit("altention dc post：%s 的 %s：%s" % (ref["machine"], ident, got.get("error") or err.strip()))
+        sys.exit(alt_text.t("post.pane_error", machine=ref["machine"], ident=ident, error=got.get("error") or err.strip()))
     return {"socket": got["socket"], "pane": got["pane"]}, (None if ref["machine"] == tmux.here() else ref["machine"])
 
 
@@ -250,13 +275,12 @@ def pane_address(target, socket=None):
         r = subprocess.run(["tmux"] + where + ["display-message", "-p", "-t", target, PLACE], stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, universal_newlines=True, env=dict(os.environ, PATH=path), timeout=10)
     except subprocess.TimeoutExpired:
-        sys.exit("altention dc post：找不到 tmux 的 %s（tmux 10 秒沒有回答）" % target)
+        sys.exit(alt_text.t("post.tmux_no_answer", target=target))
     f = r.stdout.rstrip("\n").split("\t")
     if r.returncode != 0 or len(f) != 7 or not f[1].startswith("%"):
-        sys.exit("altention dc post：找不到 tmux 的 %s（%s）" % (target, r.stderr.strip()))
+        sys.exit(alt_text.t("post.tmux_not_found", target=target, why=r.stderr.strip()))
     if not same_place(target, *f[2:], f[1]):
-        sys.exit("altention dc post：tmux 裡沒有 %s（tmux 回的是 %s:%s.%s，不是它）：用 tmux list-panes -a 看有哪些"
-                 % (target, f[2], f[3], f[6]))
+        sys.exit(alt_text.t("post.tmux_other_pane", target=target, session=f[2], window=f[3], pane=f[6]))
     return {"socket": f[0], "pane": f[1]}
 
 
@@ -267,7 +291,7 @@ def wait_secs(text):
     except (TypeError, ValueError):
         secs = 0
     if not 1 <= secs <= botside.WAIT_MOST:
-        sys.exit("altention dc post：--wait 要給 1 到 %d 的秒數" % botside.WAIT_MOST)
+        sys.exit(alt_text.t("post.wait_range", wait_most=botside.WAIT_MOST))
     return secs
 
 
@@ -298,11 +322,11 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
     while "--file" in args:
         i = args.index("--file")
         if i + 1 >= len(args):
-            sys.exit("altention dc post：--file 要給檔案")
+            sys.exit(alt_text.t("post.file_needs"))
         file_paths.append(args[i + 1])
         del args[i:i + 2]
     if len(file_paths) > MAX_FILES:
-        sys.exit("altention dc post：一則最多 %d 個附件（給了 %d 個）" % (MAX_FILES, len(file_paths)))
+        sys.exit(alt_text.t("post.too_many_files", max_files=MAX_FILES, n=len(file_paths)))
     attach = attach_host = None
     if "--attach" in args:
         i = args.index("--attach")
@@ -318,7 +342,7 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         resume = args[i + 1] if i + 1 < len(args) else ""
         del args[i:i + 2]
         if not resume:
-            sys.exit("altention dc post：--resume 要給對話 id（開頭 8 碼以上）")
+            sys.exit(alt_text.t("post.resume_needs"))
     create = "--create" in args
     if create:
         args.remove("--create")
@@ -334,23 +358,23 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         new_claude = args[i + 1] if i + 1 < len(args) else ""
         del args[i:i + 2]
         if not new_claude:
-            sys.exit("altention dc post：--new-claude 要給資料夾")
+            sys.exit(alt_text.t("post.new_claude_needs"))
     on = None
     if "--on" in args:  # C-111: the machine --new-claude opens on (default: this one)
         i = args.index("--on")
         on = args[i + 1].strip() if i + 1 < len(args) else ""
         del args[i:i + 2]
         if not on:
-            sys.exit("altention dc post：--on 要給機器名稱")
+            sys.exit(alt_text.t("post.on_needs"))
         if new_claude is None:
-            sys.exit("altention dc post：--on 只能跟 --new-claude 一起用")
+            sys.exit(alt_text.t("post.on_only_new_claude"))
     move_to = None
     if "--move-to" in args:
         i = args.index("--move-to")
         move_to = args[i + 1] if i + 1 < len(args) else ""
         del args[i:i + 2]
         if not move_to.strip():
-            sys.exit("altention dc post：--move-to 要給分類名稱")
+            sys.exit(alt_text.t("post.move_to_needs"))
     activity, activity_args = None, {}
     if "--activity" in args:
         i = args.index("--activity")
@@ -358,19 +382,19 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         del args[i:i + 2]
         plugin_name, _, page = activity.partition("/")
         if not (NAME.match(plugin_name) and NAME.match(page)):
-            sys.exit("altention dc post：--activity 要寫成 <插件>/<頁>（例如 demo/files）")
+            sys.exit(alt_text.t("post.activity_shape"))
     while "--arg" in args:
         i = args.index("--arg")
         pair = args[i + 1] if i + 1 < len(args) else ""
         del args[i:i + 2]
         key, eq, value = pair.partition("=")
         if not eq or not key.strip():
-            sys.exit("altention dc post：--arg 要寫成 名稱=值")
+            sys.exit(alt_text.t("post.arg_shape"))
         activity_args[key.strip()] = value
     if activity_args and not activity:
-        sys.exit("altention dc post：--arg 只能跟 --activity 一起用")
+        sys.exit(alt_text.t("post.arg_only_activity"))
     if len(json.dumps(activity_args, ensure_ascii=False)) > MAX_ARGS:
-        sys.exit("altention dc post：--arg 合計太長（上限 %d 字）" % MAX_ARGS)
+        sys.exit(alt_text.t("post.args_too_long", max_args=MAX_ARGS))
     secret = None
     if "--secret" in args:  # C-77 G3b
         i = args.index("--secret")
@@ -378,9 +402,9 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         del args[i:i + 2]
         plugin_name, _, name = secret.partition("/")
         if not (NAME.match(plugin_name) and NAME.match(name)):
-            sys.exit("altention dc post：--secret 要寫成 <插件>/<名字>（例如 demo/api-token）")
+            sys.exit(alt_text.t("post.secret_shape"))
         if activity:
-            sys.exit("altention dc post：--secret 和 --activity 不能一起用")
+            sys.exit(alt_text.t("post.secret_not_activity"))
     wait = None
     if "--wait" in args:  # C-87: until the bot says it is on Discord (exit 0 and the message's ID), or why not
         i = args.index("--wait")
@@ -401,14 +425,14 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
             value = args[i + 1] if i + 1 < len(args) else ""
             del args[i:i + 2]
             if not value.strip():
-                sys.exit("altention dc post：%s 要給值" % flag)
+                sys.exit(alt_text.t("post.needs_value", flag=flag))
             asked[flag[2:]] = value
     while "--pick" in args:
         i = args.index("--pick")
         value = args[i + 1] if i + 1 < len(args) else ""
         del args[i:i + 2]
         if not value.strip():
-            sys.exit("altention dc post：--pick 要給選項文字")
+            sys.exit(alt_text.t("post.pick_needs"))
         asked.setdefault("pick", []).append(value.strip())
     pause_at = None  # C-184: --pause-until <time> / --unpause, with --why: the bot keeps the channel paused, answers here
     if "--pause-until" in args:
@@ -416,7 +440,7 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         pause_at = args[i + 1] if i + 1 < len(args) else ""
         del args[i:i + 2]
         if not pause_at.strip():
-            sys.exit("altention dc post：--pause-until 要給時間（HH:MM、YYYY-MM-DD HH:MM，或 30m、2h、1d）")
+            sys.exit(alt_text.t("post.pause_needs"))
     unpause = "--unpause" in args
     if unpause:
         args.remove("--unpause")
@@ -432,14 +456,43 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         then = args[i + 1] if i + 1 < len(args) else ""
         del args[i:i + 2]
         if not then.strip():
-            sys.exit("altention dc post：--then 要給新對話的第一句話")
+            sys.exit(alt_text.t("post.then_needs"))
     rename = None  # C-201 2b: --rename <name>, with --why: the channel and everything its record follows renamed
     if "--rename" in args:
         i = args.index("--rename")
         rename = args[i + 1] if i + 1 < len(args) else ""
         del args[i:i + 2]
         if not rename.strip():
-            sys.exit("altention dc post：--rename 要給新名字")
+            sys.exit(alt_text.t("post.rename_needs"))
+    model = None  # --model <name>|default, with --why: what the channel's next new conversation opens with (bot/models.py)
+    if "--model" in args:
+        i = args.index("--model")
+        model = args[i + 1] if i + 1 < len(args) else ""
+        del args[i:i + 2]
+        if not MODEL_NAME.match(model):
+            sys.exit(alt_text.t("post.model_needs"))
+    chanop = None  # C-164 stage 0: --detach | --archive | --unarchive back|new|restore | --stop, with --why [--force]
+    for flag in ("--detach", "--archive", "--unarchive", "--stop"):
+        if flag in args:
+            if chanop is not None:
+                sys.exit(alt_text.t("post.chanop_one", a=chanop["op"], b=flag[2:]))
+            i = args.index(flag)
+            chanop = {"op": flag[2:]}
+            if flag == "--unarchive":
+                how = args[i + 1] if i + 1 < len(args) else ""
+                if how not in ("back", "new", "restore"):
+                    sys.exit(alt_text.t("post.chanop_unarchive_how"))
+                chanop["how"] = how
+                del args[i:i + 2]
+            else:
+                del args[i]
+    force = "--force" in args
+    if force:
+        args.remove("--force")
+        if chanop is None or chanop["op"] not in ("archive", "unarchive") or chanop.get("how") == "new" or \
+                chanop.get("how") == "restore":
+            sys.exit(alt_text.t("post.force_where"))
+        chanop["force"] = True
     move_place = None  # C-201 2c1: --move session <name> | --move tmux bot | --move tmux user <session>, with --why
     if "--move" in args:
         i = args.index("--move")
@@ -456,8 +509,7 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         if kind not in ("session", "tmux", "machine", "folder") or not target.strip() or (kind == "tmux" and target not in ("bot", "user")) \
                 or (session is not None and not session.strip()) \
                 or (kind == "folder" and not target.startswith(("/", "~"))) or (kind == "machine" and session and not session.startswith(("/", "~"))):
-            sys.exit("altention dc post：--move 的寫法：--move session <名字>、--move tmux bot、--move tmux user <session 名字>、"
-                     "--move machine <機器> [資料夾]、--move folder <路徑>（資料夾寫完整路徑）")
+            sys.exit(alt_text.t("post.move_how"))
         move_place = (kind, target.strip(), session.strip() if session else None)
     delete_mid = None  # --delete <message id…>: messages taken away, saved in #audit first (C-205)
     if "--delete" in args:
@@ -468,17 +520,27 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         delete_mid = [a.strip() for a in args[i + 1:j]]
         del args[i:j]
         if not delete_mid:
-            sys.exit("altention dc post：--delete 要給訊息 ID（可以給好幾個，用空白隔開）")
+            sys.exit(alt_text.t("post.delete_needs"))
         delete_mid = list(dict.fromkeys(delete_mid))  # (one given twice: taken away once)
         if len(delete_mid) > DELETE_MOST:
-            sys.exit("altention dc post：--delete 一次最多 %d 則，請分批" % DELETE_MOST)
+            sys.exit(alt_text.t("post.delete_most", delete_most=DELETE_MOST))
     board = None
     if "--board" in args:
         i = args.index("--board")
         board = args[i + 1] if i + 1 < len(args) else None
         del args[i:i + 2]
         if not board:
-            sys.exit("altention dc post：--board 要給名稱")
+            sys.exit(alt_text.t("post.board_needs"))
+    board_id = None
+    if "--title" in args:  # i18n 2b: --board <id> --title <words>: the bot keeps it by the id, shows the words
+        i = args.index("--title")
+        title = args[i + 1].strip() if i + 1 < len(args) else ""
+        del args[i:i + 2]
+        if not board or not title:
+            sys.exit(alt_text.t("post.title_needs_board"))
+        if not BOARD_ID.match(board):
+            sys.exit(alt_text.t("post.board_id_shape"))
+        board_id, board = board, title
     payload, json_opts = None, {}  # C-172a P1d: --json and what goes with it
     for flag in ("--json", "--edit", "--reply-to", "--thread-new"):
         if flag in args:
@@ -486,28 +548,37 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
             value = args[i + 1] if i + 1 < len(args) else ""
             del args[i:i + 2]
             if not value.strip():
-                sys.exit("altention dc post：%s 要給值" % flag)
+                sys.exit(alt_text.t("post.needs_value", flag=flag))
             json_opts[flag[2:]] = value
     while "--mention" in args:
         i = args.index("--mention")
         value = args[i + 1] if i + 1 < len(args) else ""
         del args[i:i + 2]
         if not value.strip():
-            sys.exit("altention dc post：--mention 要給 owner、user:ID 或 role:ID")
+            sys.exit(alt_text.t("post.mention_needs"))
         json_opts.setdefault("mention", []).append(value.strip())
     for flag in ("--silent", "--no-embeds"):
         if flag in args:
             args.remove(flag)
             json_opts[flag[2:]] = True
+    if model is not None:
+        why = asked.pop("why", None)
+        if asked or now or args or json_opts or then is not None or rename is not None or chanop is not None or \
+                move_place is not None or pause_at is not None or any((unpause, drop_held, delete_mid, reset, board, attach,
+                                                                       resume, history, new_claude, move_to, activity,
+                                                                       secret, file_paths)):
+            sys.exit(alt_text.t("post.model_alone"))
+        if not why:
+            sys.exit(alt_text.t("post.model_why"))
     if "json" in json_opts:
         others = [k for k, v in (("--attach", attach), ("--resume", resume), ("--history", history),
                                  ("--new-claude", new_claude), ("--move-to", move_to), ("--activity", activity),
                                  ("--secret", secret), ("--now", now), ("--pause-until", pause_at), ("--unpause", unpause),
                                  ("--drop-held", drop_held), ("--rename", rename), ("--delete", delete_mid), ("--move", move_place),
-                                 ("--reset", reset), ("--then", then))
+                                 ("--reset", reset), ("--then", then), ("--" + (chanop or {}).get("op", ""), chanop))
                   if v] + ["--" + k.replace("_", "-") for k in asked]
         if others or args:
-            sys.exit("altention dc post：--json 是一則訊息的 payload，不能再帶%s" % ("、".join(others) if others else "文字"))
+            sys.exit(alt_text.t("post.json_alone", others=alt_text.items(others) if others else alt_text.t("post.json_text")))
         source = json_opts["json"]
         try:
             if source == "-":  # (stdin: the only flag where "-" means it)
@@ -517,37 +588,36 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
                     raw = f.read()
             payload = json.loads(raw)
         except OSError as e:
-            sys.exit("altention dc post：--json 讀不到 %s（%s）" % (source, e.strerror or e))
+            sys.exit(alt_text.t("post.json_unreadable", source=source, why=e.strerror or e))
         except ValueError as e:
-            sys.exit("altention dc post：--json 不是 JSON（%s），沒有送出" % e)
+            sys.exit(alt_text.t("post.json_not_json", e=e))
         if board and isinstance(payload, list):  # (a framed board: a payload a message, C-172a P1d)
             if not payload or len(payload) > BOARD_PARTS or not all(isinstance(p, dict) and p for p in payload):
-                sys.exit("altention dc post：--board --json 的陣列要是 1 到 %d 個有內容的 JSON 物件（一則一個），沒有送出"
-                         % BOARD_PARTS)
+                sys.exit(alt_text.t("post.board_json_parts", board_parts=BOARD_PARTS))
         elif not isinstance(payload, dict) or not payload:
-            sys.exit("altention dc post：--json 要是一個有內容的 JSON 物件（一則訊息的 payload；--board 時也可以是陣列），沒有送出")
+            sys.exit(alt_text.t("post.json_shape"))
         if board and any(k in json_opts for k in ("edit", "reply-to", "thread-new", "mention")):
-            sys.exit("altention dc post：--board --json 不能帶 --edit、--reply-to、--thread-new 或 --mention（看板原地改，不 @ 人）")
+            sys.exit(alt_text.t("post.board_json_flags"))
         if "edit" in json_opts and any(k in json_opts for k in ("reply-to", "thread-new", "silent")):
-            sys.exit("altention dc post：--edit 只改內容，不能帶 --reply-to、--thread-new 或 --silent")
+            sys.exit(alt_text.t("post.edit_flags"))
         if "edit" in json_opts and not json_opts["edit"].isdigit():
-            sys.exit("altention dc post：--edit 要給訊息 ID")
+            sys.exit(alt_text.t("post.edit_needs"))
     else:
         only = [f for f in ("edit", "thread-new", "no-embeds", "mention") if f in json_opts]
         if only:
-            sys.exit("altention dc post：%s 只跟 --json 一起用" % "、".join("--" + f for f in only))
+            sys.exit(alt_text.t("post.json_only", flags=alt_text.items("--" + f for f in only)))
         if json_opts and any((board, attach, resume, history, new_claude, move_to, activity, secret, pause_at, unpause,
                               drop_held, delete_mid, reset)) \
                 or json_opts and asked:
-            sys.exit("altention dc post：--reply-to 和 --silent 只用在貼訊息")
+            sys.exit(alt_text.t("post.reply_silent_where"))
     if "reply-to" in json_opts and not json_opts["reply-to"].isdigit():
-        sys.exit("altention dc post：--reply-to 要給訊息 ID")
+        sys.exit(alt_text.t("post.reply_needs"))
     if not args and callable(stdin_text) and payload is None:  # stdin is read only when no text was given here
-        stdin_text = "" if any((attach, resume, history, new_claude, move_to, move_place)) or asked or pause_at or unpause or drop_held or delete_mid or reset \
-            else stdin_text()
+        stdin_text = "" if any((attach, resume, history, new_claude, move_to, move_place, chanop)) or asked or pause_at or unpause or drop_held or delete_mid or reset \
+            or model is not None else stdin_text()
     text = " ".join(args) if args else ("" if payload is not None else stdin_text or "")
     post = {"channel": argv[0].lstrip("#"), "text": text.strip(),
-            "from_name": "%s 上的 Claude（%s）" % (host, os.path.basename(cwd.rstrip("/")) or cwd), "from_host": host,
+            "from_name": alt_text.t("post.from_claude", host=host, folder=os.path.basename(cwd.rstrip("/")) or cwd), "from_host": host,
             "from_machine": machine or host, "from_folder": os.path.basename(cwd.rstrip("/")) or cwd}  # (the two:
     # what the bot's ledger keeps of a sender with no channel, bot/senders.py, C-172a P1d)
     if payload is not None:
@@ -562,22 +632,22 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         post.update({"silent": True} if json_opts.get("silent") else {})
     if wait is not None:
         if any((board and payload is None, attach, resume, history, new_claude, move_to)):  # (a framed board: waited)
-            sys.exit("altention dc post：--wait 只用在貼訊息和通知")
+            sys.exit(alt_text.t("post.wait_where"))
         post["wait"] = wait
     if now:
         if any((board, attach, resume, history, new_claude, move_to, activity, secret)):
-            sys.exit("altention dc post：--now 只用在交給 Claude 的訊息")
+            sys.exit(alt_text.t("post.now_where"))
         post["now"] = True
     if then is not None and not reset:
-        sys.exit("altention dc post：--then 只跟 --reset 一起用")
+        sys.exit(alt_text.t("post.then_only_reset"))
     if reset:
         why = asked.pop("why", None)
         if pause_at is not None or unpause or drop_held or delete_mid or rename is not None:
-            sys.exit("altention dc post：--reset 不能跟 --pause-until、--unpause、--drop-held、--delete、--rename 一起用")
+            sys.exit(alt_text.t("post.reset_not_with"))
         if asked or now or args or any((board, attach, resume, history, new_claude, move_to, activity, secret, file_paths)):
-            sys.exit("altention dc post：--reset 單獨用（只帶 --why 和 --then，不能帶訊息、--file 或其他旗標）")
+            sys.exit(alt_text.t("post.reset_alone"))
         if not why:
-            sys.exit("altention dc post：--reset 要帶 --why \"為什麼\"（會記在 #audit，也寫在那個頻道）")
+            sys.exit(alt_text.t("post.reset_why"))
         post["reset"], post["why"], post["wait"] = True, why, wait or 30
         if then is not None:
             post["then"] = then.strip()
@@ -585,17 +655,28 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         why = asked.pop("why", None)
         if asked or now or args or pause_at is not None or unpause or drop_held or delete_mid or \
                 any((board, attach, resume, history, new_claude, move_to, activity, secret, file_paths)):
-            sys.exit("altention dc post：--rename 單獨用（只帶 --why，不能帶訊息、--file 或其他旗標）")
+            sys.exit(alt_text.t("post.rename_alone"))
         if not why:
-            sys.exit("altention dc post：--rename 要帶 --why \"為什麼\"（會記在 #audit，也寫在頻道裡）")
+            sys.exit(alt_text.t("post.rename_why"))
         post["rename"], post["why"], post["wait"] = rename.strip(), why, wait or 60
+    if model is not None:  # (checked above: alone, with --why)
+        post["set_model"], post["why"], post["wait"] = model, why, wait or 30
+    if chanop is not None:
+        why = asked.pop("why", None)
+        if asked or now or args or pause_at is not None or unpause or drop_held or delete_mid or reset or \
+                rename is not None or move_place is not None or then is not None or \
+                any((board, attach, resume, history, new_claude, move_to, activity, secret, file_paths)):
+            sys.exit(alt_text.t("post.chanop_alone", flag="--" + chanop["op"]))
+        if not why:
+            sys.exit(alt_text.t("post.chanop_why", flag="--" + chanop["op"]))
+        post["chanop"], post["why"], post["wait"] = chanop, why, wait or 120
     if move_place is not None:
         why = asked.pop("why", None)
         if asked or now or args or pause_at is not None or unpause or drop_held or delete_mid or reset or rename is not None or \
                 any((board, attach, resume, history, new_claude, move_to, activity, secret, file_paths)):
-            sys.exit("altention dc post：--move 單獨用（只帶 --why，不能帶訊息、--file 或其他旗標）")
+            sys.exit(alt_text.t("post.move_alone"))
         if not why:
-            sys.exit("altention dc post：--move 要帶 --why \"為什麼\"（會記在 #audit，也寫在那個頻道的卡片上）")
+            sys.exit(alt_text.t("post.move_why"))
         post["move_place"], post["move_target"], post["why"], post["wait"] = move_place[0], move_place[1], why, wait or 60
         if move_place[2]:
             post["move_folder" if move_place[0] == "machine" else "move_session"] = move_place[2]
@@ -604,16 +685,16 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
             else "--delete"
         why = asked.pop("why", None)
         if (pause_at is not None) + unpause + drop_held + bool(delete_mid) > 1:
-            sys.exit("altention dc post：--pause-until、--unpause、--drop-held、--delete 不能一起用")
+            sys.exit(alt_text.t("post.hold_ops_one"))
         if asked or now or args or any((board, attach, resume, history, new_claude, move_to, activity, secret, file_paths)):
-            sys.exit("altention dc post：%s 單獨用（只帶 --why，不能帶訊息、--file 或其他旗標）" % flag)
+            sys.exit(alt_text.t("post.flag_alone", flag=flag))
         if not why:
-            sys.exit("altention dc post：%s 要帶 --why \"為什麼\"（會記在 #audit，也寫在頻道裡）" % flag)
+            sys.exit(alt_text.t("post.flag_why", flag=flag))
         if pause_at is not None:
             from altention.dc import pausetime
             until, why_not = pausetime.parse(pause_at)
             if until is None:
-                sys.exit("altention dc post：--pause-until %s" % why_not)
+                sys.exit(alt_text.t("post.pause_why_not", why_not=why_not))
             post["pause"] = until
         elif unpause:
             post["unpause"] = True
@@ -625,30 +706,34 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         # answer is what this is for: waited for, and printed
         if delete_mid:  # (dcctl takes "wait" for itself, never in the spool: the bot keeps to its deadline by this one)
             post["answer_wait"] = post["wait"]
+    if resume and set(asked) == {"why"}:  # --resume --why "…": the bot shows it on the card and in #audit
+        post["why"] = asked.pop("why")
     if asked:
         kinds = [k for k in ("waiting", "answer", "talk_continue") if asked.get(k)]
         if len(kinds) != 1 or now or args or any((board, attach, resume, history, new_claude, move_to, activity, secret,
                                                    file_paths)):
-            sys.exit("altention dc post：--waiting、--answer、--talk-continue 各自單獨用（不能帶訊息、--file 或其他旗標）")
+            sys.exit(alt_text.t("post.ask_alone"))
         subs = [k for k in ("pick", "text", "key", "approve", "revise") if k in asked]
         if subs and kinds != ["answer"]:
-            sys.exit("altention dc post：--pick、--text、--key、--approve、--revise 只跟 --answer 一起用")
+            sys.exit(alt_text.t("post.answer_subs"))
         if kinds[0] in ("answer", "talk_continue") and not asked.get("why"):
-            sys.exit("altention dc post：%s 要帶 --why \"使用者怎麼說的，或為什麼這樣答\"" % ("--answer" if kinds[0] == "answer"
+            sys.exit(alt_text.t("post.answer_why", flag="--answer" if kinds[0] == "answer"
                                                                                        else "--talk-continue"))
         if kinds == ["answer"] and not subs:
-            sys.exit("altention dc post：--answer 要配 --pick、--text、--key、--approve 或 --revise")
+            sys.exit(alt_text.t("post.answer_needs"))
         post.update(asked)
         post.setdefault("wait", wait or 30)  # the bot's answer is what this is for: waited for, and printed
     if board:
         if len(file_paths) > 1:
-            sys.exit("altention dc post：--board 只能附一個檔案（看板的第一則上只放一張圖）")
-        post["board"] = board
+            sys.exit(alt_text.t("post.board_one_file"))
+        post["board"] = board  # the title: what a bot of before keys the board by (it never reads board_id)
+        if board_id:
+            post["board_id"] = board_id
     if activity:
         post["activity"], post["args"] = activity, activity_args
     if secret:
         if any((board, attach, resume, history, new_claude, move_to)):
-            sys.exit("altention dc post：--secret 只用在貼訊息")
+            sys.exit(alt_text.t("post.secret_where"))
         post["secret"] = secret
     if move_to:
         post["move_to"] = move_to.strip()
@@ -663,18 +748,18 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
     if new_claude:  # a folder on the machine it opens on: ~ expanded there; a relative one only from here
         if not os.path.isabs(new_claude) and not new_claude.startswith("~"):
             if on is not None:
-                sys.exit("altention dc post：--on 的資料夾要寫完整路徑或 ~ 開頭")
+                sys.exit(alt_text.t("post.on_folder"))
             new_claude = os.path.normpath(os.path.join(cwd, new_claude))
         post["new_claude"], post["text"] = new_claude, post["text"] or ""
         post["on"] = on or this_machine(host)
     if attach:
-        post["attach"], post["text"] = attach, post["text"] or "（請機器人接上 tmux 對話）"
+        post["attach"], post["text"] = attach, post["text"] or alt_text.t("post.attach_text")
         if attach_host:
             post["attach_host"] = attach_host  # (a pane of another machine than the sender's: C-92)
     # Who sends (C-186 P0-2, manager 11-12): the Claude Code this runs under, by that Claude's own environment
     # (`claude`: sender.claude_env()), never by this command's (`env`), which its caller may set to anything.
     if claude is None:  # no Claude Code above: cron, a script, a terminal; a program, not counted for the talk limit
-        post["from_name"] = "%s 上的程式（%s）" % (host, os.path.basename(cwd.rstrip("/")) or cwd)
+        post["from_name"] = alt_text.t("post.from_program", host=host, folder=os.path.basename(cwd.rstrip("/")) or cwd)
     else:
         post["verified"] = True
         if claude.get("DCBOT_CHANNEL"):
@@ -689,7 +774,7 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         with open(path, "rb") as f:
             data = f.read(room + 1)
         if len(data) > room:
-            sys.exit("altention dc post：檔案太大（全部加起來上限 8 MB）")
+            sys.exit(alt_text.t("post.files_too_big"))
         room -= len(data)
         files.append({"name": os.path.basename(path), "b64": base64.b64encode(data).decode()})
         where = where_of(machine or host, path, cwd)
@@ -699,7 +784,7 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
         if source:
             files[-1]["source"] = source
         elif why:  # the file goes without: its picture is still worth posting
-            print("altention dc post：%s，這個附件不帶原文" % why, file=sys.stderr)
+            print(alt_text.t("post.no_source", why=why), file=sys.stderr)
     if files:  # the first where a bot before C-73 looks for it (it shows that one at least), the rest beside it
         post["file_name"], post["file_b64"] = files[0]["name"], files[0]["b64"]
         if files[0].get("source"):
@@ -710,8 +795,8 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
             post["more_files"] = files[1:]
     if not post["text"] and not files and not any(k in post for k in ("json", "new_claude", "resume", "history", "move_to", "secret",
                                                                        "waiting", "answer", "talk_continue", "pause",
-                                                                       "unpause", "drop_held", "rename", "delete_messages", "reset", "move_place")):
-        sys.exit("altention dc post：沒有內容")
+                                                                       "unpause", "drop_held", "rename", "delete_messages", "reset", "move_place", "chanop", "set_model")):
+        sys.exit(alt_text.t("post.empty"))
     return post
 
 
@@ -725,7 +810,7 @@ def deliver(post, capture=False):
     try:
         r = botside.run(["post"], data, prog="altention dc post", repo=HOME_REPO, **out)
     except botside.NoBot as e:
-        return 1, "altention dc post：%s" % e
+        return 1, alt_text.t("post.error", e=e)
     return r.returncode, (r.stdout or b"").decode("utf-8", "replace")
 
 

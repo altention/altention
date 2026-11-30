@@ -1604,8 +1604,9 @@ class Tables(unittest.TestCase):
     and the bot's words: to the letter what they were when they were written out here."""
 
     def test_the_tables_are_what_they_were(self):
-        self.assertEqual(tmux_bridge.BLOCKED, {"/logout": "會登出這台機器上所有的 Claude Code 對話"})
-        self.assertEqual(tmux_bridge.CONFIRM, {
+        blocked, confirm = tmux_bridge.harm_tables()
+        self.assertEqual(blocked, {"/logout": "會登出這台機器上所有的 Claude Code 對話"})
+        self.assertEqual(confirm, {
             "/exit": "會結束這個對話（頻道會對著一個空的終端機）", "/quit": "會結束這個對話（頻道會對著一個空的終端機）",
             "/background": "對話會離開這個 tmux 窗格，頻道會對著一個空的終端機",
             "/fork": "對話會離開這個 tmux 窗格，頻道會對著一個空的終端機",
@@ -1613,7 +1614,7 @@ class Tables(unittest.TestCase):
             "/remote-control": "對話會離開這個 tmux 窗格，頻道會對著一個空的終端機",
             "/rewind": "會打開「還原對話和程式碼」的面板（選錯會蓋掉檔案）",
             "/checkpoint": "會打開「還原對話和程式碼」的面板（選錯會蓋掉檔案）"})
-        self.assertEqual(list(tmux_bridge.CONFIRM), ["/exit", "/quit", "/background", "/fork", "/teleport", "/remote-control", "/rewind", "/checkpoint"])
+        self.assertEqual(list(confirm), ["/exit", "/quit", "/background", "/fork", "/teleport", "/remote-control", "/rewind", "/checkpoint"])
 
     def test_every_code_has_words_and_one_that_has_none_is_shown_as_it_is(self):
         from altention.connectors.claude_code import commands
@@ -1621,7 +1622,11 @@ class Tables(unittest.TestCase):
         with mock.patch.dict(commands.CONFIRM, {"/newone": "eats_the_disk"}), mock.patch.dict(commands.REFUSED, {"/worse": "x_y"}):
             blocked, confirm = tmux_bridge.harm_tables()
         self.assertEqual((confirm["/newone"], blocked["/worse"]), ("（eats_the_disk）", "（x_y）"), "a connector ahead of the bot: still refused, still asked first")
-        self.assertEqual(tmux_bridge.harm_tables(), (tmux_bridge.BLOCKED, tmux_bridge.CONFIRM))
+        from altention import text as alt_text
+        with mock.patch.object(alt_text, "lang", return_value="en"):  # (i18n 3b': looked up when asked)
+            blocked, confirm = tmux_bridge.harm_tables()
+        self.assertEqual(blocked["/logout"], "logs out every Claude Code conversation on this machine")
+        self.assertEqual(confirm["/exit"], "ends this conversation (the channel faces an empty terminal)")
 
 
 if __name__ == "__main__":

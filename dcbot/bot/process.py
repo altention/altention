@@ -16,7 +16,6 @@ turn is read there by `dcremote turn`, which sends it back as data, made small (
 words are put on here, by the same pieces() as for a turn of this machine.
 """
 import io
-import re
 import json
 import traceback
 
@@ -24,16 +23,22 @@ import discord
 
 from altention.connectors.claude_code import transcript
 
-from . import deliver, masking
+from . import deliver, framewords, masking
+from .framewords import Either, pattern
 from .util import split_message
+from altention import text as alt_text
 
 EMOJI = "📋"
 KEEP = 500          # replies remembered per channel
 MAX_MESSAGES = 30   # beyond this, the rest of the process comes as a file
 MORE_KEEP = 300     # messages that end cut short remembered per channel (st["more"]), the newest
 EXPAND = 10000      # characters of the cut text one 📋 on such a message posts (not counting the fences put round them)
-MORE = "…（還有 %d 字，對這則按 📋 接著看）"  # the last line of a message that ends cut short: always these words,
-MARK = re.compile(r"…（還有 \d+ 字，對這則按 📋 接著看）\s*$")  # so a message says by itself that it was cut
+MARK = Either(lambda w: pattern(w("more"), n=r"\d+") + r"\s*$")  # the last line of a message that ends cut short
+# (more()), in any language: a message says by itself that it was cut
+
+
+def more(n):
+    return framewords.said("more", n=n)
 
 
 def remember(st, message_ids, path, start, end, prompt_id=None, host=None):
@@ -91,7 +96,7 @@ def clip(text, n, whole=None, prose=False):
 def cut(text, n, whole=None):
     """The text cut to `n` characters, with the MORE line when it was cut."""
     shown, at, total = clip(text, n, whole)
-    return shown if at is None else shown.rstrip() + "\n" + MORE % (total - at)
+    return shown if at is None else shown.rstrip() + "\n" + more(total - at)
 
 
 def paired(text):
@@ -109,7 +114,7 @@ def made(text, shown_at, total, n, field):
     Its code fences are paired: each piece is whole in itself, whatever the text it shows holds."""
     if shown_at is None:
         return Piece(paired(text))
-    piece = Piece(paired(text + "\n" + MORE % (total - shown_at)))
+    piece = Piece(paired(text + "\n" + more(total - shown_at)))
     piece.more = (n, field, shown_at, total)
     return piece
 
@@ -131,22 +136,22 @@ def tool_line(name, inp, n=None):
     if sort == transcript.COMMAND:
         note = what["note"]
         shown, at, total = clip(what["command"], 800)
-        return made("🔧 **%s**%s\n```\n%s\n```" % (name, "（%s）" % note if note else "", shown.replace("```", "'''")),
+        return made("🔧 **%s**%s\n```\n%s\n```" % (name, alt_text.t("process.command_note", note=note) if note else "", shown.replace("```", "'''")),
                     at, total, n, transcript.COMMAND_TEXT)
     if sort == transcript.FILE:
         extra = ""
         if what["old"] is not None:
-            extra = "（改 %d 字 → %d 字）" % (what["old"], what["new"])
+            extra = alt_text.t("process.edit_size", old=what["old"], new=what["new"])
         elif what["chars"] is not None:
-            extra = "（%d 字）" % what["chars"]
+            extra = alt_text.tn("process.file_size", what["chars"])
         return Piece(paired("🔧 **%s** `%s`%s" % (name, what["path"] or "?", extra)))
     if sort == transcript.SEARCH:
         return Piece(paired("🔧 **%s** `%s`%s" % (name, what["pattern"], " in `%s`" % what["path"] if what["path"] else "")))
     if sort == transcript.AGENT:
         if what["description"]:
-            return Piece(paired("🔧 **%s**：%s" % (name, what["description"])))
+            return Piece(paired(alt_text.t("process.agent_description", name=name, description=what["description"])))
         shown, at, total = clip(what["prompt"], 200)
-        return made("🔧 **%s**：%s" % (name, shown), at, total, n, transcript.PROMPT_TEXT)
+        return made(alt_text.t("process.agent_prompt", name=name, shown=shown), at, total, n, transcript.PROMPT_TEXT)
     if sort == transcript.WEB:
         return Piece(paired("🔧 **%s** %s" % (name, what["what"])))
     shown, at, total = clip(json.dumps(what["input"], ensure_ascii=False), 300)
@@ -162,7 +167,7 @@ def result_text(block, n=None):
     # (a failed call's mark stands on a line of its own: the fence after it then begins a line, and is seen by the
     # cutting into messages; "❌ ```" left a message with one fence too many when it was cut there)
     mark = "❌\n" if block.get("is_error") else ""
-    return made("%s```\n%s\n```" % (mark, text or "（沒有輸出）"), at, total, n, transcript.TEXT) if text or mark else Piece("")
+    return made("%s```\n%s\n```" % (mark, text or alt_text.t("process.no_output")), at, total, n, transcript.TEXT) if text or mark else Piece("")
 
 
 def turn_end(path, start, recorded, prompt_id=None):
@@ -195,7 +200,7 @@ def pieces(items):
     out = []
     for n, item in enumerate(items):  # (n: which item of the turn: where the rest of a piece that is cut is found)
         if item[0] == "asked":
-            out.append(prose_piece("🧑 **你**\n", item[1], 1500, n))
+            out.append(prose_piece("🧑 **%s**\n" % framewords.said("you"), item[1], 1500, n))
         elif item[0] == "result":
             r = result_text(item[1], n)
             if r:
@@ -205,7 +210,7 @@ def pieces(items):
         elif item[0] == "tool":
             out.append(tool_line(item[1], item[2], n))
         elif item[0] == "more":
-            out.append(Piece("…（這一輪太長，後面還有 %s 項沒有傳回來）" % item[1]))
+            out.append(Piece(framewords.said("too_long", n=item[1])))
     return out
 
 
@@ -240,10 +245,19 @@ def messages_of(got):
         if getattr(p, "more", None):
             close(p.more)
     close()
-    return out or [("（這一輪沒有內容）", None)]
+    return out or [(alt_text.t("process.empty_turn"), None)]
 
 
 UNREACHABLE, BEHIND, UNREADABLE = "unreachable", "behind", "unreadable"  # remote_pieces(): why there are none
+
+
+def not_asked(why, host):
+    """What the owner is told when the turn on `host` could not be asked (`why`: as remote_pieces() says)."""
+    if why == UNREACHABLE:
+        return alt_text.t("process.remote_unreachable", host=host)
+    if why == BEHIND:
+        return alt_text.t("process.remote_behind", host=host)
+    return alt_text.t("process.remote_unreadable", host=host)
 
 
 async def remote_pieces(host, st, message_id):
@@ -302,10 +316,21 @@ def named(got, field=None):
     "of"); a stretch from a machine that does not say gets a plain name."""
     of = got.get("of") if isinstance(got.get("of"), dict) else {}
     kind, tool = of.get("kind"), of.get("tool")
-    part = {transcript.COMMAND_TEXT: "指令", transcript.PROMPT_TEXT: "任務"}.get(field, "輸入")
     tool = tool if not tool or len(tool) <= NAME_MAX else tool[:NAME_MAX - 1] + "…"  # (an MCP tool's name may be 64 characters long)
-    return {"asked": "🧑 你說的", "said": "💬 回覆" if of.get("last") else "💬 中途的話",
-            "result": "🔧 %s 的輸出" % tool if tool else "🔧 工具的輸出", "tool": "🔧 %s 的%s" % (tool or "工具", part)}.get(kind, "上面那一段")
+    if kind == "asked":
+        return alt_text.t("process.you_said")
+    if kind == "said":
+        return alt_text.t("process.reply") if of.get("last") else alt_text.t("process.said_midway")
+    if kind == "result":
+        return alt_text.t("process.tool_output", tool=tool) if tool else alt_text.t("process.any_tool_output")
+    if kind == "tool":
+        tool = tool or alt_text.t("process.tool")
+        if field == transcript.COMMAND_TEXT:
+            return alt_text.t("process.tool_command", tool=tool)
+        if field == transcript.PROMPT_TEXT:
+            return alt_text.t("process.tool_task", tool=tool)
+        return alt_text.t("process.tool_input", tool=tool)
+    return alt_text.t("process.part_above")
 
 
 def head(got, offset, field=None):
@@ -313,13 +338,13 @@ def head(got, offset, field=None):
     of it these are. The posted stretches stand at the thread's end, far from the piece they belong to; without it
     the owner saw numbers, then code, then numbers again, and could not tell what the last lot went with. It is the
     bot's own frame: no part of the text, nor of its EXPAND."""
-    return "-# ⤵ 接「%s」第 %s–%s 字（共 %s 字）" % (named(got, field), format(offset + 1, ","), format(got["next"], ","), format(got["total"], ","))
+    return alt_text.t("process.goes_on", piece=named(got, field), first=format(offset + 1, ","), last=format(got["next"], ","), total=format(got["total"], ","))
 
 
 def foot(got, field=None):
     """The small last line of a stretch that ends its piece: where that lot stops. (One that does not end it ends
     with the MORE line.)"""
-    return "-# ⤴ 「%s」到這裡結束" % named(got, field)
+    return alt_text.t("process.ends_here", piece=named(got, field))
 
 
 NAME_MAX = 30    # characters of a tool's name in the small lines of a batch
@@ -409,14 +434,13 @@ async def expand(bot, payload, thread, st):
             marked = bool(MARK.search((await thread.fetch_message(payload.message_id)).content or ""))
         except Exception:
             marked = False
-        return await deliver.deliver(thread, "📋 這則的紀錄已經不在了。" if marked else "📋 這則沒有被省略的內容。", intent="status", keep=False, **said)
+        return await deliver.deliver(thread, alt_text.t("process.record_gone") if marked else alt_text.t("process.nothing_cut"), intent="status", keep=False, **said)
     reply, item, field, offset, done = rec[:5]
     if done:
-        return await deliver.deliver(thread, "📋 這則已經展開過，接下去的在下面：https://discord.com/channels/%s/%d/%d"
-                                 % (getattr(payload, "guild_id", None) or "@me", thread.id, done), intent="status", keep=False, **said)
+        return await deliver.deliver(thread, alt_text.t("process.already_expanded", guild=getattr(payload, "guild_id", None) or "@me", id=thread.id, done=done), intent="status", keep=False, **said)
     key = (thread.id, str(payload.message_id))
     if key in EXPANDING:  # pressed again while its stretch is still on its way (reading another machine, posting
-        return await deliver.deliver(thread, "📋 這則正在展開，稍等一下。", intent="status", keep=False, **said)  # several messages): not posted twice
+        return await deliver.deliver(thread, alt_text.t("process.expanding"), intent="status", keep=False, **said)  # several messages): not posted twice
     EXPANDING.add(key)
     try:
         return await expand_now(bot, payload, thread, st, rec, said)
@@ -429,25 +453,23 @@ async def expand_now(bot, payload, thread, st, rec, said):
     reply, item, field, offset, done = rec[:5]
     turn = (st.get("turns") or {}).get(str(reply))
     if turn is None:
-        return await deliver.deliver(thread, "📋 這一輪的對話紀錄已經不在了。", intent="status", keep=False, **said)
+        return await deliver.deliver(thread, alt_text.t("process.turn_gone"), intent="status", keep=False, **said)
     host = (st.get("turn_hosts") or {}).get(str(reply))
     if host:
         got, why = await remote_part(host, st, reply, item, field, offset)
         if why:  # the record stays as it is: asked again later
-            return await deliver.deliver(thread, {UNREACHABLE: "📋 這一輪在 %s 上，現在連不上，等它回來再按一次。",
-                                      BEHIND: "📋 這一輪在 %s 上，那台的程式還沒更新到能讀它，稍後再按一次。",
-                                      UNREADABLE: "📋 這一輪在 %s 上，那台回來的內容讀不出來。"}[why] % host, intent="status", keep=False, **said)
+            return await deliver.deliver(thread, not_asked(why, host), intent="status", keep=False, **said)
     else:
         path, start, end = turn[:3]
         items = transcript.turn(path, start, turn_end(path, start, end, (st.get("turn_ids") or {}).get(str(reply))))
         got = None if items is None else transcript.piece(items, item, field, offset, EXPAND)
     if got is None or not got["text"]:
-        return await deliver.deliver(thread, "📋 這一輪的對話紀錄已經不在了。", intent="status", keep=False, **said)
+        return await deliver.deliver(thread, alt_text.t("process.turn_gone"), intent="status", keep=False, **said)
     left = got["total"] - got["next"]
-    top, end = head(got, got["next"] - len(got["text"]), field), MORE % left if left > 0 else foot(got, field)
+    top, end = head(got, got["next"] - len(got["text"]), field), more(left) if left > 0 else foot(got, field)
     parts = stretch(got, first=len(top) + 1, last=len(end) + 1)
     if not parts:
-        return await deliver.deliver(thread, "📋 這一輪的對話紀錄已經不在了。", intent="status", keep=False, **said)
+        return await deliver.deliver(thread, alt_text.t("process.turn_gone"), intent="status", keep=False, **said)
     parts[-1] = (parts[-1][0] + "\n" + end, parts[-1][1])
     parts[0] = (top + "\n" + parts[0][0], parts[0][1])
     parts = fitting(parts)
@@ -493,25 +515,23 @@ async def show(bot, payload):
     if ch is None:
         return
     if rec is None:
-        return await deliver.deliver(ch, "📋 這則沒有記下過程（不是 Claude 的回覆，或是這個功能上線前的回覆）。", delete_after=15, intent="status", keep=False)
+        return await deliver.deliver(ch, alt_text.t("process.not_recorded"), delete_after=15, intent="status", keep=False)
     path, start, end, thread_id = rec
     if thread_id and bot.get_channel(thread_id) is not None:
-        return await deliver.deliver(ch, "📋 這則的過程在 <#%d>。" % thread_id, delete_after=15, intent="status", keep=False)
+        return await deliver.deliver(ch, alt_text.t("process.in_thread", thread_id=thread_id), delete_after=15, intent="status", keep=False)
     host = (st.get("turn_hosts") or {}).get(str(payload.message_id))
     if host:
         got, why = await remote_pieces(host, st, payload.message_id)
         if why:  # the record stays as it is: asked again later
-            return await deliver.deliver(ch, {UNREACHABLE: "📋 這一輪在 %s 上，現在連不上，等它回來再按一次。",
-                                  BEHIND: "📋 這一輪在 %s 上，那台的程式還沒更新到能讀它，稍後再按一次。",
-                                  UNREADABLE: "📋 這一輪在 %s 上，那台回來的內容讀不出來。"}[why] % host, delete_after=15, intent="status", keep=False)
+            return await deliver.deliver(ch, not_asked(why, host), delete_after=15, intent="status", keep=False)
     else:
         got = pieces_of(st, payload.message_id)
     if got is None:
-        return await deliver.deliver(ch, "📋 這一輪的對話紀錄已經不在了。", delete_after=15, intent="status", keep=False)
+        return await deliver.deliver(ch, alt_text.t("process.turn_gone"), delete_after=15, intent="status", keep=False)
     try:
         msg = await ch.fetch_message(payload.message_id)
-        first = next((p for p in got if p.startswith("🧑")), "過程")
-        title = masking.mask(" ".join(first.split("\n", 1)[-1].split()))[0][:80] or "過程"  # (masked before cut)
+        first = next((p for p in got if p.startswith("🧑")), alt_text.t("process.title"))
+        title = masking.mask(" ".join(first.split("\n", 1)[-1].split()))[0][:80] or alt_text.t("process.title")  # (masked before cut)
         thread = await msg.create_thread(name="📋 " + title, auto_archive_duration=60)
     except discord.HTTPException:
         traceback.print_exc()
@@ -529,6 +549,6 @@ async def show(bot, payload):
     messages = [part for part, _ in messages]
     if len(messages) > MAX_MESSAGES:
         rest = masking.masked("\n".join(messages[MAX_MESSAGES:]))
-        await deliver.deliver(thread, "後面還有 %d 則的量，放在檔案裡：" % (len(messages) - MAX_MESSAGES),
+        await deliver.deliver(thread, alt_text.tn("process.rest_in_file", len(messages) - MAX_MESSAGES),
                                   file=discord.File(io.BytesIO(rest.encode("utf-8")), "process.md"), silent=True,
                                   intent="status")

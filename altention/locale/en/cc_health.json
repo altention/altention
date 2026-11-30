@@ -1,0 +1,9 @@
+{
+ "cc_health.memory_free": "{gb:.1f} GB of memory available",
+ "cc_health.killed_9": "ended by signal 9 (out of memory?)",
+ "cc_health.screen_says": "the screen says \"{words}\"",
+ "cc_health.disk_unreadable": "cannot read the disk space ({error})",
+ "cc_health.disk_low": "less than 1 GB left on the disk",
+ "cc_health.copy_differs": "the copy differs from the original",
+ "cc_health.copy_failed": "copy failed ({error})"
+}

@@ -1,0 +1,5 @@
+{
+ "health.none": "healthchecks の URL が設定されていません：外部通知はオフです",
+ "health.ok": "healthchecks の URL は設定済みです：ボットが動いている間、5 分ごとに接続します",
+ "health.refused": "healthchecks の URL が https ではないため接続しません。healthchecks.io で https://hc-ping.com/ で始まる URL をコピーして保存し直してください"
+}

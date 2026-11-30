@@ -1,0 +1,23 @@
+{
+ "catalog.github_status": "GitHubが{status}を返しました",
+ "catalog.github_unreadable": "GitHubの応答を読めません",
+ "catalog.github_not_list": "GitHubの応答がリストではありません",
+ "catalog.raw_status": "raw.githubusercontent.comが{status}を返しました",
+ "catalog.json_unreadable": "{tag}のplugin.jsonを読めません：{error}",
+ "catalog.wrong_name": "{tag}のplugin.jsonのnameは{got!r}で、{name!r}ではありません",
+ "catalog.limited": "GitHubのレート制限中です。{at}以降に公式プラグインリストをもう一度確認します",
+ "catalog.unreached": "GitHubにつながりません。前回の公式プラグインリストを使います（{e}）",
+ "catalog.same": "公式プラグインリストに変更はありません",
+ "catalog.look_failed": "公式プラグインリストを確認できませんでした（{name}: {error}）。前回のものを使います",
+ "catalog.newer_engine": "{tag}にはより新しいエンジンが必要です（plugin.jsonがv0.6.0以降の書き方を使っています）。先にエンジンを更新してください",
+ "catalog.not_there": "{tag}にplugin.jsonがありません（または大きすぎます）",
+ "catalog.count.one": "公式プラグインリスト：{n}個{partial}",
+ "catalog.count.other": "公式プラグインリスト：{n}個{partial}",
+ "catalog.partial": "（時間切れのため、残りは次の回に確認します）",
+ "catalog.news": "🧩 公式プラグインリストに追加されました：{plugins}。インストールするには、#setupでClaudeに{how}伝えてください。",
+ "catalog.news_sep": "／",
+ "catalog.news_item": "{title}（{name}）",
+ "catalog.news_item_pitch": "{title}（{name}）：{pitch}",
+ "catalog.news_how_one": "「{name}をインストール」と",
+ "catalog.news_how_many": "「インストール」と括弧内の名前を"
+}

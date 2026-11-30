@@ -41,16 +41,34 @@ def channel_name(key, default):
 
 AUDIT_CHANNEL = channel_name("audit", "audit")
 CHAT_CHANNEL = channel_name("chat", "chat")  # made once, on a new installation's first start: a conversation in the instance folder
-ARCHIVE_CATEGORY = _env.get("ARCHIVE_CATEGORY", "封存")  # where a detached session's channel goes
-SYSTEM_CATEGORY = channel_name("system", "系統")  # the bottom category: #audit and #guide (C-57); a category's name, but read
-# where the channels' names are (dcbot.channels.system), so the engine knows it without the bot's env file (it holds the token)
-NOT_PROJECTS = ("機器人", "文字頻道", "語音頻道", ARCHIVE_CATEGORY, SYSTEM_CATEGORY)  # categories that do not stand for a project folder
 DIVIDER = "━"  # a category named so is the owner's divider ("━━ 專案 ━━"), empty, standing for no project (manager 2026-10-20)
 
 
-def not_a_project(name):
-    """Does a category by this name stand for no project folder (the bot's own, the archive, a divider)?"""
-    return name in NOT_PROJECTS or str(name).startswith(DIVIDER)
+def __getattr__(attr):
+    """ARCHIVE_CATEGORY (where a detached session's channel goes), SYSTEM_CATEGORY (the bottom category: #audit and
+    #guide, C-57) and NOT_PROJECTS, read when asked: their names follow the installation's language (v0.8.0 C-117 4c;
+    which category is which is known by id: bot/categories.py)."""
+    from . import categories
+    if attr == "ARCHIVE_CATEGORY":
+        return categories.name("archive")
+    if attr == "SYSTEM_CATEGORY":
+        return categories.name("system")
+    if attr == "NOT_PROJECTS":
+        return tuple(categories.not_project_names() + categories.names("archive") + categories.names("system"))
+    raise AttributeError("module %r has no attribute %r" % (__name__, attr))
+
+
+def not_a_project(category):
+    """Does this category (or a category's name) stand for no project folder (the bot's own, the archive, Discord's
+    own, a divider)?"""
+    from . import categories
+    cat_name = getattr(category, "name", category)
+    if not isinstance(category, str) and categories.is_bots(category):
+        return True
+    return cat_name in __getattr__("NOT_PROJECTS") or categories.numbered(cat_name) is not None or \
+        str(cat_name).startswith(DIVIDER)
+
+
 LEASE_CHANNEL = channel_name("lease", "bot-lease")  # C-163: who is the bot (only with a standby; made by doctor/#setup)
 GUIDE_CHANNEL = channel_name("guide", "guide")  # the manual (GUIDE.md) lives here; the bot never answers in it
 SETUP_CHANNEL = channel_name("setup", "setup")  # the setup conversation (C-48); update cards hand it what needs a person (C-57)

@@ -1,6 +1,6 @@
 ---
 name: setup
-description: "The settings of a new Altention installation, asked one question at a time in Discord's #setup. Use it in #setup when the bot asks you to (\"請用 setup skill 帶使用者做完設定。\"), and whenever the person writes there while setup is not done; also when they ask there to put on a plugin from the official list (「裝 <插件>」) or to finish one (「幫我裝完 <插件>」, 「接著裝 <插件>」), or to set up a standby machine for the bot (「設備援」) or the outside notice (「設外部通知」), or to open a plugin's own channel (「開 #<名稱>」). Not for changing settings later in other channels."
+description: "The settings of a new Altention installation, asked one question at a time in Discord's #setup. Use it in #setup when the bot asks you to (\"Use the setup skill to take the user through setting up.\"), and whenever the person writes there while setup is not done; also when they ask there to put on a plugin from the official list (「裝 <插件>」) or to finish one (「幫我裝完 <插件>」, 「接著裝 <插件>」), or to set up a standby machine for the bot (「設備援」) or the outside notice (「設外部通知」), or to open a plugin's own channel (「開 #<名稱>」). Not for changing settings later in other channels."
 ---
 
 # Setting up, in #setup
@@ -36,11 +36,15 @@ opens only at the end.
 
 ## Language
 
-- Until they write, speak Traditional Chinese, or the instance's language when `status --json` shows it set
-  otherwise. At the end of the opening (below) add one line in English: "Reply in your own language and I'll go
+- The first question (`core.language`, step 3) is the installation's language: the bot's messages, the boards,
+  the notices and every channel's Claude use it. Answering it changes it at once, as `altention language set`
+  does; the questions printed after it are in that language. Ask it like any other question; its options are each
+  in their own language: never translate those.
+- Until they write, speak the instance's language (`status --json` shows it as `language`; Traditional Chinese
+  when it shows none). At the end of the opening (below) add one line in English: "Reply in your own language and I'll go
   on in it."
-- Once they write, use their language. The printed questions are in Traditional Chinese: in another language,
-  translate them **sentence by sentence**, every sentence kept, in the same order, nothing merged, dropped, shortened
+- Once they write, use their language. The printed questions are in the installation's language: when they write
+  in another one, translate them **sentence by sentence**, every sentence kept, in the same order, nothing merged, dropped, shortened
   or added, the header, the labels and the descriptions too. The permission modes' labels (`auto`, `manual`,
   `bypassPermissions`) stay in English; only 「（建議）」 is translated. Your own short sentences before each
   question are yours to say in their language.
@@ -49,10 +53,10 @@ opens only at the end.
   - question 「進度：每 10 分鐘讀新的對話紀錄，用 Claude 整理每個專案做到哪裡。會用訂閱額度。注意：要靠對話紀錄；保留進度，
     對話紀錄也會一起保留。要保留嗎？之後想開，跟 Claude 說一聲就好。」 → "Progress: every 10 minutes it reads the new
     conversation records and has Claude sum up where each project stands. It uses your subscription. Note: it
-    relies on Conversation records; keeping Progress keeps Conversation records too. Keep it? To turn it on later,
+    relies on Chat records; keeping Progress keeps Chat records too. Keep it? To turn it on later,
     just tell Claude."
   - 「保留」「自動整理每個專案的進度（對話紀錄也會一起保留）」 → "Keep": "Sums up each project's progress automatically
-    (Conversation records are kept too)"
+    (Chat records are kept too)"
   - 「關掉」「少了進度，不會自動整理專案做到哪裡，也沒有 /report 匯報」 → "Turn off": "No Progress; where each project
     stands is not summed up, and there is no /report"
 - The bot's own messages, cards and boards are in Traditional Chinese for now: say so once, in one sentence, when

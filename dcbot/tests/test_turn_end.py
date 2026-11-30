@@ -207,18 +207,17 @@ class TurnEnd(unittest.TestCase):
         card = Msg(5, "card", None, False)
         owner = Msg(1, "hi", None, False)
         owner.channel = self.ch
-        cases = [(owner, tmux_bridge.NOW_OWNER % self.ch.name),
+        cases = [(owner, "#%s：你要求立刻送出，已經按了 Ctrl+X Ctrl+S" % self.ch.name),
                  (posts.Origin(self.ch, auto=True, sender=7, sender_name="#st-1", card=card),
-                  tmux_bridge.NOW_CLAUDE % (self.ch.name, "#st-1 的 Claude ")),
+                  "#%s：#st-1 的 Claude 要求立刻送出，已經按了 Ctrl+X Ctrl+S" % self.ch.name),
                  (posts.Origin(self.ch, auto=True, sender_name="HostB 上的 Claude（x）"),
-                  tmux_bridge.NOW_CLAUDE % (self.ch.name, "HostB 上的 Claude（x）"))]
+                  "#%s：HostB 上的 Claude（x）要求立刻送出，已經按了 Ctrl+X Ctrl+S" % self.ch.name)]
         for msg, said in cases:
             self.bridge.host.audits.clear()
             with mock.patch.object(tmux_bridge.cc_typing, "send_now", mock.AsyncMock(return_value=True)):
                 self.assertTrue(asyncio.run(self.bridge.send_now(msg, "s")))
             self.assertEqual(self.bridge.host.audits, [said])
         self.assertEqual(card.reactions, ["⚡"], "a post's ⚡ on its card")
-        self.assertIn("#st-1 的 Claude 要求立刻送出", tmux_bridge.NOW_CLAUDE % (self.ch.name, "#st-1 的 Claude "))
         self.bridge.host.audits.clear()
         with mock.patch.object(tmux_bridge.cc_typing, "send_now", mock.AsyncMock(return_value=False)):
             self.assertFalse(asyncio.run(self.bridge.send_now(Msg(1, "hi", None, False), "s")))

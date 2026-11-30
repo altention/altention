@@ -61,6 +61,7 @@ import shutil
 import sys
 
 from . import config, text
+from altention import text as alt_text
 
 FORMAT = 1
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -68,8 +69,8 @@ SYNC = ("timer", "on-request", "none")
 CORE_ONLY = ("cron", "settings")  # blocks only the core may declare
 # Keys the engine no longer reads (C-95): still accepted, so an older plugin keeps working; plugins.py list and
 # release.py check-plugin remind its author to delete them. Each: (where, what to do instead).
-RETIRED = (("commands", "沒有程式讀，刪掉"), ("requires[].data", "只看 plugin，刪掉 data"),
-           ("secrets[].path", "路徑固定在 ~/.config/altention/secrets/<插件>/<名字>，刪掉 path"))  # the last: C-77 G3
+RETIRED = (("commands", "plugin.retired_commands"), ("requires[].data", "plugin.retired_requires_data"),
+           ("secrets[].path", "plugin.retired_secret_path"))  # (where, the key of what to do) the last: C-77 G3
 ON_WORDS = ("all", "bot", "one", "sources", "standby")  # what a step's "on" may say besides machine names
 STANDBY_ROLE = "dcbot-standby"  # C-163: "standby" in an "on" is every machine of the list with this role
 
@@ -90,6 +91,15 @@ OS_NAMES = ("debian", "fedora", "arch", "macos")  # the keys of needs[].install 
 OFFER_WHEN = ("install", "asked")  # C-64: at setup, when something asks for it (owner 10-21: a new plugin on the list is not asked about)
 ACCESS = ("owner", "guild")  # who may open an Activity page (C-54a): the owner alone, or anyone in the server
 TOKEN = re.compile(r"\{(engine|plugin|python|claude|instance|data|root|setting:[A-Za-z0-9_.-]+)\}")
+
+
+class Problem(str):
+    """A problem for people (the words), with what a program goes by (i18n 2b): `code`, and `key`, the same problem
+    whatever its words (a problem said once an hour is told apart by it)."""
+    def __new__(cls, words, code, key=None):
+        s = str.__new__(cls, words)
+        s.code, s.key = code, key or code
+        return s
 
 
 class PluginError(Exception):
@@ -121,23 +131,117 @@ def candidates(engine=None, instance=None, root=None):
     return out
 
 
+# C-117 1c (text v1): plugin.json's words for people, and where "i18n" may give them in another language. Top-level
+# fields by name; a list's entry by its own id/name/key ("guide.<id>.title"), never by its place.
+WORD_FIELDS = ("title", "description", "pitch", "keep", "lose")
+WORD_LISTS = (("guide", "id", ("title", "why", "do", "ask")), ("needs", "name", ("hint", "why", "ask", "size", "for")),
+              ("secrets", "name", ("label",)), ("asks", "key", ("question",)))
+
+
+def word_at(d, field):
+    """The words plugin.json `d` has at `field` ("title", "guide.<id>.do", "activity.pages.<id>.title",
+    "offer.cost"): a string, a list of strings (guide's do), or None when there is no such field."""
+    if field in WORD_FIELDS:
+        return d.get(field)
+    if field == "offer.cost":
+        return d["offer"].get("cost") if isinstance(d.get("offer"), dict) else None
+    lists = [(name, key, fields, name + ".") for name, key, fields in WORD_LISTS]
+    lists.append(("activity.pages", "id", ("title", "file_button"), "activity.pages."))
+    for name, key, fields, head in lists:
+        if not field.startswith(head) or "." not in field[len(head):]:
+            continue
+        which, part = field[len(head):].rsplit(".", 1)
+        if part not in fields:
+            return None
+        rows = (d.get("activity") or {}).get("pages") if name == "activity.pages" else d.get(name)
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and row.get(key) == which:
+                return row.get(part)
+        return None
+    return None
+
+
+def language_of(d):
+    """The language plugin.json `d` is written in (its "language"; zh-TW when it says none, as all did before)."""
+    said = d.get("language") if isinstance(d, dict) else None
+    return said if isinstance(said, str) and said in text.LANGUAGES else text.DEFAULT
+
+
+def words(d, field, language=None):
+    """The words at `field` of plugin.json `d` for an installation of `language` (default: this one's): its "i18n"
+    words in that language when the plugin is written in another and has them, else the field as it stands."""
+    if not isinstance(d, dict):
+        return None
+    language = language or text.lang()
+    own = word_at(d, field)
+    if language != language_of(d):
+        i18n = d.get("i18n")
+        per = i18n.get(language) if isinstance(i18n, dict) else None
+        said = per.get(field) if isinstance(per, dict) else None
+        if _same_kind(own, said):
+            return said
+    return own
+
+
+def _same_kind(own, said):
+    if isinstance(own, str):
+        return isinstance(said, str) and said.strip() != ""
+    return isinstance(own, list) and isinstance(said, list) and all(isinstance(x, str) for x in said)
+
+
+def _check_words(d, path):
+    """"language" and "i18n" (text v1): no plugin.format bump, an older engine ignores both. A language this engine
+    does not know (one a later engine adds) is not a refusal: language_notes() says it (#code-review of b3c2a066)."""
+    if "language" in d:
+        _need(isinstance(d["language"], str) and d["language"].strip(), path,
+              text.t("plugin.language_shape", languages=", ".join(text.LANGUAGES)))
+    if "i18n" not in d:
+        return
+    _need(isinstance(d["i18n"], dict), path, text.t("plugin.i18n_shape"))
+    for language, fields in d["i18n"].items():
+        _need(isinstance(fields, dict), path, text.t("plugin.i18n_shape"))
+        if language not in text.LANGUAGES:
+            continue  # (its words are never shown here)
+        for field, said in fields.items():
+            own = word_at(d, field) if isinstance(field, str) else None
+            _need(own is not None, path, text.t("plugin.i18n_field", language=language, field=field))
+            _need(_same_kind(own, said), path, text.t("plugin.i18n_words", language=language, field=field))
+
+
+def language_notes(d):
+    """Reminders, not refusals, of plugin.json `d` (already checked): it does not say its language (#release 11-20:
+    it is then taken as zh-TW, which a plugin written in English is not); it names a language this engine does not
+    know, in "language" (taken as zh-TW here) or in "i18n" (those words are not shown here)."""
+    if not isinstance(d, dict):
+        return []
+    out = []
+    if "language" not in d:
+        out.append(text.t("plugin.language_missing"))
+    elif d["language"] not in text.LANGUAGES:
+        out.append(text.t("plugin.language_unknown", language=d["language"], languages=", ".join(text.LANGUAGES)))
+    for language in d["i18n"] if isinstance(d.get("i18n"), dict) else ():
+        if language not in text.LANGUAGES:
+            out.append(text.t("plugin.i18n_unknown", language=language, languages=", ".join(text.LANGUAGES)))
+    return out
+
+
 def _need(cond, path, what):
     if not cond:
-        raise PluginError("%s：%s" % (path, what))
+        raise PluginError(alt_text.t("plugin.where_what", path=path, what=what))
 
 
 def _list_of(d, key, path, fields, optional=()):
     """d[key] is a list of objects having `fields` (each a str key, or (key, type))."""
     items = d.get(key, [])
-    _need(isinstance(items, list), path, "%s 要是清單" % key)
+    _need(isinstance(items, list), path, alt_text.t("plugin.list_kind", field=key))
     for i, item in enumerate(items):
-        _need(isinstance(item, dict), path, "%s[%d] 要是物件" % (key, i))
+        _need(isinstance(item, dict), path, alt_text.t("plugin.list_entry_kind", field=key, i=i))
         for f in fields:
             name, kind = f if isinstance(f, tuple) else (f, str)
-            _need(isinstance(item.get(name), kind), path, "%s[%d] 少了 %s（或型別不對）" % (key, i, name))
+            _need(isinstance(item.get(name), kind), path, alt_text.t("plugin.list_entry_missing", field=key, i=i, name=name))
         for name, kind in optional:
             if name in item and item[name] is not None:
-                _need(isinstance(item[name], kind), path, "%s[%d].%s 型別不對" % (key, i, name))
+                _need(isinstance(item[name], kind), path, alt_text.t("plugin.list_entry_type", field=key, i=i, name=name))
     return items
 
 
@@ -179,12 +283,10 @@ def make_channel_folder(folder, base):
         real, top = os.path.realpath(folder), os.path.realpath(base)
         return real == top or real.startswith(top.rstrip(os.sep) + os.sep)
     if base is not None and not inside():
-        raise PluginError("頻道的資料夾 %s 實際上指到 %s，不在 %s 底下（有符號連結指出去）：不開" % (
-            folder, os.path.realpath(folder), base))
+        raise PluginError(alt_text.t("plugin.channel_folder_outside", folder=folder, real=os.path.realpath(folder), base=base))
     os.makedirs(folder, mode=0o700, exist_ok=True)
     if base is not None and not inside():
-        raise PluginError("頻道的資料夾 %s 實際上指到 %s，不在 %s 底下（有符號連結指出去）：不開" % (
-            folder, os.path.realpath(folder), base))
+        raise PluginError(alt_text.t("plugin.channel_folder_outside", folder=folder, real=os.path.realpath(folder), base=base))
     return folder
 
 
@@ -197,146 +299,151 @@ def _length(text):
 def check(d, path="plugin.json", core=False):
     """Raise PluginError naming the file and the field if `d` is not a usable plugin.json; return d. `core`: this is
     the engine's own altention/core.plugin.json, the only file that may be named core."""
-    _need(isinstance(d, dict), path, "不是 JSON 物件")
+    _need(isinstance(d, dict), path, alt_text.t("plugin.not_object"))
     fmt = d.get("format", 1)
-    _need(isinstance(fmt, int), path, "format 要是整數")
+    _need(isinstance(fmt, int), path, alt_text.t("plugin.format_kind"))
     if fmt > FORMAT:
-        sys.stderr.write("altention：%s 的格式是 %d，比這版引擎認得的 %d 新；照樣讀，新的欄位會被忽略\n" % (path, fmt, FORMAT))
+        sys.stderr.write(alt_text.t("plugin.format_newer", path=path, fmt=fmt, format=FORMAT))
     for key in ("name", "title", "description"):
-        _need(isinstance(d.get(key), str) and d[key].strip(), path, "少了 %s" % key)
-    _need(check_name(d["name"]), path, "name 只能用小寫英文、數字和 -")
-    _need(d.get("machines", "all") in ("all", "one"), path, "machines 只能是 all 或 one")
+        _need(isinstance(d.get(key), str) and d[key].strip(), path, alt_text.t("plugin.field_missing", field=key))
+    _need(check_name(d["name"]), path, alt_text.t("plugin.name_chars"))
+    _need(d.get("machines", "all") in ("all", "one"), path, alt_text.t("plugin.machines_kind"))
     _need(type(d.get("standby", False)) is bool, path,
-          "standby 只能是 true 或 false，而且只配 machines one")
+          alt_text.t("plugin.standby_kind"))
     _need(not (d.get("standby") is True and d.get("machines") != "one"),
-          path, "standby 只能是 true 或 false，而且只配 machines one")
-    _need((d["name"] == "core") == core, path, "只有引擎的 altention/core.plugin.json 是核心，其他插件不能叫 core"
-          if not core else "altention/core.plugin.json 的 name 要是 core")
+          path, alt_text.t("plugin.standby_kind"))
+    _need((d["name"] == "core") == core, path, alt_text.t("plugin.core_name_taken")
+          if not core else alt_text.t("plugin.core_name"))
     if not core:
         for key in CORE_ONLY:
-            _need(key not in d, path, "%s 只有核心可以宣告" % key)
+            _need(key not in d, path, alt_text.t("plugin.core_only", field=key))
     _list_of(d, "hooks", path, ["event", "command"], [("matcher", str), ("timeout", int)])
     for i, s in enumerate(_list_of(d, "schedules", path, ["name", ("when", dict), ("do", dict)])):
-        _need(isinstance(s.get("scheduler", True), bool), path, "schedules[%d].scheduler 只能是 true 或 false" % i)
-        _need(not forbidden_run(s), path, "schedules[%d]（%s）是同步或引擎更新：永遠不進排程器，留在自己的 cron，"
-              "標成 \"scheduler\": false" % (i, s.get("name")))
+        _need(isinstance(s.get("scheduler", True), bool), path, alt_text.t("plugin.scheduler_kind", i=i))
+        if s.get("redraws_board") is not None:  # v0.8.0 C-117 4a: what altention language set runs at once
+            _need(isinstance(s["redraws_board"], bool), path, text.t("plugin.redraws_board_shape", i=i))
+            _need(not s["redraws_board"] or ("run" in s["do"] and any(
+                isinstance(c, dict) and c.get("kind") == "board" for c in d.get("channels") or [])), path,
+                text.t("plugin.redraws_board_where", i=i))
+        _need(not forbidden_run(s), path, alt_text.t("plugin.schedule_is_sync", i=i, name=s.get("name")))
         _need(sum(k in s["when"] for k in ("at", "every", "once")) == 1, path,
-              "schedules[%d].when 要剛好一種：at、every、once" % i)
-        _need(sum(k in s["do"] for k in ("message", "run")) == 1, path, "schedules[%d].do 要剛好一種：message、run" % i)
+              alt_text.t("plugin.schedule_when_one", i=i))
+        _need(sum(k in s["do"] for k in ("message", "run")) == 1, path, alt_text.t("plugin.schedule_do_one", i=i))
         w = s["when"]
         if "at" in w:
             _need(re.match(r"^([01]\d|2[0-3]):[0-5]\d$", str(w["at"])) is not None, path,
-                  "schedules[%d].when.at 要寫成 HH:MM（例如 08:05）" % i)
+                  alt_text.t("plugin.schedule_at_format", i=i))
         if "every" in w and w.get("offset") not in (None, "machine"):
             every, off = _length(w["every"]), _length(w["offset"])
-            _need(every and off is not None and off < every, path, "schedules[%d].when.offset 要比 every 小" % i)
+            _need(every and off is not None and off < every, path, alt_text.t("plugin.schedule_offset_short", i=i))
     for i, s in enumerate(_list_of(d, "setup", path, ["name"], [("optional", bool), ("today", str), ("lazy", bool)])):
         _need("run" in s and (s["run"] is None or isinstance(s["run"], str)), path,
-              "setup[%d].run 要是指令，或 null（還只是記錄、不能執行）" % i)
+              alt_text.t("plugin.setup_run_kind", i=i))
     for i, s in enumerate(_list_of(d, "data", path, ["name", "path"], [("private", bool)])):
-        _need(s.get("sync", "timer") in SYNC, path, "data[%d].sync 只能是 %s" % (i, "、".join(SYNC)))
+        _need(s.get("sync", "timer") in SYNC, path, alt_text.t("plugin.data_sync_kind", i=i, allowed=text.items(SYNC)))
     _list_of(d, "skills", path, ["name", "path"])
     for i, n in enumerate(_list_of(d, "needs", path, ["name", "check"], [  # C-61 E2: system tools, looked for, never installed
             ("hint", str), ("why", str), ("size", str), ("optional", bool), ("ask", str), ("install", dict), ("for", list)])):
         _need(all(isinstance(k, str) and isinstance(v, str) for k, v in n.get("install", {}).items()), path,
-              "needs[%d].install 要寫成 {作業系統: 指令}（%s）" % (i, "、".join(OS_NAMES)))
-        _need(all(isinstance(x, str) for x in n.get("for", [])), path, "needs[%d].for 要是文字的清單（少了它不能用的功能）" % i)
+              alt_text.t("plugin.needs_install_kind", i=i, systems=text.items(OS_NAMES)))
+        _need(all(isinstance(x, str) for x in n.get("for", [])), path, alt_text.t("plugin.needs_for_kind", i=i))
     secrets = d.get("secrets") if isinstance(d.get("secrets"), list) else []
     secret_names = [s.get("name") for s in secrets if isinstance(s, dict)]
     ids = []
     for i, g in enumerate(_list_of(d, "guide", path, ["id", "title"], [  # C-77: steps the user takes outside (plugin_steps)
             ("why", str), ("url", str), ("do", list), ("ask", str), ("run", str), ("optional", bool), ("secret", dict),
             ("after", list), ("gate", list)])):
-        _need(check_name(g["id"]) and g["id"] not in ids, path, "guide[%d].id 要是小寫英數和 - 的名字，而且不重複" % i)
+        _need(check_name(g["id"]) and g["id"] not in ids, path, alt_text.t("plugin.guide_id", i=i))
         ids.append(g["id"])
-        _need(g.get("check") is None or isinstance(g["check"], str), path, "guide[%d].check 要是指令，或 null（檢查不了，用 ask 問）" % i)
-        _need(g.get("check") is not None or isinstance(g.get("ask"), str), path, "guide[%d] 的 check 是 null，要寫 ask（問使用者的那一句）" % i)
+        _need(g.get("check") is None or isinstance(g["check"], str), path, alt_text.t("plugin.guide_check_kind", i=i))
+        _need(g.get("check") is not None or isinstance(g.get("ask"), str), path, alt_text.t("plugin.guide_ask_needed", i=i))
         for key in ("do", "after", "gate"):
-            _need(all(isinstance(x, str) for x in g.get(key) or []), path, "guide[%d].%s 要是文字的清單" % (i, key))
-        _need(all(x in ids[:-1] for x in g.get("after") or []), path, "guide[%d].after 只能寫它前面的步驟的 id" % i)
+            _need(all(isinstance(x, str) for x in g.get(key) or []), path, alt_text.t("plugin.guide_list_kind", i=i, field=key))
+        _need(all(x in ids[:-1] for x in g.get("after") or []), path, alt_text.t("plugin.guide_after", i=i))
         sec = g.get("secret")
         if sec is not None:
             _need(isinstance(sec.get("name"), str) and isinstance(sec.get("label"), str), path,
-                  "guide[%d].secret 要寫 name 和 label" % i)
-            _need(sec["name"] in secret_names, path, "guide[%d].secret.name（%s）要是 secrets[] 裡的名字" % (i, sec["name"]))
+                  alt_text.t("plugin.guide_secret_fields", i=i))
+            _need(sec["name"] in secret_names, path, alt_text.t("plugin.guide_secret_name", i=i, name=sec["name"]))
     if "offer" in d:  # C-64: when and at what cost it is offered; the words are "pitch"; the answers are the instance's
         o = d["offer"]
-        _need(isinstance(o, dict) and isinstance(o.get("cost", ""), str), path, "offer 要是物件，cost 要是文字")
-        _need(o.get("when", "install") in OFFER_WHEN, path, "offer.when 只能是 %s" % "、".join(OFFER_WHEN))
+        _need(isinstance(o, dict) and isinstance(o.get("cost", ""), str), path, alt_text.t("plugin.offer_kind"))
+        _need(o.get("when", "install") in OFFER_WHEN, path, alt_text.t("plugin.offer_when_kind", allowed=text.items(OFFER_WHEN)))
     _list_of(d, "requires", path, ["plugin"])
     for i, c in enumerate(_list_of(d, "channels", path, ["name"], [("kind", str), ("setting", str), ("name_setting", str),
                                                                   ("folder", str), ("folder_setting", str)])):
-        _need(c.get("category", "main") in ("main", "system"), path, "channels[%d].category 只能是 main 或 system" % i)
+        _need(c.get("category", "main") in ("main", "system"), path, alt_text.t("plugin.channel_category", i=i))
         for key in ("folder", "folder_setting"):  # plugin.format 5: where a Claude channel's Claude works
-            _need(c.get(key) is None or c.get("kind") == "claude", path, "channels[%d].%s 只有 kind 是 claude 的頻道能寫" % (i, key))
+            _need(c.get(key) is None or c.get("kind") == "claude", path, alt_text.t("plugin.channel_claude_only", i=i, field=key))
         _need(c.get("folder") is None or folder_ok(c["folder"]), path,
-              "channels[%d].folder 要寫插件資料資料夾裡的相對路徑（不能是絕對路徑、~ 開頭或含 ..）" % i)
+              alt_text.t("plugin.channel_folder_kind", i=i))
     for i, a in enumerate(_list_of(d, "asks", path, ["key", "question"])):  # C-57 S3: a setting the reconcile asks in #setup
-        _need(isinstance(a.get("unless", {}), dict), path, "asks[%d].unless 要是物件（設定 → 那個值就不用問）" % i)
+        _need(isinstance(a.get("unless", {}), dict), path, alt_text.t("plugin.asks_unless_kind", i=i))
     for i, s in enumerate(_list_of(d, "secrets", path, ["name"], [("path", str), ("label", str)])):  # C-77 G3: the path is fixed
-        _need(check_name(s["name"]), path, "secrets[%d].name 只能用小寫英文、數字和 -" % i)
+        _need(check_name(s["name"]), path, alt_text.t("plugin.secret_name_chars", i=i))
     if core:
         for i, c in enumerate(_list_of(d, "cron", path, ["name", ("when", (str, dict)), "run"])):
             w = c["when"]
             if isinstance(w, dict):  # 3a.10: every/offset/after, for this machine's minute
                 _need(set(w) <= {"every", "offset", "after"} and "every" in w and _length(w["every"]), path,
-                      "cron[%d].when 只能寫 every（加 offset、after）" % i)
+                      alt_text.t("plugin.cron_when_every", i=i))
                 _need(w.get("offset") in (None, "machine") or _length(w["offset"]) is not None, path,
-                      "cron[%d].when.offset 要是 machine 或一段時間" % i)
-                _need("after" not in w or _length(w["after"]) is not None, path, "cron[%d].when.after 要是一段時間" % i)
+                      alt_text.t("plugin.cron_offset_kind", i=i))
+                _need("after" not in w or _length(w["after"]) is not None, path, alt_text.t("plugin.cron_after_kind", i=i))
     _need(re.match(r"^>=\s*v?[0-9]+\.[0-9]+\.[0-9]+$", str(d.get("engine", ">=0.0.0")).strip()) is not None, path,
-          "engine 要寫成 \">=X.Y.Z\"（這個插件要的引擎版本）")  # C-61 E3
-    _need(isinstance(d.get("test", ""), str), path, "test 要是指令（在新版的副本裡跑，結束碼 0 才換）")  # C-61 E3
+          alt_text.t("plugin.engine_kind"))  # C-61 E3
+    _need(isinstance(d.get("test", ""), str), path, alt_text.t("plugin.test_kind"))  # C-61 E3
     if "rewrite" in d:  # C-71b: the bot hands Claude's final reply to this command before posting it (dcbot/bot/rewrite.py)
         r = d["rewrite"]
-        _need(isinstance(r, dict), path, "rewrite 要是物件（command、timeout、when）")
-        _need(isinstance(r.get("command"), str) and r["command"].strip(), path, "rewrite.command 要是指令")
+        _need(isinstance(r, dict), path, alt_text.t("plugin.rewrite_kind"))
+        _need(isinstance(r.get("command"), str) and r["command"].strip(), path, alt_text.t("plugin.rewrite_command_kind"))
         t = r.get("timeout", 30)
-        _need(isinstance(t, int) and not isinstance(t, bool) and 0 < t <= 60, path, "rewrite.timeout 要是 1 到 60 的整數（秒）")
+        _need(isinstance(t, int) and not isinstance(t, bool) and 0 < t <= 60, path, alt_text.t("plugin.rewrite_timeout_kind"))
         when = r.get("when", "")
-        _need(isinstance(when, str), path, "rewrite.when 要是文字（regex）")
+        _need(isinstance(when, str), path, alt_text.t("plugin.rewrite_when_kind"))
         try:
             re.compile(when)
         except re.error as e:
-            _need(False, path, "rewrite.when 不是正確的 regex：%s" % e)
+            _need(False, path, alt_text.t("plugin.rewrite_when_regex", e=e))
     if "activity" in d:  # C-54a: pages a Discord Activity opens; the bot's 打開 button checks `access` (dcbot/bot/activity.py)
         a = d["activity"]
-        _need(isinstance(a, dict) and isinstance(a.get("pages", []), list), path, "activity 要是物件，pages 要是清單")
+        _need(isinstance(a, dict) and isinstance(a.get("pages", []), list), path, alt_text.t("plugin.activity_kind"))
         ids = []
         for i, page in enumerate(a.get("pages", [])):
-            _need(isinstance(page, dict), path, "activity.pages[%d] 要是物件" % i)
+            _need(isinstance(page, dict), path, alt_text.t("plugin.page_kind", i=i))
             _need(isinstance(page.get("id"), str) and check_name(page["id"]), path,
-                  "activity.pages[%d].id 要是小寫英文字母開頭、只有小寫英數和 - 的名字" % i)
-            _need(page["id"] not in ids, path, "activity.pages 有兩頁都叫 %s" % page["id"])
+                  alt_text.t("plugin.page_id", i=i))
+            _need(page["id"] not in ids, path, alt_text.t("plugin.page_id_twice", id=page["id"]))
             ids.append(page["id"])
-            _need(isinstance(page.get("title", ""), str), path, "activity.pages[%d].title 要是文字" % i)
+            _need(isinstance(page.get("title", ""), str), path, alt_text.t("plugin.page_title_kind", i=i))
             _need(page.get("access", "owner") in ACCESS, path,
-                  "activity.pages[%d].access 要是 owner（只有擁有者）或 guild（伺服器裡的人都能開）" % i)
+                  alt_text.t("plugin.page_access", i=i))
             _need(isinstance(page.get("opens_files", False), bool), path,  # C-116: buttons on files posted with --file
-                  "activity.pages[%d].opens_files 要是 true 或 false" % i)
+                  alt_text.t("plugin.page_opens_files", i=i))
             _need(isinstance(page.get("file_button", ""), str) and len(page.get("file_button", "")) <= 80, path,
-                  "activity.pages[%d].file_button 要是 80 字以內的文字（檔案按鈕上的字）" % i)
+                  alt_text.t("plugin.page_file_button", i=i))
     uses = d.get("uses", {})
-    _need(isinstance(uses, dict), path, "uses 要是物件（介面名 → 版本）")
+    _need(isinstance(uses, dict), path, alt_text.t("plugin.uses_kind"))
     for k, v in uses.items():
         _need(_version_ok(v) or (isinstance(v, dict) and _version_ok(v.get("v")) and set(v) <= {"v", "optional"}
                                  and isinstance(v.get("optional", False), bool)), path,
               text.t("plugin.uses_shape", name=k))
     offers = d.get("interfaces", {})
-    _need(isinstance(offers, dict), path, "interfaces 要是物件（介面名 → {version, what, paths, also}）")
+    _need(isinstance(offers, dict), path, alt_text.t("plugin.interfaces_kind"))
     for k, e in offers.items():
-        _need(re.match(r"^[a-z][a-z0-9.-]*$", k) is not None, path, "interfaces 的名字 %s 只能用小寫英文、數字、. 和 -" % k)
+        _need(re.match(r"^[a-z][a-z0-9.-]*$", k) is not None, path, alt_text.t("plugin.interface_name_chars", k=k))
         _need(isinstance(e, dict) and isinstance(e.get("version"), int) and not isinstance(e["version"], bool)
-              and e["version"] >= 1, path, "interfaces.%s.version 要是 1 以上的整數" % k)
-        _need(isinstance(e.get("what", ""), str), path, "interfaces.%s.what 要是文字" % k)
+              and e["version"] >= 1, path, alt_text.t("plugin.interface_version_kind", k=k))
+        _need(isinstance(e.get("what", ""), str), path, alt_text.t("plugin.interface_what_kind", k=k))
         for key in ("paths", "also"):
-            _need(isinstance(e.get(key, []), list), path, "interfaces.%s.%s 要是清單" % (k, key))
-    _need(isinstance(d.get("provides", ""), str), path, "provides 要是文字")
-    _need(isinstance(d.get("pitch", ""), str), path, "pitch 要是文字")
-    _need(isinstance(d.get("schedule_files_default", ""), str), path, "schedule_files_default 要是路徑")
-    _need(isinstance(d.get("keep", ""), str), path, "keep 要是文字")
-    _need(isinstance(d.get("lose", ""), str), path, "lose 要是文字")
-    _need(isinstance(d.get("order", 0), int) and not isinstance(d.get("order", 0), bool), path, "order 要是整數")
+            _need(isinstance(e.get(key, []), list), path, alt_text.t("plugin.interface_list_kind", k=k, field=key))
+    _need(isinstance(d.get("provides", ""), str), path, alt_text.t("plugin.provides_kind"))
+    _need(isinstance(d.get("pitch", ""), str), path, alt_text.t("plugin.pitch_kind"))
+    _need(isinstance(d.get("schedule_files_default", ""), str), path, alt_text.t("plugin.schedule_files_default_kind"))
+    _need(isinstance(d.get("keep", ""), str), path, alt_text.t("plugin.keep_kind"))
+    _need(isinstance(d.get("lose", ""), str), path, alt_text.t("plugin.lose_kind"))
+    _need(isinstance(d.get("order", 0), int) and not isinstance(d.get("order", 0), bool), path, alt_text.t("plugin.order_kind"))
+    _check_words(d, path)
     return d
 
 
@@ -349,7 +456,7 @@ def retired(d):
         out.append(RETIRED[1])
     if d.get("name") != "core" and any(isinstance(s, dict) and "path" in s for s in d.get("secrets", [])):  # the core's lie elsewhere
         out.append(RETIRED[2])
-    return out
+    return [(where, text.t(key)) for where, key in out]
 
 
 def interfaces(engine=None):
@@ -359,10 +466,10 @@ def interfaces(engine=None):
         with open(path, encoding="utf-8") as f:
             found = json.load(f)["interfaces"]
     except (OSError, ValueError, KeyError, TypeError) as e:
-        raise PluginError("%s：讀不出來（%s）" % (path, e))
+        raise PluginError(alt_text.t("plugin.interfaces_file_unreadable", path=path, e=e))
     if not isinstance(found, dict) or not all(isinstance(e, dict) and isinstance(e.get("version"), int)
                                               for e in found.values()):
-        raise PluginError("%s：interfaces 的每一項都要有整數的 version" % path)
+        raise PluginError(alt_text.t("plugin.interfaces_file_version", path=path))
     return found
 
 
@@ -384,7 +491,7 @@ def use_problem(name, v, offered, elsewhere=None):
     if have is None:
         return text.t("plugin.uses_missing", name=name)
     if want != have["version"] and want not in (have.get("also") or []):
-        versions = "、v".join(str(x) for x in [have["version"]] + list(have.get("also") or []))
+        versions = text.items([str(have["version"])] + ["v%s" % x for x in have.get("also") or []])
         return text.t("plugin.uses_version_plugin", name=name, want=want, have=versions, provider=have["provider"]) \
             if have.get("provider") else text.t("plugin.uses_version", name=name, want=want, have=versions)
     return ""
@@ -396,7 +503,7 @@ def uses_problem(d, offered, elsewhere=None):
     by a plugin not on there, to name it. An optional entry never stops it (optional_off says those)."""
     out = [use_problem(name, v, offered, elsewhere) for name, v in sorted((d.get("uses") or {}).items())
            if not want_of(v)[1]]
-    return "；".join(x for x in out if x)
+    return text.t("text.clause_sep").join(x for x in out if x)
 
 
 def missing_why(name, why, offered, elsewhere=None, unsure=None, broken=(), core=None):
@@ -409,7 +516,7 @@ def missing_why(name, why, offered, elsewhere=None, unsure=None, broken=(), core
     if name in (unsure or {}):
         return text.t("plugin.uses_provider_unknown", name=name, provider=unsure[name][0], why=unsure[name][1])
     if broken and name not in (core or {}):
-        return text.t("plugin.uses_maybe_broken", name=name, plugins="、".join(sorted(broken)))
+        return text.t("plugin.uses_maybe_broken", name=name, plugins=text.items(sorted(broken)))
     return why
 
 
@@ -541,7 +648,7 @@ def unsure_why(d, offered, core, unsure, broken):
         if name in unsure:
             return text.t("plugin.uses_provider_unknown", name=name, provider=unsure[name][0], why=unsure[name][1])
         if broken and name not in core:
-            return text.t("plugin.uses_maybe_broken", name=name, plugins="、".join(sorted(broken)))
+            return text.t("plugin.uses_maybe_broken", name=name, plugins=text.items(sorted(broken)))
     return ""
 
 
@@ -571,9 +678,9 @@ def load(path, core=False):
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
     except OSError as e:
-        raise PluginError("%s：讀不到（%s）" % (path, e))
+        raise PluginError(alt_text.t("plugin.file_unreadable", path=path, e=e))
     except ValueError as e:
-        raise PluginError("%s：不是合法的 JSON（%s）" % (path, e))
+        raise PluginError(alt_text.t("plugin.file_not_json", path=path, e=e))
     return check(d, path, core)
 
 
@@ -594,15 +701,15 @@ def source_of(entry):
         return False, None
     if "local" in entry:
         if entry["local"] is not True:
-            return True, "local 只能寫 true（不 clone、只在有這個資料夾的機器算數）"
+            return True, alt_text.t("plugin.source_local_kind")
         if "source" in entry or "version" in entry:
-            return True, "local 和 source、version 只能寫一種"
+            return True, alt_text.t("plugin.source_local_or")
         return True, None
     if not (isinstance(entry.get("source"), str) and entry["source"].strip()):
-        return True, "source 要寫 git 網址（寫了 version 就要有 source）"
+        return True, alt_text.t("plugin.source_url")
     version = entry.get("version")
     if not (isinstance(version, str) and version.strip()) or any(c.isspace() for c in version):
-        return True, "version 要寫標籤（vX.Y.Z）或 commit"
+        return True, alt_text.t("plugin.source_version")
     return True, None
 
 
@@ -655,7 +762,7 @@ def discover(engine=None, instance=None, root=None, broken=None, drafts=None, se
                     drafts.append((d["name"], folder, d))
                 continue
         if d["name"] in names:
-            problems.append("%s：名稱 %s 跟 %s 重複，略過這一份" % (path, d["name"], names[d["name"]]))
+            problems.append(alt_text.t("plugin.name_twice", path=path, name=d["name"], first=names[d["name"]]))
             continue
         names[d["name"]] = path
         plugins.append((d["name"], os.path.dirname(os.path.realpath(path)), d))
@@ -692,39 +799,39 @@ def when_problem(when, core=False):
     ("daily" or a list of sun..sat), or "every" (minutes dividing an hour, or hours dividing a day) with "offset"
     ("machine" or a length shorter than every); the core's lines also take "after"; never "once"."""
     if not isinstance(when, dict):
-        return "when 要是物件"
+        return alt_text.t("plugin.when_kind")
     allowed = {"at", "days", "every", "offset"} | ({"after"} if core else set())
     odd = sorted(k for k in when if k not in allowed)
     if odd:
-        return "when 不認得 %s（只能有 %s）" % ("、".join(odd), "、".join(sorted(allowed)))
+        return alt_text.t("plugin.when_odd", odd=text.items(odd), allowed=text.items(sorted(allowed)))
     if core and "every" not in when:
-        return "核心的排程只能寫 every（加 offset、after）"
+        return alt_text.t("plugin.when_core_every")
     if ("at" in when) == ("every" in when):
-        return "when 要剛好一種：at 或 every"
+        return alt_text.t("plugin.when_one")
     if "at" in when:
         if "offset" in when or "after" in when:
-            return "at 不能配 offset"
+            return alt_text.t("plugin.when_at_offset")
         if not (isinstance(when["at"], str) and re.match(r"^([01]\d|2[0-3]):[0-5]\d$", when["at"])):
-            return "at 要寫成 HH:MM（例如 08:05），不是 %r" % (when["at"],)
+            return alt_text.t("plugin.when_at_format", at=when["at"])
         days = when.get("days", "daily")
         if days != "daily" and not (isinstance(days, list) and days and all(d in DAY_NAMES for d in days)
                                     and len(set(days)) == len(days)):
-            return "days 要是 \"daily\" 或像 [\"mon\", \"fri\"] 的清單（sun mon tue wed thu fri sat）"
+            return alt_text.t("plugin.when_days")
         return ""
     if "days" in when:
-        return "every 不能配 days"
+        return alt_text.t("plugin.when_every_days")
     every = _span_minutes(when["every"])
     if every is None:
-        return "every 要寫成像 10m、2h 的長度，不是 %r" % (when["every"],)
+        return alt_text.t("plugin.when_every_format", every=when["every"])
     if not ((every < 60 and 60 % every == 0) or (every % 60 == 0 and 1440 % every == 0)):
-        return "every %s 寫不成 cron：要能整除一小時（例如 5m、15m、30m）或一天（例如 1h、6h、24h）" % when["every"]
+        return alt_text.t("plugin.when_every_cron", every=when["every"])
     off = when.get("offset")
     if off is not None and off != "machine":
         m = _span_minutes(off) if off != "0m" else 0
         if m is None or m >= every:
-            return "offset 要是 machine，或比 every 短的長度"
+            return alt_text.t("plugin.when_offset")
     if "after" in when and _span_minutes(when["after"]) is None:
-        return "after 要是像 3m 的長度"
+        return alt_text.t("plugin.when_after")
     return ""
 
 
@@ -739,10 +846,10 @@ def schedule_overrides(name, settings):
     else:
         block, where = instance_entry(name, settings), "plugins.%s" % name
         if block is None:
-            return None, "%s 不是物件" % where
+            return None, alt_text.t("plugin.where_not_object", where=where)
     found = block.get("schedules", {})
     if not isinstance(found, dict):
-        return None, "%s.schedules 要是物件（{\"排程名\": {\"when\": …}}）" % where
+        return None, alt_text.t("plugin.schedules_kind", where=where)
     return found, None
 
 
@@ -791,23 +898,24 @@ def effective_schedules(name, d, settings):
         label = labels.get(s.get("name")) or "%s.%s" % (where, s.get("name"))
         why = ""
         if not isinstance(o, dict):
-            why = "要是物件"
+            why = alt_text.t("plugin.override_kind")
         else:
             odd = sorted(k for k in o if k not in OVERRIDE_KEYS)
             if odd:
-                why = "不認得 %s（只能改 %s）" % ("、".join(odd), "、".join(OVERRIDE_KEYS if not core else ("when", "enabled")))
+                why = alt_text.t("plugin.override_odd", odd=text.items(odd),
+                                 allowed=text.items(OVERRIDE_KEYS if not core else ("when", "enabled")))
             elif core and "timezone" in o:
-                why = "核心的排程不能改 timezone"
+                why = alt_text.t("plugin.override_core_timezone")
             elif "enabled" in o and not isinstance(o["enabled"], bool):
-                why = "enabled 只能是 true 或 false"
+                why = alt_text.t("plugin.override_enabled_kind")
             elif core and o.get("enabled") is False and s.get("name") in CORE_ALWAYS_ON:
-                why = "不能關（引擎更新和同步是修正送到這台的路），只能改時間"
+                why = alt_text.t("plugin.override_always_on")
             elif "timezone" in o and o["timezone"] not in ("machine", None):
-                why = "timezone 只能是 \"machine\" 或 null（照 core.timezone）"
+                why = alt_text.t("plugin.override_timezone")
             elif "when" in o:
                 why = when_problem(o["when"], core)
         if why:
-            item["unknown"] = "%s：%s" % (label, why)
+            item["unknown"] = alt_text.t("plugin.label_why", label=label, why=why)
         else:
             if s.get("name") in labels:
                 item["from"] = labels[s.get("name")]  # where it came from, when not under its own schedules (sync.interval)
@@ -824,10 +932,12 @@ def effective_schedules(name, d, settings):
         items.append(item)
     for key in sorted(k for k in (found or {}) if k not in labels):
         if key not in names:
-            problems.append("%s.%s：%s 沒有叫 %s 的排程（有：%s）" % (where, key, name, key, "、".join(n for n in names if isinstance(n, str)
-                                                                                        and (not core or n in CORE_OVERRIDABLE)) or "沒有"))
+            has = [n for n in names if isinstance(n, str) and (not core or n in CORE_OVERRIDABLE)]
+            problems.append(alt_text.t("plugin.schedule_name_unknown", where=where, field=key, name=name,
+                                       names=text.items(has) or text.t("plugin.none")))
         elif core and key not in CORE_OVERRIDABLE:
-            problems.append("%s.%s：這一版還不能改（核心只開放 %s）" % (where, key, "、".join(CORE_OVERRIDABLE)))
+            problems.append(alt_text.t("plugin.schedule_core_closed", where=where, field=key,
+                                       allowed=text.items(CORE_OVERRIDABLE)))
     return items, problems
 
 
@@ -879,21 +989,21 @@ def why_unknown(name, settings, bot, known, machine=None):
     """The reason a plugin's place came out unknown, for plan and doctor to say (settings and bot as given to
     placement())."""
     if settings is None:
-        return "實例設定讀不出來"
+        return alt_text.t("plugin.settings_unreadable")
     if known is not None and machine is not None and machine not in known:
-        return "這台（%s）不在機器清單上：認不出自己的名字時不增不刪（檢查 ~/.config/altention/host 或清單的 hostname 欄位）" % machine
+        return alt_text.t("plugin.machine_unlisted", machine=machine)
     entry = instance_entry(name, settings)
     if entry is None:
-        return "實例設定裡 plugins.%s（或 plugins）不是物件" % name
+        return alt_text.t("plugin.entry_not_object", name=name)
     for key in ("on", "disabled_on"):
         if key in entry and not _names(entry[key]):
-            return "實例設定裡 plugins.%s.%s 寫的不是機器名或機器名清單" % (name, key)
+            return alt_text.t("plugin.entry_machines_kind", name=name, field=key)
     where = _names(entry.get("on"))
     if where and known is not None and any(w not in known for w in where):
-        return "plugins.%s.on 寫了機器清單裡沒有的機器（%s）" % (name, "、".join(w for w in where if w not in known))
+        return alt_text.t("plugin.on_unlisted", name=name, machines=text.items(w for w in where if w not in known))
     if not bot:
-        return "不知道機器人在哪台（機器清單讀不出來，或沒有任何一台有 dcbot 角色），只在一台跑的插件又沒寫 on"
-    return "原因不明"
+        return alt_text.t("plugin.bot_unknown")
+    return alt_text.t("plugin.reason_unknown")
 
 
 def this_machine(problems):
@@ -902,7 +1012,7 @@ def this_machine(problems):
     try:
         return config.this_machine()
     except Exception as e:
-        problems.append("認不出這台在機器清單上的名字（%s），暫時用 %s" % (e, config.stated_name() or config.hostname()))
+        problems.append(alt_text.t("plugin.own_name_unknown", e=e, fallback=config.stated_name() or config.hostname()))
         return config.stated_name() or config.hostname()
 
 
@@ -919,22 +1029,22 @@ def on_this_machine(machine=None, engine=None, root=None):
         inst = config.instance_dir()
     except Exception as e:  # a pointer to a folder that is not there
         inst = None
-        problems.append("實例的位置讀不出來（%s）" % e)
+        problems.append(alt_text.t("plugin.instance_place_unreadable", e=e))
     if not inst:
         settings = None  # not joined yet, or the folder is away for now: its settings are not "none"
-        problems.append("這台沒有實例（還沒 join，或實例的資料夾暫時不在）：插件在哪台跑都當成「不知道」")
+        problems.append(alt_text.t("plugin.no_instance"))
     else:
         try:
             settings = config.settings()
         except Exception as e:  # config.ConfigError: the file is there but broken
             settings = None
-            problems.append("實例設定讀不出來（%s）：插件在哪台跑都當成「不知道」，不增不刪" % e)
+            problems.append(Problem(alt_text.t("plugin.settings_unread_unknown", e=e), "settings-unread"))
     try:
         bot = config.bot_machine()[0]  # (name, machine, here)
         known = set(config.inventory().get("machines") or {}) or None
     except Exception as e:
         bot = known = None
-        problems.append("機器清單讀不出來（%s）：只在一台跑的插件當成「不知道」，不增不刪" % e)
+        problems.append(alt_text.t("plugin.machines_unread_unknown", e=e))
     machine = machine or this_machine(problems)
     broken, drafts = [], []
     plugins, found = discover(engine, inst or "", root, broken, drafts, settings)
@@ -943,7 +1053,7 @@ def on_this_machine(machine=None, engine=None, root=None):
     for n, f, d in plugins:
         _, bad = source_of(instance_entry(n, settings)) if settings is not None and external(f, root) else (True, None)
         if bad:
-            out.append((n, f, d, "unknown", "實例設定裡 plugins.%s 的來源不能用：%s" % (n, bad)))
+            out.append((n, f, d, "unknown", Problem(alt_text.t("plugin.source_unusable", n=n, bad=bad), "source-unusable")))
             continue
         where = placement(n, d, machine, settings, bot, known)
         out.append([n, f, d, where, why_unknown(n, settings, bot, known, machine) if where == "unknown" else ""])
@@ -975,8 +1085,8 @@ def on_this_machine(machine=None, engine=None, root=None):
         except PluginError:
             pass
     out = [tuple(r) for r in out]
-    out += [(n, f, None, "unknown", "plugin.json 讀不出來") for n, f in broken]
-    out += [(n, f, d, "draft", DRAFT_WHY % n) for n, f, d in drafts]
+    out += [(n, f, None, "unknown", alt_text.t("plugin.json_unreadable")) for n, f in broken]
+    out += [(n, f, d, "draft", draft_why(n)) for n, f, d in drafts]
     return out, problems
 
 
@@ -988,19 +1098,21 @@ def external_notes(rows, settings, root=None):
         if d is None or not external(f, root):
             continue
         here.add(n)
+        out += [(n, said) for said in language_notes(d)]
         if os.path.basename(os.path.realpath(f)) != n:
-            out.append((n, "資料夾叫 %s，plugin.json 的 name 是 %s：資料夾請改成 plugins/%s（clone 也會放在那裡）"
-                        % (os.path.basename(os.path.realpath(f)), n, n)))
+            out.append((n, alt_text.t("plugin.folder_name", folder=os.path.basename(os.path.realpath(f)), n=n)))
     block = settings.get("plugins") if isinstance(settings, dict) else None
     for n, entry in sorted(block.items()) if isinstance(block, dict) else []:
         if n not in here and source_of(entry) == (True, None):
-            out.append((n, "實例寫了 %s（%s），這台沒有 %s" % (
-                n, "local" if entry.get("local") else "%s %s" % (entry["source"], entry["version"]),
-                os.path.join(root or config.root(), EXTERNAL, n))))
+            said = "local" if entry.get("local") else "%s %s" % (entry["source"], entry["version"])
+            out.append((n, alt_text.t("plugin.declared_missing", n=n, said=said,
+                                      folder=os.path.join(root or config.root(), EXTERNAL, n))))
     return out
 
 
-DRAFT_WHY = "草稿：實例的 plugins.json 還沒寫 plugins.%s 的來源（source 和 version，或 local: true），不裝、不排程、不問設定"
+def draft_why(name):
+    """Why the external plugin `name` is a draft (on_this_machine's reason for it)."""
+    return alt_text.t("plugin.draft_why", name=name)
 
 
 def skill_owners(rows, engine=None):
@@ -1078,7 +1190,7 @@ def link_skills(engine=None, add_only=False):
         rows, _ = on_this_machine(None, engine)
     except Exception as e:
         rows = None
-        out["why"] = dict((n, "插件讀不出來（%s: %s）" % (type(e).__name__, e)) for n in names)
+        out["why"] = dict((n, alt_text.t("plugin.plugins_unreadable", name=type(e).__name__, e=e)) for n in names)
     if rows is None:  # nothing can be told: every skill waits
         unsure = set(names)
     else:
@@ -1087,7 +1199,7 @@ def link_skills(engine=None, add_only=False):
         owners = skill_owners(rows, engine)
         out["off"] = set(sk for sk, owner in owners.items() if where.get(owner) in ("disabled", "blocked"))
         unsure = set(sk for sk, owner in owners.items() if where.get(owner) == "unknown")
-        out["why"] = dict((sk, why.get(owners[sk]) or "原因不明") for sk in unsure)
+        out["why"] = dict((sk, why.get(owners[sk]) or alt_text.t("plugin.reason_unknown")) for sk in unsure)
     for name in names:
         src, link = os.path.join(folder, name), os.path.join(home_skills, name)
         if name in out["off"]:
@@ -1190,7 +1302,7 @@ def schedule_files(d, folder, settings):
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
-        raise PluginError("schedule_files 要是路徑或路徑的清單，不是 %s" % json.dumps(value, ensure_ascii=False)[:80])
+        raise PluginError(alt_text.t("plugin.schedule_files_kind", value=json.dumps(value, ensure_ascii=False)[:80]))
     listed = [os.path.expanduser(v.strip()) for v in value]
     if default is None:
         return listed
@@ -1223,7 +1335,7 @@ def expand(text, folder=None, settings=None):
             return os.path.realpath(ENGINE)
         if key == "plugin":
             if not folder:
-                raise PluginError("{plugin} 用在沒有插件資料夾的地方")
+                raise PluginError(alt_text.t("plugin.token_plugin"))
             return folder
         if key == "python":  # the system's, not whatever a venv in the caller's PATH puts first (cron would differ)
             return "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else (shutil.which("python3") or "python3")
@@ -1233,7 +1345,7 @@ def expand(text, folder=None, settings=None):
         if key == "instance":
             inst = config.instance_dir()
             if not inst:
-                raise PluginError("{instance}：這台還沒有實例")
+                raise PluginError(alt_text.t("plugin.token_instance"))
             return inst
         if key == "data":
             return os.environ.get("ALT_DATA") or os.path.join(config.root(), "data")
@@ -1243,7 +1355,7 @@ def expand(text, folder=None, settings=None):
         node = config.settings() if settings is None else settings
         for part in path.split("."):
             if not isinstance(node, dict) or part not in node:
-                raise PluginError("{setting:%s}：實例設定裡沒有這一項" % path)
+                raise PluginError(alt_text.t("plugin.token_setting", path=path))
             node = node[part]
         if isinstance(node, str):
             return node

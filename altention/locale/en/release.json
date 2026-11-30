@@ -1,0 +1,8 @@
+{
+ "release.tags_not_in_history": "{tags}, released before this version, is not in the history of {commit} (a release branch came back into main without its tag): the last release would be taken to be an older one, and A7, A8 and A12 would look at the wrong range. To fix: git merge -s ours {tag} on main (the tree stays the same), fast-forward main to it once reviewed, and publish from the new main",
+ "release.merged_back_yes": "v{version} is in the history of {rev} ({commit}): merged back",
+ "release.merged_back_no": "v{version} is not in the history of {rev} ({commit}): deploy.sh --commit merges back with one parent. To fix: in a worktree of {rev}, git merge -s ours v{version} (the tree stays the same); once reviewed, bin/home-git merge --ff-only that commit in the live tree, bin/home-git push, and run this again",
+ "release.merged_back_no_tag": "This repository has no tag v{version} (git fetch --tags first)",
+ "release.merged_back_no_rev": "{rev} not found",
+ "release.merged_back_failed": "Not checked: {error}"
+}

@@ -343,7 +343,8 @@ class Go(GoRig):
     def test_questions_and_doctor_are_said_not_failed(self):
         self.start()
         self.release("0.2.0")
-        self.codes["reconcile"] = (0, "補 開 #update\n問 要不要開秘書\n問 用量方案\n")
+        self.codes["reconcile"] = (0, "fill: #update\nALT-RECONCILE fill\nask: the secretary?\nALT-RECONCILE ask\n"
+                                      "ask: the plan\nALT-RECONCILE ask\n")  # (setup.py reconcile --codes; words any language)
         self.codes["doctor"] = (1, "fail x\n")
         self.codes["install"] = (2, "todo core.y 要你動手\n")
         self.assertEqual(self.go("v0.2.0", "--card", "update-v0.2.0"), 0)
@@ -1062,6 +1063,14 @@ class Others(GoRig):
         self.assertIn("⚠️ pi：連不上", last)
         self.assertTrue(any("⏳ mac：更新中…" in c[1] for c in self.cards), "each going said on the card")
 
+    def test_another_machines_card_in_english_is_cut_at_its_first_sentence(self):
+        """C-117 2b: a machine whose installation speaks en says its card in en: its result is its first sentence
+        there too, not all of it with the notes after."""
+        self.assertEqual(update_go.verdict(0, "✅ The engine is at v0.2.0. What is new:\n- x\n"),
+                         ("ok", "The engine is at v0.2.0."))
+        self.assertEqual(update_go.verdict(0, "✅ 引擎已更新到 v0.2.0。這版的重點：\n- x\n"), ("ok", "引擎已更新到 v0.2.0。"))
+        self.assertEqual(update_go.verdict(0, "✅ at v0.2.0")[1], "at v0.2.0", "no end: all of it")
+
     def test_this_one_stopping_takes_no_other(self):
         self.start()
         self.write(self.engine, "tool.py", "X = 'mine'\n")
@@ -1531,7 +1540,7 @@ class Plugins(GoRig):
         self.assertIn("（不會跟著「更新」一起換：新版會在這台多做一些事", text)
         self.assertEqual(ids, ["later", "details", "ask"])
         ask = buttons[-1]["arg"]
-        self.assertIn("多了：新的改寫回覆：{python} {plugin}/rw.py", ask)
+        self.assertIn("多了：新的改寫回覆（", ask)  # (its command not shown: ja review B37)
         self.assertIn("多了：所有 Claude 都會讀到它的 skill：rigskill", ask)
         self.assertIn("有 hook 或改寫回覆的要另外再問一次", ask)
         self.assertEqual(self.cli("plugin", "demo", "v0.2.0"), 1, self.out)  # 6b: asked on its own first

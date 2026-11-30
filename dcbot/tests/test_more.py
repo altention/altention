@@ -462,7 +462,7 @@ class FencesPaired(unittest.TestCase):
         self.assertTrue(process.MARK.search(piece), piece[-60:])
         self.assertEqual(piece.count("```") % 2, 0)
         self.assertEqual(piece.more[:3], (0, "prompt", 200))
-        self.assertTrue(piece.endswith("\n```\n" + process.MORE % (piece.more[3] - 200)), "the fence is closed ahead of the line that says it is cut")
+        self.assertTrue(piece.endswith("\n```\n" + process.more(piece.more[3] - 200)), "the fence is closed ahead of the line that says it is cut")
 
     def test_paired_and_whole_fences(self):
         self.assertEqual(process.paired("a ``` b"), "a ``` b\n```")
@@ -488,7 +488,7 @@ class RoomForTheFrame(unittest.TestCase):
         while at < len(text.strip()):
             got = transcript.piece(items, 1, transcript.TEXT, at, process.EXPAND)
             left = got["total"] - got["next"]
-            top, end = process.head(got, at, transcript.TEXT), process.MORE % left if left > 0 else process.foot(got, transcript.TEXT)
+            top, end = process.head(got, at, transcript.TEXT), process.more(left) if left > 0 else process.foot(got, transcript.TEXT)
             parts = process.stretch(got, first=len(top) + 1, last=len(end) + 1)
             parts[-1] = (parts[-1][0] + "\n" + end, parts[-1][1])
             parts[0] = (top + "\n" + parts[0][0], parts[0][1])
@@ -529,7 +529,7 @@ class TheLastGuard(World):
         with mock.patch("builtins.print") as printed, mock.patch.object(process, "fitted_said", False):
             got = process.fitting([(head + "\n" + code, 50), ("short", 60)])
             self.assertEqual(got, [(code, 50), ("short", 60)], "over 2000 with the small line, not without")
-            long = "```\n" + "\n".join("z" * 99 for _ in range(30)) + "\n```\n" + process.MORE % 7
+            long = "```\n" + "\n".join("z" * 99 for _ in range(30)) + "\n```\n" + process.more(7)
             got = process.fitting([(head + "\n" + long, 70)])
             self.assertEqual(([at for _, at in got], len(got)), ([None, 70], 2), "cut again: its place stays with the last part")
             for body, _ in got:
@@ -538,7 +538,7 @@ class TheLastGuard(World):
             self.assertTrue(process.MARK.search(got[-1][0]))
             self.assertEqual("".join(b for b, _ in got).count("z"), 2970)
             self.assertEqual(printed.call_count, 1, "said once")
-            odd = process.fitting([("w" * 5000 + "\n" + process.MORE % 3 + "\n" + "v" * 100, 80)])  # (nothing it is handed makes it fail)
+            odd = process.fitting([("w" * 5000 + "\n" + process.more(3) + "\n" + "v" * 100, 80)])  # (nothing it is handed makes it fail)
             self.assertTrue(all(len(b) <= process.DISCORD_MAX for b, _ in odd) and odd[-1][1] == 80)
 
     def test_posted_through_the_guard_and_gone_on_with(self):

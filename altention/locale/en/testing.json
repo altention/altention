@@ -1,0 +1,10 @@
+{
+ "testing.live_changed": "{live_line}: {item} (not written by a test; let through)\n",
+ "testing.home_touched": "\n✗ A test touched the real home folder ({home}):\n",
+ "testing.added": "added",
+ "testing.gone": "gone",
+ "testing.changed": "changed",
+ "testing.home_line": "  {label}: {item}\n",
+ "testing.golden_missing": "golden {case} is not there yet (spec {spec}): once sure this is the interface, run tools/golden update {case}",
+ "testing.golden_changed": "golden {case} changed (spec {spec}):\n{diff}\nIf the interface really changes: tools/golden update {case}, with a line golden: {case} — <why> in the commit message"
+}

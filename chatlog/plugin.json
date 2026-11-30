@@ -1,6 +1,7 @@
 {
   "format": 1,
   "name": "chatlog",
+  "language": "zh-TW",
   "title": "對話紀錄",
   "description": "把這台機器每個 Claude Code 對話存成可以讀的 Markdown 和原始紀錄，放進一個 git repo。",
   "pitch": "把這台機器所有 Claude Code 對話自動存成看得懂的文字檔，之後可以搜尋、回顧。不花訂閱額度。",
@@ -57,5 +58,21 @@
       "sync": "on-request",
       "private": true
     }
-  ]
+  ],
+  "i18n": {
+    "en": {
+      "title": "Chat records",
+      "description": "Saves every Claude Code conversation on this machine as readable Markdown and raw records, in a git repo.",
+      "pitch": "Saves all Claude Code conversations on this machine as readable text files by itself, so you can search them and look back later. Uses none of your subscription allowance.",
+      "keep": "Conversations are saved as text files you can search",
+      "lose": "Conversations are not saved as text files"
+    },
+    "ja": {
+      "title": "会話の記録",
+      "description": "このマシンのすべての Claude Code の会話を、読める Markdown と元の記録として git リポジトリに保存します。",
+      "pitch": "このマシンのすべての Claude Code の会話を自動で、読みやすいテキストファイルに保存し、あとで検索したり振り返ったりできます。サブスクリプションの上限は使いません。",
+      "keep": "会話がテキストファイルに保存され、検索できる",
+      "lose": "会話がテキストファイルに保存されない"
+    }
+  }
 }

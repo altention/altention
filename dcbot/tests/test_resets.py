@@ -136,8 +136,8 @@ class OwnChannel(Base):
         self.assertIn("🔄 這個頻道的 Claude 開了新對話：context 滿了", self.a.sent[-1])
         got = self.given_to(1)
         self.assertEqual(len(got), 1)
-        self.assertTrue(got[0].startswith("（新對話）"), got)
-        self.assertIn("交接檔", got[0])
+        self.assertTrue(got[0].startswith("(New conversation)"), got)
+        self.assertIn("handover file", got[0])
         asyncio.run(end())
         self.assertEqual(self.bot.tmux.closed, [1], "once")
 
@@ -214,7 +214,7 @@ class ThroughTheBridge(test_calls.Base):
         self.assertEqual(self.closed, [5])
         self.assertNotIn("reset_after", st)
         self.assertEqual(len(self.typed), 1)
-        self.assertIn("交接檔", self.typed[0])
+        self.assertIn("handover file", self.typed[0])
 
     def test_another_turns_end_does_nothing(self):
         st = self.asked_in("p1")

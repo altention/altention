@@ -1,0 +1,14 @@
+{
+ "botside.config_unreadable": "設定讀不出來（{e}）",
+ "botside.last_bot": "{prog}：{problem}；用上次找到的機器人（{name}）\n",
+ "botside.no_last_bot": "{problem}，也沒有上次找到的機器人可用",
+ "botside.unreachable_tried": "連不上 {name}（試過 {tried}）",
+ "botside.unreachable_no_alias": "連不上 {name}（機器清單裡沒有它的 ssh 別名）",
+ "botside.minutes": "{n:d} 分鐘",
+ "botside.seconds": "{timeout:d} 秒",
+ "botside.timed_out": "連到 {name} 的指令 {took}還沒結束（經 {alias}），已經停掉；指令可能已經做了，沒有重送",
+ "botside.line_dropped": "連到 {name} 的線斷了（經 {alias}），指令可能已經做了，沒有重送",
+ "botside.dcctl_error": "dcctl：{e}",
+ "botside.handed_twice": "dcctl：這個指令是別台轉來的，但這台認為機器人在 {name}；沒有再轉出去（兩台的機器清單要對一下）",
+ "botside.usage": "用法：botside.py --reach（doctor 用：這台的 dcctl 轉不轉得到機器人那台，JSON）"
+}

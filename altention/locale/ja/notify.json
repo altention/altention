@@ -1,0 +1,5 @@
+{
+ "notify.failed": "altention dc notify：{error}",
+ "notify.wait_range": "altention dc notify：--wait には 1 から {wait_most:d} までの秒数を指定してください",
+ "notify.no_message": "altention dc notify：メッセージがありません"
+}

@@ -1,0 +1,5 @@
+{
+ "dchook.clipped": "… (cut short: the original has {n} characters, only the first {max_text} were passed on; the whole text is in the conversation record)",
+ "dchook.hooks_removed": "Removed dchook's global hooks: {path}",
+ "dchook.hooks_installed": "Installed dchook's global hooks: {path}"
+}

@@ -15,6 +15,8 @@ import time
 import traceback
 
 from . import calls, cc_health, deliver, messages
+from .childwait import reap
+from altention import text as alt_text
 
 ACTIVE = False
 PIN_KEEP, PIN_NEW = "ccpin:keep", "ccpin:new"  # the reminder's buttons (section 3.3)
@@ -56,7 +58,7 @@ class Watch(object):
             return None
         other = cc_health.not_the_version(text or why, signal)
         if other:
-            print("[cc] %s 的失敗不算（%s）：#%s %s" % (version, other, channel, why[:120]), flush=True)
+            print(alt_text.t("cc_watch.not_counted", version=version, other=other, channel=channel, why=why[:120]), flush=True)
             return "not_the_version"
         if time.time() - self.started < cc_health.GRACE_SECS and kind != "json":
             self.held.append((kind, channel, version, why))
@@ -108,7 +110,7 @@ class Watch(object):
         second = await self.probe.run(cc_health.binary())
         if second.get("ok") is False:
             second["same"] = second.get("step") == first.get("step") and \
-                kind_of(second.get("why")) == kind_of(first.get("why"))
+                kind_of(second) == kind_of(first)
         return second
 
     async def suspect(self, version):
@@ -119,15 +121,16 @@ class Watch(object):
         self.busy.add(version)
         try:
             got = await self.probed(version)
-            cc_health.mark_probed(version, {k: got.get(k) for k in ("ok", "step", "why", "same")})
-            await self.audit("C-162：Claude Code %s 探測%s" % (version, "通過" if got.get("ok") else (
-                "沒辦法跑（%s）" % got.get("why") if got.get("ok") is None else "失敗（第 %s 步：%s）" % (got.get("step"), got.get("why")))))
+            cc_health.mark_probed(version, {k: got.get(k) for k in ("ok", "step", "kind", "why", "same")})
+            await self.audit(alt_text.t("cc_watch.probe_result", version=version, result=alt_text.t("cc_watch.passed") if got.get("ok") else (
+                alt_text.t("cc_watch.could_not_run", why=got.get("why")) if got.get("ok") is None else
+                alt_text.t("cc_watch.failed_step", step=got.get("step"), why=got.get("why")))))
             if got.get("ok"):
                 cc_health.forget_failures(version)
             elif got.get("ok") is False and got.get("same"):
                 other = cc_health.not_the_version(got.get("screen", ""))
                 if other:  # (section 2.1: the probe too shows the usage limit or the login: their own way, not this)
-                    await self.audit("C-162：探測失敗，但不是版本的問題（%s），不降級" % other)
+                    await self.audit(alt_text.t("cc_watch.probe_not_version", other=other))
                 elif not await self.fall_back(version, got.get("why")):  # section 2.0 step 1: the older version first
                     await self.down("tmux", version, got.get("why"))
         finally:
@@ -143,7 +146,8 @@ class Watch(object):
         try:
             got = await self.probe.print_check(cc_health.binary())
             cc_health.mark_probed(version, {k: got.get(k) for k in ("ok", "why")}, key="json_probed")
-            await self.audit("C-162：Claude Code %s 簡易模式檢查%s" % (version, "通過" if got.get("ok") else "失敗（%s）" % got.get("why")))
+            await self.audit(alt_text.t("cc_watch.json_check", version=version, result=alt_text.t("cc_watch.passed") if got.get("ok")
+                                        else alt_text.t("cc_watch.failed_why", why=got.get("why"))))
             if got.get("ok"):
                 cc_health.forget_failures(version)
             elif got.get("ok") is False and not cc_health.not_the_version(got.get("why", "")):
@@ -161,7 +165,8 @@ class Watch(object):
         try:
             got = await self.probe.print_check(cc_health.binary())
             cc_health.mark_probed(version, {k: got.get(k) for k in ("ok", "why")}, key="start_probed")
-            await self.audit("C-162：Claude Code %s 起不來的檢查%s" % (version, "通過" if got.get("ok") else "失敗（%s）" % got.get("why")))
+            await self.audit(alt_text.t("cc_watch.start_check", version=version, result=alt_text.t("cc_watch.passed") if got.get("ok")
+                                        else alt_text.t("cc_watch.failed_why", why=got.get("why"))))
             if got.get("ok"):
                 cc_health.forget_failures(version)
             elif got.get("ok") is False and not cc_health.not_the_version(got.get("why", "")):
@@ -180,13 +185,13 @@ class Watch(object):
         if got.get("ok") and check == "print":   # (#code-review-2 on 0c0b58d); and a print turn when print broke
             got = await self.probe.print_check(good["path"])
         if not got.get("ok"):
-            await self.audit("C-162：退回用的 Claude Code %s 也不能用（%s）" % (good["version"], got.get("why")))
+            await self.audit(alt_text.t("cc_watch.fallback_unusable", version=good["version"], why=got.get("why")))
             return False
         cc_health.set_pin(good, version)
         self.bridge.reopen_off(good["version"])  # windows running the version that broke: reopened on the kept one
         head = "%s %s" % (messages.cc("pinned", new=version, old=good["version"]), calls.mention())
         await calls.system(self.bridge.notify_channel, "cc:pin", version, head.strip())
-        await self.audit("C-162：Claude Code %s 不能用（%s），機器人改用 %s" % (version, why, good["version"]))
+        await self.audit(alt_text.t("cc_watch.pinned", version=version, why=why, good=good["version"]))
         return True
 
     def worded_down(self, kind, version):
@@ -206,8 +211,10 @@ class Watch(object):
         head = self.worded_down(kind, version) + ("" if alone else " " + calls.mention())
         more = ([] if alone else [messages.cc("missing")]) + ([calls.channels_text(held)] if held else [])
         await calls.system(self.bridge.notify_channel, "cc:" + kind, version, head.strip(), more)
-        await self.audit("C-162：Claude Code %s 的%s壞了（%s）；頻道：%s" % (
-            version, "互動畫面" if kind == "tmux" else "簡易模式（stream-json）", why, "、".join("#%s" % c for c in held) or "沒有"))
+        await self.audit(alt_text.t(
+            "cc_watch.down", version=version, why=why,
+            way=alt_text.t("cc_watch.way_tmux") if kind == "tmux" else alt_text.t("cc_watch.way_json"),
+            channels=alt_text.t("cc_watch.sep_list").join("#%s" % c for c in held) or alt_text.t("cc_watch.none")))
 
     # ---------------------------------------------------------------- the way back (section 2.3)
     async def maybe_back(self):
@@ -240,7 +247,7 @@ class Watch(object):
         self.busy.add(version)
         try:
             got = await self.probe.run(cc_health.installed())
-            cc_health.mark_probed(version, {k: got.get(k) for k in ("ok", "step", "why")})
+            cc_health.mark_probed(version, {k: got.get(k) for k in ("ok", "step", "kind", "why")})
             if got.get("ok"):
                 got = await self.probe.print_check(cc_health.installed())
         finally:
@@ -252,7 +259,7 @@ class Watch(object):
     async def unpin(self, version):
         cc_health.clear_pin()
         await calls.over(self.bridge.notify_channel, "cc:pin", messages.cc("back", version=version))
-        await self.audit("C-162：Claude Code %s 檢查通過，機器人不再停在舊版" % version)
+        await self.audit(alt_text.t("cc_watch.unpinned", version=version))
 
     async def tick(self, now=None):
         """Every few minutes once started: the way back (maybe_back), a new Claude Code version drilled (hourly look,
@@ -270,7 +277,7 @@ class Watch(object):
             good = cc_health.last_good()
             if good is None or good["path"] != pinned["path"] or await off_loop(cc_health.last_good, check=True) is None:
                 cc_health.clear_pin()
-                await self.audit("C-162：留下的 Claude Code %s 跟當初記下的不一樣，不再用它" % pinned.get("version"))
+                await self.audit(alt_text.t("cc_watch.kept_differs", version=pinned.get("version")))
                 return
         days = cc_health.pin_days()
         if now - pinned.get("since", now) > days * 86400 and not pinned.get("reminded"):
@@ -301,7 +308,7 @@ class Watch(object):
         mark = lambda ok: "✅" if ok else "❌"  # noqa: E731
         await self.audit(messages.cc("drilled", version=version, start=mark(got.get("started")), screen=mark(got.get("screen")),
                                      print=mark(got.get("print"))) + (
-                         "" if got.get("ok") else "（%s）" % (got.get("why") or "演練有一項沒接住")))
+                         "" if got.get("ok") else alt_text.t("cc_watch.paren", why=got.get("why") or alt_text.t("cc_watch.drill_step_missed"))))
         if not itself and tries >= 2:
             await self.confirm_new(version, got)
 
@@ -316,9 +323,9 @@ class Watch(object):
             real = await self.probe.run(cc_health.installed())
         if real.get("ok") and not got.get("print"):
             real = await self.probe.print_check(cc_health.installed())
-        await self.audit("C-162：Claude Code %s 用真的連線再檢查一次：%s" % (version, "通過" if real.get("ok") else real.get("why")))
+        await self.audit(alt_text.t("cc_watch.real_check", version=version, result=alt_text.t("cc_watch.passed") if real.get("ok") else real.get("why")))
         if real.get("ok") is False and not cc_health.not_the_version(real.get("screen") or real.get("why") or ""):
-            await self.fall_back(version, real.get("why") or "新版的檢查沒過", check="print")
+            await self.fall_back(version, real.get("why") or alt_text.t("cc_watch.new_check_failed"), check="print")
 
     async def remind(self, pinned, days):
         try:
@@ -342,7 +349,7 @@ class Watch(object):
         if cid not in (PIN_KEEP, PIN_NEW):
             return False
         if interaction.user.id != cfg.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("cc_watch.owner_only"), ephemeral=True)
             return True
         await interaction.response.edit_message(view=None)
         said = await self.choose_pin(cid == PIN_KEEP)
@@ -369,11 +376,11 @@ class Watch(object):
             cc_health.clear_pin()
             cc_health.set_broken("tmux", pinned.get("from"))
             said = messages.cc("pin_left", new=pinned.get("from"))
-        chose = "繼續停" if keep else "改用新版的簡易模式"
+        chose = alt_text.t("cc_watch.chose_keep") if keep else alt_text.t("cc_watch.chose_new")
         if by is None:
-            await self.audit("C-162：停在舊版的提醒，使用者選了%s" % chose)
+            await self.audit(alt_text.t("cc_watch.pin_owner_chose", chose=chose))
             return said
-        await self.audit("C-162：停在舊版的提醒，%s%s 選了%s（為什麼：%s）" % (by, mark, chose, why or "沒寫"))
+        await self.audit(alt_text.t("cc_watch.pin_agent_chose", by=by, mark=mark, chose=chose, why=why or alt_text.t("cc_watch.not_given")))
         return "%s\n-# %s" % (said, messages.cc("pin_by_keep" if keep else "pin_by_new", by=by))
 
     async def cctest(self, say):
@@ -382,19 +389,20 @@ class Watch(object):
         lets a pin go. The words for the channel."""
         version = cc_health.version_of(cc_health.installed()) or "?"
         if self.probe is None:
-            return self.failed_words(version, "沒有探測可以用")
+            return self.failed_words(version, alt_text.t("cc_watch.no_probe"))
         await say(messages.cc("cctest_start", version=version))
         failed = []
         got = await self.probe.run(cc_health.installed())
         if not got.get("ok"):
-            failed.append("一般模式：%s" % (got.get("why") or "原因不明"))
-        for name, check in (("簡易模式", self.probe.print_check), ("純文字模式", self.probe.text_check)):
+            failed.append(alt_text.t("cc_watch.tmux_failed", why=got.get("why") or alt_text.t("cc_watch.unknown_reason")))
+        for name, check in ((alt_text.t("cc_watch.mode_print"), self.probe.print_check), (alt_text.t("cc_watch.mode_text"), self.probe.text_check)):
             got = await check(cc_health.installed())
             if not got.get("ok"):
-                failed.append("%s：%s" % (name, got.get("why") or "原因不明"))
-        await self.audit("C-162：!cctest Claude Code %s：%s" % (version, "通過" if not failed else "；".join(failed)))
+                failed.append(alt_text.t("cc_watch.mode_failed", name=name, why=got.get("why") or alt_text.t("cc_watch.unknown_reason")))
+        await self.audit(alt_text.t("cc_watch.cctest_audit", version=version, result=alt_text.t("cc_watch.passed") if not failed
+                                    else alt_text.t("cc_watch.sep_reasons").join(failed)))
         if failed:
-            return self.failed_words(version, "；".join(failed))
+            return self.failed_words(version, alt_text.t("cc_watch.sep_reasons").join(failed))
         got = await off_loop(cc_health.keep_copy, version, cc_health.installed())  # (copied and hashed: not on the loop)
         why = got if isinstance(got, str) else None
         if why is None:
@@ -403,7 +411,7 @@ class Watch(object):
         if pinned and version != pinned.get("version"):
             await self.unpin(version)
         if why:
-            await self.audit("C-162：Claude Code %s 沒有留下備份（%s）" % (version, why))
+            await self.audit(alt_text.t("cc_watch.no_backup", version=version, why=why))
             return messages.cc("cctest_ok_nokeep", version=version, why=why)
         return messages.cc("cctest_ok", version=version)
 
@@ -421,11 +429,11 @@ class Watch(object):
             for kind in list(cc_health.broken()):
                 got = await (self.probe.run(cc_health.binary()) if kind == "tmux" else self.probe.print_check(cc_health.binary()))
                 if kind == "tmux":
-                    cc_health.mark_probed(version, {k: got.get(k) for k in ("ok", "step", "why")})
+                    cc_health.mark_probed(version, {k: got.get(k) for k in ("ok", "step", "kind", "why")})
                 if got.get("ok"):
                     await self.back(kind, version)
                 else:
-                    failed[kind] = got.get("why") or "原因不明"
+                    failed[kind] = got.get("why") or alt_text.t("cc_watch.unknown_reason")
         finally:
             self.busy.discard(version)
         return failed
@@ -434,7 +442,8 @@ class Watch(object):
         cc_health.clear_broken(kind)
         await calls.over(self.bridge.notify_channel, "cc:" + kind,
                          messages.cc("back" if kind == "tmux" else "back_json", version=version))
-        await self.audit("C-162：Claude Code %s 檢查通過，%s回來了" % (version, "互動畫面" if kind == "tmux" else "簡易模式"))
+        await self.audit(alt_text.t("cc_watch.way_back", version=version,
+                                    way=alt_text.t("cc_watch.way_tmux") if kind == "tmux" else alt_text.t("cc_watch.mode_print")))
 
     async def retry(self, say=None):
         """`!mode retry`: every broken way checked now (C-162 section 2.3); `say` is told first that it is being
@@ -452,7 +461,7 @@ class Watch(object):
         if not failed:
             return messages.cc("retry_held") + messages.cc("retry_held_after", mode=mode)
         return messages.cc("retry_failed_json" if list(failed) == ["json"] else "retry_failed", version=version,
-                           why="；".join(failed.values()), mode=messages.cc("mode_" + cc_health.effective("tmux", {})))
+                           why=alt_text.t("cc_watch.sep_reasons").join(failed.values()), mode=messages.cc("mode_" + cc_health.effective("tmux", {})))
 
     async def audit(self, text):
         try:
@@ -476,18 +485,17 @@ async def drill():
         try:
             await asyncio.wait_for(proc.wait(), 20)
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-        return {"ok": False, "why": "演練超過 %d 分鐘" % (DRILL_SECS // 60)}
+            await reap(proc)
+        return {"ok": False, "why": alt_text.tn("cc_watch.drill_timeout", DRILL_SECS // 60)}
     except OSError as e:
-        return {"ok": False, "why": "演練跑不起來（%s）" % e}
+        return {"ok": False, "why": alt_text.t("cc_watch.drill_no_start", error=e)}
     for line in reversed(out.decode("utf-8", "replace").splitlines()):
         if line.startswith("{"):
             try:
                 return json.loads(line)
             except ValueError:
                 break
-    return {"ok": False, "why": cc_health.tail(err.decode("utf-8", "replace"), 2) or "演練沒有結果（結束碼 %s）" % proc.returncode}
+    return {"ok": False, "why": cc_health.tail(err.decode("utf-8", "replace"), 2) or alt_text.t("cc_watch.drill_no_result", code=proc.returncode)}
 
 
 async def off_loop(fn, *args, **kw):
@@ -496,11 +504,7 @@ async def off_loop(fn, *args, **kw):
     return await asyncio.get_running_loop().run_in_executor(None, functools.partial(fn, *args, **kw))
 
 
-def kind_of(why):
-    """What kind of reason a probe failed for, to tell "the same" from another: it ended at once, or a screen not
-    known, or no reply, or else its words."""
-    why = why or ""
-    for word in ("一開就結束", "找不到輸入框", "沒有得到回覆", "答不出"):
-        if word in why:
-            return word
-    return why
+def kind_of(got):
+    """What kind of reason a probe (cc_probe.Probe.run) failed for, to tell "the same" from another: its "kind" (it
+    ended at once, a screen not known, no reply, …: the same in every language), or else its words."""
+    return got.get("kind") or got.get("why") or ""

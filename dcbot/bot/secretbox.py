@@ -30,6 +30,7 @@ import time
 import discord
 
 from . import config, deliver, messages
+from .childwait import reap
 from .util import split_message
 
 KEEP, KEEP_DAYS = 20, 7          # buttons remembered in a channel's state
@@ -148,11 +149,7 @@ async def _store(plugin, name, value):
     try:
         out, _ = await asyncio.wait_for(proc.communicate(value.encode("utf-8")), STORE_SECS)
     except asyncio.TimeoutError:
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
-        await proc.wait()
+        await reap(proc)
         return say("slow", secs=STORE_SECS), None
     lines = [x for x in out.decode("utf-8", "replace").splitlines() if x.strip()]
     if proc.returncode in (0, 1) and lines:

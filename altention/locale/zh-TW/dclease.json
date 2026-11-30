@@ -1,0 +1,19 @@
+{
+ "dclease.ssh_down": "ssh 不通",
+ "dclease.ssh_no_state": "ssh 通，但沒查到（{engine}/dcbot/state 不在）",
+ "dclease.ssh_no_heartbeat": "ssh 通，讀不到心跳",
+ "dclease.ssh_heartbeat": "ssh 通，心跳 {secs} 秒前",
+ "dclease.ssh_restarting": "ssh 通，但機器人一直重啟（程序才跑 {secs} 秒）",
+ "dclease.own_message_gone": "這台自己的那則訊息不在了",
+ "dclease.bad_token": "機器人的 token 不對",
+ "dclease.no_permission": "沒有權限",
+ "dclease.no_channel": "頻道不在",
+ "dclease.rate_limited": "Discord 限速",
+ "dclease.discord_down": "Discord 那邊出問題",
+ "dclease.discord_error": "Discord 回了錯誤（{code}）",
+ "dclease.timed_out": "超過時間",
+ "dclease.network": "網路連不上",
+ "dclease.program_error": "程式出錯（{name}）",
+ "dclease.no_trouble": "沒有問題了",
+ "dclease.unknown_args": "dclease：不認得 {args}（-h 看說明）"
+}

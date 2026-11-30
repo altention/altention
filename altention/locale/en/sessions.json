@@ -1,0 +1,20 @@
+{
+ "sessions.notice": "🤖 Bot notice: {text}",
+ "sessions.relay": "📨 {sender}: {text}",
+ "sessions.midway": "(added while it was working) ",
+ "sessions.no_summary": "(no summary)",
+ "sessions.task": "⚙️ Background task done: {summary}",
+ "sessions.no_reply": "(no text reply this turn)",
+ "sessions.no_recap": "(the conversation so far cannot be read)",
+ "sessions.cut": " … (cut)",
+ "sessions.no_reply_yet": "(no reply to this turn yet)",
+ "sessions.title_sep": ": ",
+ "sessions.current": " (current)",
+ "sessions.none": "This working folder has no conversation to take back yet.",
+ "sessions.tag_current": "  ← current",
+ "sessions.tag_taken": "  (in use by another channel)",
+ "sessions.tag_mine": "  ★",
+ "sessions.last_words": "  last words: ",
+ "sessions.row": "`{i:d}` {v1} · {prompts:d} messages · `{v2}`{tag}\n  {about}",
+ "sessions.listing": "**Recent conversations in this working folder** (★: ones this channel has used)\n{v1}\nTake one back with `!resume <number>` or `!resume <start of the id>`."
+}

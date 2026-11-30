@@ -7,6 +7,8 @@ import os
 import re
 import time
 
+from . import wordscore
+
 KEEP_DAYS = 14
 NAME_CHARS = 80  # an engine before 0.5.1 took up to 80 characters and nothing else: a name under both still passes there
 NAME_BYTES = 150  # in UTF-8, after "<message id>-<attachment id>-" (two ids of up to 25 digits): under 255 in all
@@ -47,7 +49,7 @@ def folder(root, channel_id):
     folder when it is opened (in its settings: cc_launch.command()): it reads what the owner attaches without asking (C-151). ValueError for an
     id that is not Discord's; OSError when it cannot be made."""
     if not re.fullmatch(r"[0-9]{1,25}", str(channel_id)):
-        raise ValueError("不是 Discord 的 id：%r" % (channel_id,))
+        raise ValueError(wordscore.t("attachcore.not_discord_id", id=channel_id))
     path = os.path.join(root, str(channel_id))
     os.makedirs(path, mode=0o700, exist_ok=True)
     return path
@@ -59,13 +61,13 @@ def store(root, channel_id, message_id, attachment_id, name, data):
     Returns the path; ValueError when refused."""
     for v in (channel_id, message_id, attachment_id):
         if not re.fullmatch(r"[0-9]{1,25}", str(v)):
-            raise ValueError("不是 Discord 的 id：%r" % (v,))
+            raise ValueError(wordscore.t("attachcore.not_discord_id", id=v))
     if safe_name(name) != name:  # the bot sends it made safe already: anything else did not come from it
-        raise ValueError("檔名不安全：%r" % (name,))
+        raise ValueError(wordscore.t("attachcore.unsafe_name", name=name))
     root = os.path.realpath(root)
     path = target(root, channel_id, message_id, attachment_id, name)
     if os.path.dirname(os.path.realpath(path)) != os.path.join(root, str(channel_id)):
-        raise ValueError("路徑不在附件資料夾底下：%s" % path)
+        raise ValueError(wordscore.t("attachcore.outside_folder", path=path))
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(fd, "wb") as f:

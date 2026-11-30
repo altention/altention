@@ -7,6 +7,7 @@ A table of more than COLS columns or ROWS rows is left as it is, and so is the w
 a reply must never fail to go out over this. Pure functions; the bot calls rewrite() (tmux_bridge, on Stop).
 C-71b will put a picture in place of a Chinese table where one can be made, with the list as what it falls back to."""
 import re
+from altention import text as alt_text
 
 COLS = 5    # at most this many columns
 ROWS = 20   # at most this many rows under the header
@@ -89,9 +90,9 @@ def as_list(head, rows):
         rest = ["%s %s" % (head[i], row[i]) if head[i] else row[i] for i in range(1, len(row)) if row[i]]
         if row[0]:
             first = row[0] if "**" in row[0] else "**%s**" % row[0]  # bold already in part of it: not bolded again
-            out.append("- %s%s" % (first, "：" + "；".join(rest) if rest else ""))
+            out.append("- %s%s" % (first, alt_text.t("tables.first_sep") + alt_text.t("tables.cell_sep").join(rest) if rest else ""))
         else:
-            out.append("- " + "；".join(rest) if rest else "-")
+            out.append("- " + alt_text.t("tables.cell_sep").join(rest) if rest else "-")
     return out
 
 

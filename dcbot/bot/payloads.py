@@ -5,12 +5,19 @@ payload and why it cannot be sent (a sentence for the one who sent it) or None; 
 changed. Standard library only (tools/dcctl may use them with the system Python)."""
 import copy
 
+from . import framewords
+from altention import text as alt_text
+
 V2 = 1 << 15  # IS_COMPONENTS_V2: the words are in Text Displays, no content
 SILENT = 1 << 12  # SUPPRESS_NOTIFICATIONS
 NO_EMBEDS = 1 << 2  # SUPPRESS_EMBEDS: no link previews
 CONTENT_MOST = 2000  # Discord's, in UTF-16 units
 COMPONENTS_MOST = 40  # a V2 message's components in all, nested ones counted (Discord's)
-SOURCE = "-# 📨 來自 %s"  # the line on top of a post to another's channel (frames.SOURCED reads it back)
+
+
+def source_line(where):
+    """The line on top of a post to another's channel (frames.SOURCED reads it back, in any language)."""
+    return "-# 📨 " + framewords.said("from", sender=where)
 
 
 def units(text):
@@ -30,18 +37,18 @@ def sourced(body, where):
     """`body` with the line saying where it comes from on top (`where`: "<#id>", or a sender with no channel in
     words). Plain: the content's first line, before a code block too ("-# …\n" counted in the 2000; an empty content:
     the line alone). V2: a Text Display at the top. (payload, why not): never cut to fit (manager 11-16)."""
-    line = SOURCE % where
+    line = source_line(where)
     out = copy.deepcopy(body)
     if int(out.get("flags") or 0) & V2:
         parts = out.get("components") if isinstance(out.get("components"), list) else []
         if count(parts) + 1 > COMPONENTS_MOST:
-            return None, "放不下來源那一行：元件已經 %d 個（上限 %d），請少一個再送" % (count(parts), COMPONENTS_MOST)
+            return None, alt_text.t("payloads.too_many_components", count=count(parts), components_most=COMPONENTS_MOST)
         out["components"] = [{"type": 10, "content": line}] + parts
         return out, None
     content = out.get("content") if isinstance(out.get("content"), str) else ""
     content = line + ("\n" + content if content else "")
     if units(content) > CONTENT_MOST:
-        return None, "放不下來源那一行：加上它之後是 %d 字（上限 %d），請短一點再送（不會截斷）" % (units(content), CONTENT_MOST)
+        return None, alt_text.t("payloads.too_long", units=units(content), content_most=CONTENT_MOST)
     out["content"] = content
     return out, None
 
@@ -73,5 +80,5 @@ def replying(body, message_id, channel_id):
 def checked(body):
     """Why a payload is not one message to post, or None: a JSON object with something in it."""
     if not isinstance(body, dict) or not body:
-        return "--json 要是一個有內容的 JSON 物件（一則訊息的 payload）"
+        return alt_text.t("payloads.not_object")
     return None

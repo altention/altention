@@ -19,7 +19,7 @@ from unittest import mock
 
 import discord
 
-from bot import config, frames, ledger, payloads, postbox, posts
+from bot import config, frames, ledger, payloads, postbox, posts, util
 from tests import tmuxguard  # noqa: F401  (no test reaches a real tmux server)
 from tests.test_posts import Bot, Chan
 
@@ -455,6 +455,19 @@ class Board(Base):
         self.assertEqual(self.b.deleted, [901])
         self.assertEqual(self.bot.channels_state["2"]["boards"]["本週"], [900])
         self.assertIn("[dc post --board] #lab 的看板「本週」：1 則", self.bot.audits[-1])
+
+    def test_a_framed_board_by_its_id_notes_its_title(self):
+        """i18n 2b: --board <id> --title --json: kept by the id, its title noted for util.board_of() and #audit."""
+        self.post(channel="2", board="本週", board_id="week", json=[V2], from_channel="1")
+        st = self.bot.channels_state["2"]
+        self.assertEqual((st["boards"], st["board_titles"]), ({"week": [900]}, {"week": "本週"}))
+        self.assertEqual(util.board_of(st, 900), "本週")
+
+    def test_a_refused_board_by_its_id_names_its_title(self):
+        """i18n 2b: --board <id> --title, refused (no parts): the audit line says the title; nothing posted."""
+        self.post(channel="2", board="本週", board_id="week", json=[], from_channel="1")
+        self.assertEqual(self.sent(), [])
+        self.assertIn("[dc post --board] #lab 的看板「本週」：--board --json 沒有內容", self.bot.audits[-1])
 
     def test_a_text_board_framed_in_place_framed_back_to_plain_anew_with_its_pin(self):
         self.bot.channels_state["2"]["boards"] = {"本週": [500]}  # (a text board from before)

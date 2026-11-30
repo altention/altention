@@ -3,6 +3,7 @@ and how the #audit line names it. Checked twice, by dcctl before it queues and b
 is files, a hand-written one is not dcctl's (manager 11-16). Standard library only: tools/dcctl runs this with the
 system Python."""
 from . import frames, util
+from altention import text as alt_text
 
 QUIET = {"parse": []}  # what a payload's allowed_mentions is always made: nobody is pinged
 
@@ -11,7 +12,7 @@ def reserved_said(text, how):
     """Why a text is refused (P0-6: it begins with a frame only the bot uses), or None."""
     frame = frames.reserved(text or "")
     if frame:
-        return "%s：沒有送出：開頭「%s」是機器人自己用的格式，讀回時會被當成別的頻道傳來的、通知、看板或終端機輸入。請換個開頭" % (util.tool(how), frame)
+        return alt_text.t("rawpost.reserved_start", tool=util.tool(how), frame=frame)
     return None
 
 
@@ -24,7 +25,7 @@ def refused(body, how="send-json"):
         return said
     for e in body.get("embeds") or []:
         if isinstance(e, dict) and frames.CARD.match(str((e.get("author") or {}).get("name") or "")):
-            return "%s：沒有送出：embed 的 author 是「📨 來自 …」，那是機器人轉傳別的頻道訊息的卡片格式" % util.tool(how)
+            return alt_text.t("rawpost.relay_card_author", tool=util.tool(how))
     return None
 
 
@@ -36,4 +37,4 @@ def quiet(body):
 def said(body):
     """How the #audit line names a payload send-json posted: its flags and how many components it has on top."""
     flags, parts = body.get("flags"), body.get("components")
-    return "flags %s、頂層元件 %d 個" % (flags if flags is not None else "無", len(parts) if isinstance(parts, list) else 0)
+    return alt_text.t("rawpost.said", flags=flags if flags is not None else alt_text.t("rawpost.no_flags"), parts=len(parts) if isinstance(parts, list) else 0)

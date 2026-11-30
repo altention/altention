@@ -17,6 +17,7 @@ import unittest
 from tests import marks  # noqa: E402  (the quote's marks taken out: C-172a P1c)
 from unittest import mock
 
+from altention import text as alt_text
 from bot import agentanswer, ask, config, posts, tmux_bridge
 from tests import tmuxguard  # noqa: F401  (no test reaches a real tmux server)
 from tests.test_ask import Click, FakeChannel
@@ -76,7 +77,7 @@ class PlanLine(unittest.TestCase):
             self.addCleanup(p.stop)
         self.done = []
 
-        async def done(ch, ask_id, how):
+        async def done(ch, ask_id, how, by=None):
             self.done.append((ask_id, how))
 
         async def audit(text):
@@ -93,15 +94,15 @@ class PlanLine(unittest.TestCase):
             await self.asker.on_interaction(change)
             await self.asker.record(change, "9-2", 0, "smaller")
         asyncio.run(go())
-        self.assertEqual(self.done, [("9-1", "計畫已核准"), ("9-2", "計畫已退回修改")])
+        self.assertEqual(self.done, [("9-1", "plan_approved"), ("9-2", "plan_revised")])
 
     def test_another_channels_claude(self):
         ch = Ch()
         bridge = tmux_bridge.TmuxBridge(Host(ch))
         got = []
 
-        async def done(c, ask_id, how):
-            got.append((ask_id, how))
+        async def done(c, ask_id, how, by=None):
+            got.append((ask_id, how, by))
         bridge.asks.on_done = done
         sender = types.SimpleNamespace(id=7, name="lead")
         for ask_id in ("5-1", "5-2"):
@@ -110,7 +111,7 @@ class PlanLine(unittest.TestCase):
                               "messages": {"0": mid}})
         asyncio.run(agentanswer.answer(bridge, ch, sender, {"answer": "q-5-1", "approve": True, "why": "w"}))
         asyncio.run(agentanswer.answer(bridge, ch, sender, {"answer": "q-5-2", "revise": "less", "why": "w"}))
-        self.assertEqual(got, [("5-1", "計畫已由 #lead 的 Claude 核准"), ("5-2", "計畫已由 #lead 的 Claude 退回修改")])
+        self.assertEqual(got, [("5-1", "plan_approved", "#lead 的 Claude"), ("5-2", "plan_revised", "#lead 的 Claude")])
 
     def test_the_line_says_so(self):
         bot = Bot()
@@ -118,12 +119,20 @@ class PlanLine(unittest.TestCase):
         bot.chans = {1: sender, 2: target}
         bot.channels_state = {"2": {"asking": {"9-1": [1, 5]}}}
         p = posts.Posts(bot)
-        for how, said in (("計畫已核准", "✅ <#2> 的計畫已核准，它會接著做。"),
-                          ("計畫已由 #lead 的 Claude 退回修改", "✅ <#2> 的計畫已由 #lead 的 Claude 退回修改，它會接著做。"),
-                          ("已回答", "✅ <#2> 的提問已回答，它會接著做。"), ("已取消", "⌛ <#2> 的提問已取消。")):
+        for lang, code, by, said in (
+                ("zh-TW", "plan_approved", None, "✅ <#2> 的計畫已核准，它會接著做。"),
+                ("zh-TW", "plan_revised", "#lead 的 Claude", "✅ <#2> 的計畫已由 #lead 的 Claude 退回修改，它會接著做。"),
+                ("zh-TW", "answered", None, "✅ <#2> 的提問已回答，它會接著做。"), ("zh-TW", "cancelled", None, "⌛ <#2> 的提問已取消。"),
+                ("en", "plan_approved", "#lead's Claude", "✅ <#2>: the plan was approved by #lead's Claude; it goes on."),
+                ("en", "answered", None, "✅ The question of <#2>: answered; it goes on."),
+                ("en", "answered", "#lead's Claude", "✅ The question of <#2>: answered by #lead's Claude; it goes on."),
+                ("en", "card_deleted", None, "⌛ The question of <#2>: cancelled (the card was deleted)."),
+                ("en", "no-such-code", None, "⌛ The question of <#2>: cancelled.")):
+            # (#code-review-2 on 1e80b6bf: a code from ask.py, the words here, in every language)
             bot.channels_state["2"]["asking"] = {"9-1": [1, 5]}
-            asyncio.run(p.answered(target, "9-1", how))
-            self.assertEqual(sender.edits[-1], (5, said))
+            with mock.patch.object(alt_text, "lang", lambda lang=lang: lang):
+                asyncio.run(p.answered(target, "9-1", code, by=by))
+            self.assertEqual(sender.edits[-1], (5, said), (lang, code))
             self.assertEqual(bot.channels_state["2"]["asking"], {}, "no longer waited on")
 
 
@@ -244,7 +253,7 @@ class HeldBehind(unittest.TestCase):
         self.p.restore_held()
         self.assertEqual([self.p.held[2]["text"]] + [q["text"] for q in self.p.held_more[2]], ["m2", "m3", "m4"])
         self.assertTrue(asyncio.run(self.p.on_interaction(Press(self.b, "go"))))
-        self.assertEqual([t for t in self.given() if not t.startswith("（附件")], ["m0", "m1", "m2", "m4"])
+        self.assertEqual([t for t in self.given() if not t.startswith("(Attachments: ")], ["m0", "m1", "m2", "m4"])
         self.assertIn("m3", self.bot.tmux.given[3][1])
         self.assertIn("a.txt", self.bot.tmux.given[3][1], "its file named to Claude as before")
         self.assertNotIn("talk_held", self.bot.channels_state["2"], "let go: nothing kept")
@@ -323,11 +332,12 @@ class UrgentIsNoAnswer(unittest.TestCase):
 
 class ArchiveWords(unittest.TestCase):
     def test_the_terminals_button_is_ctrl_c(self):
-        from bot import archive, terminal
-        with open(archive.__file__, encoding="utf-8") as f:
-            words = f.read()
+        from altention import text as alt_text
+        from bot import terminal
+        words = alt_text.lookup("archive.refuse_terminal_busy", "zh-TW")  # (archive.py's words are in the table since i18n stage 3)
         self.assertNotIn("按 ⏹", words)
         self.assertIn("按 Ctrl-C 停掉", words)
+        self.assertIn("Ctrl-C", alt_text.lookup("archive.refuse_terminal_busy", "en"))
         with open(terminal.__file__, encoding="utf-8") as f:
             self.assertIn('label="Ctrl-C"', f.read())
 

@@ -1,6 +1,7 @@
 {
   "format": 1,
   "name": "planner",
+  "language": "zh-TW",
   "title": "秘書提醒",
   "description": "每 5 分鐘照排程檔發提醒：秘書頻道的早報、晚間回顧、每週回顧（在秘書的排程檔裡，秘書自己能改），和其他頻道自己寫的提醒。",
   "pitch": "每天固定時間叫秘書頻道 #secretary 的 Claude 寫早報、晚間回顧、每週回顧，也讓各頻道的 Claude 幫你設提醒。每次叫醒都會用訂閱額度；時間可以自己選，之後跟秘書說就能改時間或關掉。",
@@ -44,5 +45,21 @@
       "sync": "timer",
       "private": true
     }
-  ]
+  ],
+  "i18n": {
+    "en": {
+      "title": "Reminders",
+      "description": "Every 5 minutes sends the reminders in the schedule files: the secretary channel's daily briefing, evening review and weekly review (in the secretary's schedule file, which the secretary can change itself), and the reminders other channels wrote.",
+      "pitch": "At set times each day, wakes the Claude in the secretary channel #secretary to write a daily briefing, an evening review and a weekly review, and lets every channel's Claude set reminders for you. Each wake-up uses your subscription allowance; you choose the times, and can later ask the secretary to change them or turn them off.",
+      "keep": "Daily briefing, reviews and reminders",
+      "lose": "No briefings or reviews, and Claude cannot set reminders"
+    },
+    "ja": {
+      "title": "秘書のリマインダー",
+      "description": "5 分ごとにスケジュールファイルのとおりリマインダーを送ります：秘書チャンネルの朝のブリーフィング、夜の振り返り、週の振り返り（秘書のスケジュールファイルにあり、秘書が自分で変えられます）と、ほかのチャンネルが書いたリマインダー。",
+      "pitch": "毎日決まった時間に秘書チャンネル #secretary の Claude を起こして朝のブリーフィング、夜の振り返り、週の振り返りを書かせ、各チャンネルの Claude にリマインダーを設定してもらえるようにします。起こすたびにサブスクリプションの上限を使います。時間は自分で選べ、あとで秘書に言えば変えたりオフにしたりできます。",
+      "keep": "朝のブリーフィング、振り返り、リマインダー",
+      "lose": "ブリーフィングや振り返りがなく、Claude にリマインダーを頼めない"
+    }
+  }
 }

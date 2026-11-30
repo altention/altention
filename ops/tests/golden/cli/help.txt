@@ -4,6 +4,7 @@ bin/altention -h → 0, 說明在 stdout
 bin/altention dc post --help → 0, 說明在 stdout
 bin/altention dc read --help → 0, 說明在 stdout
 bin/altention dc notify --help → 0, 說明在 stdout
+bin/altention language --help → 0, 說明在 stdout
 bin/home-git --help → 0, 說明在 stdout
 dcbot/tools/dcctl --help → 0, 說明在 stdout
 dcbot/tools/dcremote --help → 0, 說明在 stdout
@@ -37,6 +38,7 @@ usage/collect.py --help → 0, 說明在 stdout
 status/boards.py --help → 0, 說明在 stdout
 bin/altention no-such-command → 2
 bin/altention dc no-such-command → 2
+bin/altention language x → 2
 tools/golden no-such → 2
 altention/cron_update.py --now → 2
 altention/cron_sync.py x → 2

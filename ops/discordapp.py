@@ -21,6 +21,7 @@ import urllib.parse
 import urllib.request
 
 from altention.dc.invite import PERMISSIONS, PERMISSION_BITS, WITH_ADMIN  # noqa: F401  (C-191: one list, the bot's too)
+from altention import text as alt_text
 
 API = "https://discord.com/api/v10"
 AGENT = "DiscordBot (altention, 1) install"
@@ -67,24 +68,24 @@ def get(token, path, base=API, sleep=time.sleep, timeout=15):
             if e.code == 401:
                 raise BadToken() from None
             if e.code == 403:
-                raise Refused("Discord 回了 HTTP 403（不准）") from None
+                raise Refused(alt_text.t("discordapp.forbidden")) from None
             if 300 <= e.code < 400:
-                raise Refused("Discord 回了轉址（HTTP %d），沒有跟過去" % e.code) from None
+                raise Refused(alt_text.t("discordapp.redirect", code=e.code)) from None
             if e.code == 429:
                 try:
                     wait = float(json.loads(e.read().decode("utf-8")).get("retry_after", 1))
                 except Exception:
                     wait = 1.0
                 if wait > LONGEST:
-                    raise Refused("Discord 說請求太多，要等 %d 分鐘才能再查（429）" % (wait // 60 + 1)) from None
+                    raise Refused(alt_text.t("discordapp.rate_wait", minutes=int(wait // 60 + 1))) from None
                 sleep(max(wait, 0.5))
                 continue
-            raise Unreachable("Discord 回了 HTTP %d" % e.code) from None
+            raise Unreachable(alt_text.t("discordapp.http", code=e.code)) from None
         except (urllib.error.URLError, OSError) as e:
             raise Unreachable(str(getattr(e, "reason", None) or e)) from None
         except ValueError:
-            raise Unreachable("Discord 的回答不是 JSON") from None
-    raise Unreachable("Discord 一直說請求太多（429）")
+            raise Unreachable(alt_text.t("discordapp.not_json")) from None
+    raise Unreachable(alt_text.t("discordapp.rate_always"))
 
 
 def invite_url(app_id):
@@ -98,17 +99,14 @@ def problems(app):
     """What on the application's settings pages still has to change before the bot can work, in the user's words."""
     out = []
     if not (int(app.get("flags") or 0) & MESSAGE_CONTENT):
-        out.append("機器人（Bot）頁的 Message Content Intent 還沒打開（打開後按 儲存變更（Save Changes））")
+        out.append(alt_text.t("discordapp.message_content"))
     if app.get("bot_public"):
-        out.append("機器人（Bot）頁的 公開機器人（Public Bot）還開著：關掉，按 儲存變更（Save Changes）（Discord 不讓關的話，"
-                   "先到 安裝（Installation）頁把 安裝連結（Install Link）改成 無（None）、存檔，再回來關）")
+        out.append(alt_text.t("discordapp.public_bot"))
     if app.get("bot_require_code_grant"):
-        out.append("機器人（Bot）頁的 需要 OAuth2 代碼授權（Requires OAuth2 Code Grant）開著：關掉，按 儲存變更（Save Changes）"
-                   "（開著的話邀請連結會失敗）")
+        out.append(alt_text.t("discordapp.code_grant"))
     kinds = app.get("integration_types_config")
     if isinstance(kinds, dict) and kinds and "0" not in kinds:
-        out.append("安裝（Installation）頁的 安裝背景（Installation Contexts）沒勾 公會安裝（Guild Install）：勾起來，"
-                   "按 儲存變更（Save Changes）")
+        out.append(alt_text.t("discordapp.guild_install"))
     return out
 
 

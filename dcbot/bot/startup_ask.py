@@ -14,6 +14,7 @@ import discord
 from altention.connectors.claude_code import screen
 
 from . import config, deliver, masking, tmuxio
+from altention import text as alt_text
 
 PREFIX = "sta"
 ASK_SECS = 1800  # how long a conversation waits on the owner's answer before its opening is given up
@@ -22,10 +23,7 @@ ASK_SECS = 1800  # how long a conversation waits on the owner's answer before it
 def body(choice, note=""):
     text, said = masking.screen(choice["text"])  # C-127: masked before it is cut
     text = text.replace("```", "'''")[-1400:] + "\n```" + (said + "\n" if said else "")
-    return ("🔔 **Claude Code 啟動前要你決定**\n```\n%s\n"
-            "這個資料夾的 CLAUDE.md 引用了資料夾外面的檔案。選 Yes，Claude 會把那些檔案讀進對話（不經過讀檔工具，秘密防護擋不到）；"
-            "只有你信任那些檔案時才選 Yes。選 No 也可以開始對話，只是不讀那些檔。你決定之前，這個頻道的 Claude 會停在這裡。%s"
-            % (text, note))[:1990]
+    return (alt_text.t("startup_ask.dialog", text=text, note=note))[:1990]
 
 
 class StartupAsk(object):
@@ -56,7 +54,7 @@ class StartupAsk(object):
             return
         ch = self.bridge.host.get_channel(m["channel"])
         try:
-            await deliver.deliver(ch, view=None, content=None if not note else "🔔 Claude Code 啟動前的問題：%s" % note,
+            await deliver.deliver(ch, view=None, content=None if not note else alt_text.t("startup_ask.question", note=note),
                                   intent="card", edit=m["msg"])
         except Exception:
             traceback.print_exc()
@@ -68,7 +66,7 @@ class StartupAsk(object):
         if len(parts) != 3 or parts[0] != PREFIX:
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("startup_ask.owner_only"), ephemeral=True)
             return True
         m = self.open.get(parts[1])
         if m is None or not parts[2].isdigit() or int(parts[2]) >= len(m["options"]):
@@ -82,14 +80,11 @@ class StartupAsk(object):
         msg = interaction.channel.get_partial_message(m["msg"])
         if now is None or now["title"] != m["title"] or now["options"] != m["options"]:
             self.open.pop(parts[1], None)
-            await deliver.deliver(interaction.channel, edit=msg, intent="card", view=None, content="🔔 Claude Code 啟動前的問題已經不在畫面上了（在終端機答掉了，或 Claude 已經結束），沒有送出。")
+            await deliver.deliver(interaction.channel, edit=msg, intent="card", view=None, content=alt_text.t("startup_ask.gone"))
             return True
         for key in screen.keys_for(now, index):
             await pane.keys(key)
         self.open.pop(parts[1], None)
-        await deliver.deliver(interaction.channel, edit=msg, intent="card", view=None, content="🔔 Claude Code 啟動前的問題：%s\n✅ 選了「%s」" % (
-            masking.mask(m["title"])[0], masking.mask(m["options"][index])[0]))
-        await self.bridge.host.audit("#%s 啟動前的問題「%s」：選了「%s」" % (getattr(interaction.channel, "name", "?"),
-                                                                     masking.mask(m["title"])[0],
-                                                                     masking.mask(m["options"][index])[0]))
+        await deliver.deliver(interaction.channel, edit=msg, intent="card", view=None, content=alt_text.t("startup_ask.chosen", title=masking.mask(m["title"])[0], option=masking.mask(m["options"][index])[0]))
+        await self.bridge.host.audit(alt_text.t("startup_ask.audit_chosen", channel=getattr(interaction.channel, "name", "?"), title=masking.mask(m["title"])[0], option=masking.mask(m["options"][index])[0]))
         return True

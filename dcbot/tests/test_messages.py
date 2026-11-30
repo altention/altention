@@ -23,6 +23,12 @@ from altention import text as alt_text  # noqa: E402 (bot/ puts the engine on th
 BEFORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "words", "before-2.6.json")
 
 
+
+
+def zh(group, code):
+    """The zh-TW words of a code (the table's first language)."""
+    return alt_text.lookup("dcbot.%s.%s" % (group, code), "zh-TW")
+
 class Words(unittest.TestCase):
     SINCE = {"not_sent.machine_unreachable", "not_sent.machine_unreachable_unopened",  # codes that came after the move (2.6b, #issues 29): no sentence of before
              "notes.masked",  # (B-12)
@@ -31,8 +37,10 @@ class Words(unittest.TestCase):
              "notes.resend.given_up", "notes.resend.failed", "notes.resend.press_failed",
              "notes.resend.recovered",  # (C-74)
              "notes.post.not_entered", "notes.post.refused",  # (C-202)
+             "notes.post.held", "notes.post.held_behind", "notes.resend.handed_because", "notes.post.handed",  # (sender told: manager 11-21)
              "notes.claude_code.resume_ended",  # (C-161)
-             "notes.claude_code.no_start"}  # (wait_ready gave up: why)
+             "notes.claude_code.no_start",  # (wait_ready gave up: why)
+             "notes.taking_back"}  # (C-213 (1): the archive card's 「接回中…」, written in the code before)
 
     def setUp(self):
         with open(BEFORE, encoding="utf-8") as f:
@@ -41,10 +49,10 @@ class Words(unittest.TestCase):
     def test_every_code_says_word_for_word_what_was_said_before(self):
         now = {}
         for group, rows in messages.GROUPS.items():
-            for code, row in rows.items():
-                now["%s.%s" % (group, code)] = row[-1] if isinstance(row, tuple) else row
-        now.update({"cleared.%s" % how: said for how, said in messages.CLEARED.items()})
-        self.SINCE = self.SINCE | set(key for key in now if key.startswith(("far.", "secret.", "quota.", "calls.", "cc.", "lease.", "pause.", "menus.", "perms.", "where.", "reconcile.", "rename.", "reset.", "delete.", "move.")))  # (v0.6.1 --reset; 2.6f, C-77 G3b, C-103, C-162, C-163, C-184, C-189, C-191, C-201, C-205, C-201 2c1 move.:
+            for code in rows:
+                now["%s.%s" % (group, code)] = zh(group, code)
+        now.update({"cleared.%s" % how: zh("cleared", how) for how in messages.CLEARED})
+        self.SINCE = self.SINCE | set(key for key in now if key.startswith(("far.", "secret.", "quota.", "calls.", "cc.", "lease.", "pause.", "menus.", "perms.", "where.", "reconcile.", "rename.", "reset.", "delete.", "move.", "footer.", "chanop.", "model.", "notes.handed_why.")))  # (v0.6.1 --reset; 2.6f, C-77 G3b, C-103, C-162, C-163, C-184, C-189, C-191, C-201, C-205, C-201 2c1 move.:
         # groups of after the move)
         self.assertEqual(sorted(set(now) - self.SINCE), sorted(self.before), "a code without its sentence of before, or the other way round")
         self.assertTrue(self.SINCE <= set(now), "a code said to be new is not there")
@@ -79,7 +87,8 @@ class Words(unittest.TestCase):
 
 class Codes(unittest.TestCase):
     def test_every_code_names_a_common_one_and_whether_again_helps(self):
-        for code, (common, retry, said) in messages.NOT_SENT.items():
+        for code, (common, retry) in messages.NOT_SENT.items():
+            self.assertTrue(zh("not_sent", code), code)
             self.assertIn(common, messages.COMMON, code)
             self.assertIn(retry, (messages.TEMPORARY, messages.PERMANENT), code)
             self.assertEqual((messages.common(code), messages.retry(code)), (common, retry))
@@ -101,10 +110,11 @@ class Codes(unittest.TestCase):
         self.assertIn("`x.late`", messages.unconfirmed("x.late", host="lap"))
 
     def test_the_words_are_the_engines_table_of_text(self):
-        """Taken through altention.text: what stands in that table for the key is what is said."""
+        """Taken through altention.text: what stands in that table for the key is what is said (v0.8.0 1b: the
+        table is altention/locale/zh-TW/dcbot.json)."""
         key = "dcbot.not_sent.claude_code.dialog"
-        self.assertEqual(alt_text.TEXT[alt_text.DEFAULT][key], messages.NOT_SENT["claude_code.dialog"][2])
-        with mock.patch.dict(alt_text.TEXT[alt_text.DEFAULT], {key: "另一種說法 {x}"}):
+        self.assertTrue(alt_text.table("zh-TW", "dcbot")[key].startswith("⚠️ 終端機現在不是一般的輸入框"))
+        with mock.patch.dict(alt_text.table("zh-TW", "dcbot"), {key: "另一種說法 {x}"}):
             self.assertEqual(messages.not_sent("claude_code.dialog", x=1), "另一種說法 1")
 
     def test_taking_a_sentence_reads_nothing_from_disk(self):
@@ -154,7 +164,7 @@ class Installation(unittest.TestCase):
         self.assertEqual(messages.not_sent("claude_code.owners_text", text="half"), "框裡有字：half")
         self.assertIn("輸入框把它當成了貼上的內容，清了。", messages.not_sent("claude_code.btw_pasted", cleared="empty"))
         self.assertIn("已經重送", messages.note("claude_code.resent"), "a wording that is not text is not one")
-        self.assertEqual(messages.not_sent("claude_code.shell_mode"), messages.NOT_SENT["claude_code.shell_mode"][2])
+        self.assertEqual(messages.not_sent("claude_code.shell_mode"), zh("not_sent", "claude_code.shell_mode"))
         self.settings({})
         self.assertEqual(self.load(), (True, ""))
         self.assertEqual(messages.not_sent("claude_code.dialog"), default, "taken out of the settings: the default again")
@@ -165,13 +175,26 @@ class Installation(unittest.TestCase):
         self.assertEqual(messages.not_sent("claude_code.owners_text", text="half"), "框裡有字 {nothing_of_that_name} {")
 
     def test_another_language_when_the_table_has_it(self):
-        self.settings({"core": {"language": "xx"}})
+        self.settings({"core": {"language": "ja"}})
         self.load()
         key = "dcbot.not_sent.claude_code.dialog"
-        self.assertEqual(messages.not_sent("claude_code.dialog"), messages.NOT_SENT["claude_code.dialog"][2], "no such language: the default's")
-        with mock.patch.dict(alt_text.TEXT, {"xx": {key: "a dialog is open"}}):
-            self.assertEqual(messages.not_sent("claude_code.dialog"), "a dialog is open")
-            self.assertEqual(messages.not_sent("claude_code.shell_mode"), messages.NOT_SENT["claude_code.shell_mode"][2])
+        ja = alt_text.table("ja", "dcbot")
+        with mock.patch.dict(ja):
+            del ja[key]
+            self.assertEqual(messages.not_sent("claude_code.dialog"), alt_text.table("en", "dcbot")[key], "no words in ja: en's (ja, en, zh-TW)")
+        with mock.patch.dict(ja, {key: "ダイアログが開いています"}):
+            del ja["dcbot.not_sent.claude_code.shell_mode"]
+            self.assertEqual(messages.not_sent("claude_code.dialog"), "ダイアログが開いています")
+            self.assertEqual(messages.not_sent("claude_code.shell_mode"), alt_text.table("en", "dcbot")["dcbot.not_sent.claude_code.shell_mode"])
+        self.settings({"core": {"language": "ko"}})
+        self.load()
+        self.assertEqual(messages.not_sent("claude_code.dialog"), zh("not_sent", "claude_code.dialog"), "not a language: zh-TW")
+        self.settings({"core": {"language": "xx"}})
+        self.load()
+        with mock.patch.dict(os.environ, {alt_text.FAKE_ON: "1"}):
+            self.assertEqual(messages.not_sent("claude_code.dialog"), "⟦%s⟧" % zh("not_sent", "claude_code.dialog"), "the fake one")
+        with mock.patch.dict(os.environ, {alt_text.FAKE_ON: ""}):
+            self.assertEqual(messages.not_sent("claude_code.dialog"), zh("not_sent", "claude_code.dialog"), "outside the tests: zh-TW")
 
     def test_the_talk_limit_between_claudes(self):
         """dcbot.talk_limit is read here too (off the event loop): a whole number of 0 or more, else none said."""
@@ -202,7 +225,7 @@ class Installation(unittest.TestCase):
         self.assertEqual(messages.not_sent("claude_code.dialog"), "二二")
         os.remove(self.path)
         self.assertTrue(self.load()[0])
-        self.assertEqual(messages.not_sent("claude_code.dialog"), messages.NOT_SENT["claude_code.dialog"][2])
+        self.assertEqual(messages.not_sent("claude_code.dialog"), zh("not_sent", "claude_code.dialog"))
         self.assertEqual(self.load(), (False, ""), "no settings file: nothing to read, and not read again")
 
     def test_settings_that_cannot_be_read_are_the_default_words_and_one_line(self):
@@ -213,7 +236,7 @@ class Installation(unittest.TestCase):
         self.assertTrue(read)
         self.assertEqual(len(logged.splitlines()), 1, logged)
         self.assertIn("messages: the installation's settings cannot be read", logged)
-        self.assertEqual(messages.not_sent("claude_code.dialog"), messages.NOT_SENT["claude_code.dialog"][2], "the default words, not the last ones read")
+        self.assertEqual(messages.not_sent("claude_code.dialog"), zh("not_sent", "claude_code.dialog"), "the default words, not the last ones read")
         self.assertEqual(self.load(), (False, ""), "not read again, nor said again, until the file changes")
 
     def test_a_sentence_takes_no_time_while_the_settings_are_broken(self):

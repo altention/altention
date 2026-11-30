@@ -43,7 +43,7 @@ dcremote = importlib.util.module_from_spec(importlib.util.spec_from_loader("dcre
 _loader.exec_module(dcremote)
 
 A, B, C = "我先看看有哪些檔。", "有兩個檔，接著讀第一個。", "收到補充，連日期一起改。"
-FOOT = re.compile(r"^-# (.+) · \d+ 秒( · 背景工作 (\d+) 個進行中)? · context 70%$")
+FOOT = re.compile(r"^-# (.+) · \d+ 秒( · 背景工作 (\d+) 個進行中)? · context 70% · opus$")  # C-177: the reply's model (these payloads carry no effort)
 real_sleep = asyncio.sleep
 
 

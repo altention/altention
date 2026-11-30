@@ -60,10 +60,10 @@ class Repo(unittest.TestCase):
         git(self.repo, "commit", "-q", "--allow-empty", "-m", msg)
         return git(self.repo, "rev-parse", "HEAD")
 
-    def git(self, *args, **kw):
+    def git(self, *args, inp=None, **kw):
         kw.pop("check", None)
-        return subprocess.run(["git", "-C", self.repo] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              universal_newlines=True)
+        return subprocess.run(["git", "-C", self.repo] + list(args), input=inp, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True)
 
     def merge(self, branch, subject):
         git(self.repo, "merge", "-q", "--no-ff", branch, "-m", subject)
@@ -88,6 +88,33 @@ class Versions(Repo):
         head = self.commit("three")
         git(self.repo, "tag", "v0.2.0")
         self.assertEqual(gates.last_tag(self.git, head, "0.2.0"), "v0.1.10", "v0.1.10 after v0.1.9; v0.2.0 is this one")
+
+    def test_an_earlier_release_not_in_the_history_is_refused_with_how_to_join_it(self):
+        """C-209: v0.7.2 came back into main as a deploy candidate with one parent; main did not hold its tag."""
+        git(self.repo, "tag", "v0.7.1")
+        git(self.repo, "checkout", "-q", "-b", "release/v0.7.2")
+        self.commit("fix on the release branch")
+        git(self.repo, "tag", "v0.7.2")
+        self.commit("after the tag")
+        git(self.repo, "tag", "v0.9.0")  # newer than the version checked: not asked for
+        git(self.repo, "checkout", "-q", "main")
+        head = self.commit("the same fix, brought in with one parent")
+        self.assertEqual(gates.older_tags_missing(self.git, head, "0.8.0"), ["v0.7.2"])
+        said = []
+        gates.tags_in_history(self.git, head, "0.8.0", said)
+        self.assertEqual(len(said), 1)
+        self.assertIn("v0.7.2", said[0])
+        self.assertIn("git merge -s ours v0.7.2", said[0])
+        self.assertEqual(gates.last_tag(self.git, head, "0.8.0"), "v0.7.1", "what it guards against")
+        git(self.repo, "merge", "-q", "-s", "ours", "--no-edit", "v0.7.2")
+        joined = git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(git(self.repo, "rev-parse", joined + "^{tree}"), git(self.repo, "rev-parse", head + "^{tree}"))
+        said = []
+        gates.tags_in_history(self.git, joined, "0.8.0", said)
+        self.assertEqual(said, [])
+        self.assertEqual(gates.last_tag(self.git, joined, "0.8.0"), "v0.7.2")
+        self.assertEqual(gates.older_tags_missing(self.git, joined, "0.7.2"), [], "its own tag is not an earlier one")
+        self.assertEqual(gates.older_tags_missing(self.git, joined, "x"), [])
 
 
 class Checklist(unittest.TestCase):
@@ -169,6 +196,19 @@ class Checklist(unittest.TestCase):
         said = []
         gates.checklist(gates.read_checklist("1.2.3"), "abcdef1" + "0" * 33, True, said)
         self.assertEqual(said, [])
+
+    def test_a_proof_written_in_english_is_read_too(self):
+        """i18n 2b-d: the checklist's proof key in English (a checklist written in another language) counts the same;
+        its placeholder too is not a proof."""
+        text = self.template("abcdef1")
+        for b, row in (("B4", "something | proof: https://example.org/x"), ("B5", "something | proof: <link or hash>"),
+                       ("B6", "something | no proof here")):
+            text = text.replace("- [x] %s 某一項 ｜證明：link" % b, "- [x] %s %s" % (b, row))
+        self.put(text)
+        items = gates.read_checklist("1.2.3")["items"]
+        self.assertEqual(items["B4"], (True, "https://example.org/x"))
+        self.assertEqual(items["B5"], (True, ""))
+        self.assertEqual(items["B6"], (True, ""))
 
     def test_the_proof_placeholder_left_in_is_not_done(self):
         text = self.template("abcdef1").replace("- [x] B6 某一項 ｜證明：link", "- [x] B6 某一項 ｜證明：<連結或 hash>")
@@ -338,6 +378,39 @@ class Reviewed(Repo):
         self.assertNotIn(reviewed[:12], said[0], "its own commit is not on main's line")
         for c in (more, gone, plain):
             self.assertIn(c[:12], said[0])
+
+    def test_a_deploy_commit_counts_when_main_moved_after_the_reviewed_base(self):
+        """C-208: main got other merges after the reviewed hash's base, so the candidate's tree is not the hash's; it
+        counts when its change to its parent is the same patch as the hash's to its base (what deploy.sh checked).
+        v0.7.2 needed ten reviewed_exceptions for this."""
+        git(self.repo, "tag", "v0.1.0")
+        git(self.repo, "checkout", "-q", "-b", "feature")
+        self.write("a.py", "x = 1\n")
+        work = self.commit("feature work")
+        git(self.repo, "checkout", "-q", "main")
+        self.write("other.py", "o = 1\n")
+        self.commit("release: merge other 0123abcd (reviewed 0123abcd)")  # main moved: not covered, said below
+        self.write("a.py", "x = 1\n")
+        cand = self.commit("release: merge feature %s (a thing) (reviewed %s)" % (work[:8], work[:8]))
+        self.assertNotEqual(git(self.repo, "rev-parse", cand + "^{tree}"), git(self.repo, "rev-parse", work + "^{tree}"))
+        self.write("a.py", "x = 1\nmore = 2\n")
+        self.write("c.py", "c = 3\n")
+        wider = self.commit("release: merge feature %s (with more than was reviewed) (reviewed %s)" % (work[:8], work[:8]))
+        said = []
+        gates.reviewed(self.git, wider, "v0.1.0", None, said)
+        self.assertIn("2 個", said[0])
+        self.assertNotIn(cand[:12], said[0])
+        self.assertIn(wider[:12], said[0])
+        self.assertEqual(gates.patch_id(self.git, cand, cand), "")
+        git(self.repo, "checkout", "-q", "-b", "indent", "v0.1.0")
+        self.write("i.py", "if x:\n    c()\n")
+        four = self.commit("four")
+        git(self.repo, "checkout", "-q", "v0.1.0")
+        self.write("i.py", "if x:\n        c()\n")
+        eight = self.commit("eight")
+        self.assertNotEqual(gates.patch_id(self.git, "v0.1.0", four), gates.patch_id(self.git, "v0.1.0", eight),
+                            "only the indentation differs: not the same change (--stable took them as one)")
+        self.assertFalse(gates.same_change(self.git, wider, cand, cand), "a hash already in main: nothing it changes")
 
     def test_any_subject_with_what_deploy_candidate_appends(self):
         """As deploy_candidate.prepare() writes it: the sender's own words, then "(reviewed h1, h2; h3 lint only)";
@@ -709,6 +782,18 @@ class Gated(test_release.Rig):
         self.checklist(self.head)
         code, out = self.run_("publish", "0.1.0", "--push")
         self.assertEqual(code, 0, out)
+
+    def test_an_earlier_release_off_the_history_refused(self):
+        """A18 (C-209) through release.py: a tag before this version that the candidate does not hold."""
+        self.checklist(self.head, open_=("B11", "B12"))
+        git(self.private, "checkout", "-q", "-b", "release/v0.0.9")
+        self.write("x.py", "X = 9\n")
+        self.commit("a fix on its own branch")
+        git(self.private, "tag", "v0.0.9")
+        git(self.private, "checkout", "-q", "main")
+        code, out = self.run_("check", self.head)
+        self.assertEqual(code, 1, out)
+        self.assertIn("git merge -s ours v0.0.9", out)
 
     def test_check_with_another_version(self):
         code, out = self.run_("check", "--version", "0.0.9")

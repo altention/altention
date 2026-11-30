@@ -1,0 +1,12 @@
+{
+ "deleting.a_program": "一個程式",
+ "deleting.audit_refused": "{head}：{bad}（{words}）",
+ "deleting.discord_refused": "{status} {code}：{text}",
+ "deleting.file_row": "{name}（{size} bytes）{url}",
+ "deleting.bot_mark": "（機器人）",
+ "deleting.notice_failed": "[altention dc post --delete] #{channel}：🗑️ 那行沒貼出去（{error}）",
+ "deleting.notes": "（{notes}）",
+ "deleting.summary": "{head}：{parts}（{words}；理由：{why}）",
+ "deleting.not_deleted": "altention dc post --delete：沒有刪：{why}",
+ "deleting.refused_item": "{mid}：{why}"
+}

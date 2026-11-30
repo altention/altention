@@ -70,8 +70,8 @@ def archived(value):
 
 KEEP = {  # what a restore needs to bring a channel back as it was set up
     "cwd": plain, "cwd_from": plain, "kind": plain, "connector": plain, "configured": plain, "mode": plain,
-    "permission": plain, "talk_limit": plain, "talk_free": plain, "agent_answers": plain, "plain": plain,
-    "home": plain, "session_id": plain, "boards": plain, "boards_v2": plain, "system": plain,
+    "permission": plain, "model": plain, "model_next": plain, "talk_limit": plain, "talk_free": plain, "agent_answers": plain, "plain": plain,
+    "home": plain, "session_id": plain, "boards": plain, "boards_v2": plain, "board_titles": plain, "system": plain,
     "history": ids, "shown": ids,
     "files": pick("root", "host"),  # (its browser: a message id)
     "where": pick("follow"),  # (the rest is made again from the fields at every save; place is the live one)
@@ -81,12 +81,12 @@ KEEP = {  # what a restore needs to bring a channel back as it was set up
 DROP = frozenset((  # never backed up
     "secret_boxes", "activity",  # tokens, a plugin's page arguments
     "pane", "pane_session", "tmux", "took_from",  # the live place; a takeover's pending (not to come back by a restore)
-    "named", "rooms", "subs",
+    "named", "rooms", "subs", "model_unsaid",
     "talk_held", "unsent", "note_next", "doing", "term_done",  # words
     "turns", "turn_ids", "turn_hosts", "calls", "links", "screens", "context", "more", "cmds", "cmd_seq",  # turns
     "busy", "bg", "last_active", "cc_version", "asking", "btw", "workflows", "browsers", "board_fails",  # running
     "blocked", "paused", "parked", "reset_after", "move_after", "move_background", "start_failed", "limit_msg", "rewriting",
-    "own_panel", "setup_picks", "user_options", "talk_continued", "cc_pane_said", "cc_stale", "cc_told",
+    "own_panel", "setup_picks", "user_options", "user_start", "talk_continued", "cc_pane_said", "cc_stale", "cc_told",
     "bits", "carded", "granted", "host",  # (found by the test's scan in perms.py and ask.py: not a channel's state)
 ))
 

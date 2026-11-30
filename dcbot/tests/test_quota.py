@@ -426,5 +426,18 @@ class Samples(Base):
         self.assertEqual([s["event"]["channel"] for s in self.samples()], ["2", "3", "4"])
 
 
+class DiscordLimits(unittest.TestCase):
+    """The 「再試一次」 button's label fits in every language: at most 80 characters (Discord refuses the whole
+    message otherwise, and discord.py does not check first)."""
+
+    def test_retry_button_fits_in_every_language(self):
+        from altention import text as alt_text
+        for lang in alt_text.LANGUAGES:
+            with mock.patch.object(alt_text, "lang", lambda lang=lang: lang):
+                label = alt_text.t("quota.button_retry")
+                self.assertNotEqual(label, "quota.button_retry", lang)
+                self.assertLessEqual(len(label), 80, (lang, label))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,34 +1,40 @@
 ---
 name: report
-description: 匯報這個 session 的工作進度。使用者輸入 /report、說「回報一下進度」「做個匯報」，或一段工作告一段落想留下正式紀錄時使用。匯報會寫在對話裡，由 chatlog 立即送到紀錄 repo，進度插件（progress）幾分鐘內就會讀到並更新專案進度。
+description: Reports this session's progress. Used when the user types /report, says "report your progress" (「回報一下進度」, 「做個匯報」, 「進捗を報告して」), or a piece of work has come to a stop and they want a formal record of it. The report is written in the conversation; chatlog sends it to the records repo at once, and the progress plugin reads it within minutes and updates the project's progress.
 ---
 
-# 匯報進度
+# Progress report
 
-進度插件會自動讀所有對話，但它只看得到發生了什麼，不一定知道**你的判斷**：哪些算完成、卡在哪、為什麼這樣決定。這份匯報就是補上這些，它會以匯報為準。
+The progress plugin reads every conversation by itself, but it sees only what happened, not always **your
+judgement**: what counts as done, where it is stuck, why it was decided this way. This report adds that, and the
+progress plugin goes by it.
 
-## 怎麼寫
-根據這個 session 到目前為止**實際發生的事**，在回覆中輸出下面這個區塊。第一行的標記一定要原樣保留，進度插件和 chatlog 靠它辨認這是匯報：
+## How to write it
+
+From what has **actually happened** in this session so far, put the block below in your reply. Keep its first line
+exactly as it is: the progress plugin and chatlog know a report by it. Write the headings and everything under them
+in the installation's language (the one you are told to reply in), not necessarily the English shown here:
 
 ```
 <!-- progress-report -->
-## 進度匯報
-**專案**：<專案名稱；若這個 session 做了多個專案，分開列>
-**這次做了什麼**：<一兩句話>
-**完成**：
+## Progress report
+**Project**: <the project's name; if this session worked on several, list them apart>
+**What was done this time**: <a sentence or two>
+**Done**:
 - …
-**進行中**：
+**In progress**:
 - …
-**卡住／需要決定**：
-- …（沒有就寫「無」）
-**做了的決定與理由**：
+**Stuck / needs a decision**:
+- … (none: say so)
+**Decisions made, and why**:
 - …
-**下一步**：
+**Next**:
 - …
 ```
 
-原則：
-- 只寫實際發生、可驗證的事；討論過但沒做的，不要寫成完成
-- 每項一句話，每段最多 5 項；用繁體中文
-- 不要修改任何檔案、不要 commit；匯報只是一則訊息
-- 輸出後補一句：「已送出，進度會在下次巡查（10 分鐘內）更新。」
+Rules:
+- Only what actually happened and can be checked; something discussed but not done is not done.
+- One sentence per item, at most 5 items per part.
+- Change no file and make no commit: the report is only a message.
+- After it, add one line saying it has been sent and the progress will be updated at the next round (within 10
+  minutes).

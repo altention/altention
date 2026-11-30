@@ -943,7 +943,7 @@ class Records(unittest.TestCase):
         code, recs = self.records({"host-a": healthy(), "主機 乙": healthy(cron_progress=False, bot_cron=False), "host-c": None}, inv=inv)
         self.assertEqual(code, 1)
         for r in recs:
-            self.assertEqual(set(r) - {"value"}, self.FIELDS, r)
+            self.assertEqual(set(r) - {"value", "latest"}, self.FIELDS, r)
             self.assertIn(r["status"], ("ok", "warn", "fail", "off"), r)
             self.assertRegex(r["id"], r"^[a-z]+(\.[a-z0-9-]+)+$", r)
             self.assertEqual(bool(r["fix"]), r["status"] != "ok", "a fix for every problem, none for what is fine: %r" % r)
@@ -1034,6 +1034,22 @@ class Records(unittest.TestCase):
         self.assertEqual(by["core.last-update-ok"]["status"], "off", "not enabled yet is not a fault")
         self.assertEqual(by["core.alerts"]["status"], "warn")
         self.assertIn("上游沒通過檢查", by["core.alerts"]["msg"])
+
+    def test_the_boards_read_an_alerts_time_from_the_record_not_its_words(self):
+        """i18n 2b: core.alerts carries "latest"; status/boards.alert_time goes by it, the words in any language."""
+        import importlib.util
+        here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        spec = importlib.util.spec_from_file_location("boards_under_test", os.path.join(here, "status", "boards.py"))
+        boards = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(boards)
+        now = 2000000000
+        code, recs = self.records({"host-a": healthy(now=now, last_ok={"sync": now, "update": now},
+                                                     alerts=[["2026-10-06T22:00:00+0800", "update", "check", "x"]])})
+        r = next(r for r in recs if r["id"] == "core.alerts" and r["machine"] == "host-a")
+        self.assertEqual(r["latest"], "2026-10-06T22:00:00+0800")
+        want = time.mktime(time.strptime("2026-10-06T22:00:00", "%Y-%m-%dT%H:%M:%S"))
+        self.assertEqual(boards.alert_time(dict(r, msg="one alert noted, in another language")), want)
+        self.assertEqual(boards.alert_time({k: v for k, v in r.items() if k != "latest"}), want, "a record of before")
 
     def test_engine_commits_not_on_the_upstream_are_shown_not_a_problem(self):
         """C-31: the sync never pushes the engine; commits left here are said, with how to push them by hand."""
@@ -2023,6 +2039,28 @@ class Records(unittest.TestCase):
         self.assertEqual(ids["core.cron-update-log"]["status"], "warn")
         self.assertNotIn("core.cron-sync-log", ids)
 
+    def test_the_cron_lines_code_decides_whatever_its_words(self):
+        """i18n 2b: the line as cron_update/cron_sync's say() writes it (its words in any language): its ALT-CRON
+        code decides, and the code is not shown; a line with no code and no older engine's words is nothing."""
+        import contextlib
+        import io
+        from altention import cron_sync, cron_update
+        lines = {}
+        for part, mod, code in (("update", cron_update, "fallback"), ("sync", cron_sync, "not-ours")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                mod.say("did not finish, the plain fast-forward instead", code=code)
+            lines[part] = out.getvalue().strip()
+        lines["watch"] = "2026 the round ran to its end; nothing to say about a fallback"
+        now = 2000000000
+        code, recs = self.records({"host-a": healthy(now=now, last_ok={"sync": now, "update": now}, alerts=[],
+                                                     cron_logs=lines)})
+        ids = {r["id"]: r for r in recs if r["machine"] == "host-a"}
+        self.assertEqual((ids["core.cron-update-log"]["status"], ids["core.cron-sync-log"]["status"]), ("warn", "warn"))
+        self.assertIn("did not finish", ids["core.cron-update-log"]["msg"])
+        self.assertNotIn("ALT-CRON", ids["core.cron-update-log"]["msg"])
+        self.assertNotIn("core.cron-watch-log", ids)
+
     def test_a_machine_not_always_on_asleep_is_not_a_fault_nor_told(self):
         now = 2000000000
         inv = {"machines": {"lap": {"ssh": ["LAP"], "roles": ["chatlog"], "always_on": False},
@@ -2228,6 +2266,23 @@ class Records(unittest.TestCase):
         self.assertIsNone(item(), "nothing looked at yet")
         self.assertNotIn("dcbot.where", doctor.WATCHED + doctor.WATCHED_WARN)
 
+    def test_english_counts_say_one_and_many(self):
+        """A count is said with tn(): English says the singular for 1 and the plural for 2 (not "1 channels")."""
+        def item(rid, **probe):
+            _, recs = self.records({"host-a": healthy(**probe)})
+            return next((r for r in recs if r["id"] == rid), None)
+        now = 2000000000
+        with mock.patch.object(doctor.alt_text, "lang", lambda: "en"):
+            one = item("dcbot.where", now=now, where_seen={"gone": ["11"], "unsure": [], "unknown": [], "at": now - 60})
+            two = item("dcbot.where", now=now, where_seen={"gone": ["11", "12"], "unsure": [], "unknown": [], "at": now - 60})
+            self.assertIn("1 channel's pane is gone (channel 11)", one["msg"])
+            self.assertIn("2 channels' panes are gone (channels 11, 12)", two["msg"])
+            self.assertIn("1 notice (altention dc notify) that cannot be sent", item("dcbot.posts-failed", posts_failed=1)["msg"])
+            self.assertIn("2 notices (altention dc notify) that cannot be sent", item("dcbot.posts-failed", posts_failed=2)["msg"])
+        with mock.patch.object(doctor.alt_text, "lang", lambda: "zh-TW"):
+            self.assertIn("1 個頻道的窗格不見了（頻道 11）",
+                          item("dcbot.where", now=now, where_seen={"gone": ["11"], "unsure": [], "unknown": [], "at": now - 60})["msg"])
+
     def test_notifications_the_bot_could_show_nowhere(self):
         """Manager 2026-10-11 (#issues 7): a notification kept in dcbot/state/posts-failed/ is a warning."""
         def item(**probe):
@@ -2342,6 +2397,110 @@ def backup_row(name, **kw):
     return row
 
 
+class Language(unittest.TestCase):
+    """core.language (v0.8.0 C-117 4a): an unknown value, and a machine whose engine does not know the one set
+    (an older engine's probe says no "languages"), are warnings; the probe says what this engine knows."""
+
+    def test_records(self):
+        known = {"languages": ["zh-TW", "en", "ja"]}
+        self.assertEqual(doctor.language_records("lap", known, "~/e", said="zh-TW"), [])
+        with mock.patch.object(doctor.alt_text.config, "setting", return_value=None):
+            self.assertEqual(doctor.language_records("lap", known, "~/e"), [])
+        with mock.patch.object(doctor.alt_text.config, "setting", side_effect=doctor.alt_text.config.ConfigError("x")):
+            self.assertEqual(doctor.language_records("lap", known, "~/e"), [])
+        ok = doctor.language_records("lap", known, "~/e", said="en")
+        self.assertEqual([(r["id"], r["status"], r.get("value")) for r in ok], [("core.language", "ok", "en")])
+        for o in ({}, {"languages": None}, {"languages": ["zh-TW"]}):
+            r, = doctor.language_records("lap", o, "~/e", said="ja")
+            self.assertEqual((r["status"], r["value"]), ("warn", "ja"), o)
+            self.assertIn("update.py --release", r["fix"])
+            self.assertIn("lap", r["fix"])
+        for bad in ("fr", 5, True, ["en"], "x" * 100):
+            r, = doctor.language_records("lap", known, "~/e", said=bad)
+            self.assertEqual(r["status"], "warn", bad)
+            self.assertIn("zh-TW, en, ja", r["fix"])
+            self.assertLessEqual(len(r["value"]), 40)
+
+    def test_tidy_takes_odd_languages_as_none(self):
+        for bad in ("en", [1], {"a": 1}):
+            o, odd = doctor.tidy({"languages": bad})
+            self.assertIsNone(o["languages"], bad)
+            self.assertEqual(odd, ["languages"])
+        o, odd = doctor.tidy({"languages": ["en"]})
+        self.assertEqual((o["languages"], odd), (["en"], []))
+
+    def test_the_probe_says_the_languages(self):
+        from altention import text
+        home = tempfile.mkdtemp(prefix="lang-probe-")
+        try:
+            def probe(eng):
+                r = subprocess.run([sys.executable, "-"], input="ENGINE = %r\n" % eng + doctor.PROBE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, universal_newlines=True, env=dict(os.environ, HOME=home), cwd=home,
+                                   timeout=120)
+                return json.loads(r.stdout.strip().splitlines()[-1])["languages"]
+            self.assertEqual(probe(doctor.ENGINE_DIR), list(text.LANGUAGES))
+            self.assertIsNone(probe(os.path.join(home, "no engine")))
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+
+
+class Counts(unittest.TestCase):
+    """Counts said with tn() (doctor.x.one / doctor.x.other), and the machine table padded by the columns shown."""
+
+    def test_every_count_has_its_other_form_in_each_language(self):
+        tables = {lang: doctor.alt_text.table(lang, "doctor") for lang in ("zh-TW", "en", "ja")}
+        counted = sorted(k[:-len(".other")] for k in tables["en"] if k.endswith(".other"))
+        self.assertGreater(len(counted), 60)
+        for key in counted:
+            for lang, table in tables.items():
+                self.assertIn(key + ".one", table, (lang, key))
+                self.assertIn(key + ".other", table, (lang, key))
+                self.assertNotIn(key, table, (lang, "the old single form is gone"))
+                self.assertIn("{n", table[key + ".other"], (lang, key))
+            self.assertNotEqual(tables["en"][key + ".one"], tables["en"][key + ".other"], key)
+
+    def test_english_ages_and_problems(self):
+        with mock.patch.object(doctor.alt_text, "lang", lambda: "en"):
+            self.assertEqual(doctor.fmt_age(doctor.timedelta(minutes=1, seconds=5)), "1 minute ago")
+            self.assertEqual(doctor.fmt_age(doctor.timedelta(minutes=2)), "2 minutes ago")
+            self.assertEqual(doctor.fmt_age(doctor.timedelta(hours=3)), "3 hours ago")
+            for bad, said in ((1, "1 problem"), (2, "2 problems")):
+                recs = [doctor.record("core.reachable", "host-a", "fail", "x", "y", value="A")] + \
+                    [doctor.record("check.%d" % i, "host-a", "fail", "x", "y") for i in range(bad - 1)]
+                row = doctor.render(recs).splitlines()[1]
+                self.assertTrue(row.endswith(" " + said), row)
+        with mock.patch.object(doctor.alt_text, "lang", lambda: "zh-TW"):
+            self.assertEqual(doctor.fmt_age(doctor.timedelta(minutes=1)), "1 分鐘前")
+
+    def test_the_table_pads_wide_words_to_the_same_columns(self):
+        recs = [doctor.record("core.reachable", "host-a", "ok", "", value="A"),
+                doctor.record("core.engine", "host-a", "ok", "", value="abc1234"),
+                doctor.record("progress.last-run", "host-a", "ok", "", value="running"),
+                doctor.record("core.reachable", "主機乙", "ok", "", value="B"),
+                doctor.record("core.reachable", "マシン丙のとても長い名前", "ok", "", value="C"),
+                doctor.record("core.reachable", "box-d", "fail", "x", "y")]
+        width = doctor.alt_text.shown_width
+        for lang in ("en", "zh-TW", "ja"):
+            with self.subTest(lang=lang), mock.patch.object(doctor.alt_text, "lang", lambda lang=lang: lang):
+                last = (doctor.alt_text.t("doctor.col_state"), doctor.alt_text.t("doctor.ok"),
+                        doctor.alt_text.tn("doctor.n_problems", 1))
+                rows = doctor.render(recs).splitlines()[:5]
+                starts = set()
+                for row in rows:
+                    end = next(e for e in last if row.endswith(" " + e))
+                    starts.add(width(row[:-len(end)]))
+                    cells = row[:-len(end)]
+                    # every column starts at the same shown place: the progress column (5th) too
+                    progress = doctor.alt_text.t("doctor.running") if row.startswith("host-a") else None
+                    if progress:
+                        self.assertEqual(width(cells[:cells.index(progress)]), width(rows[0][:rows[0].index(doctor.alt_text.t("doctor.col_progress"))]), row)
+                self.assertEqual(len(starts), 1, rows)
+                self.assertEqual(width(rows[3].split(" ")[0]), 24, "the long name widens its column")
+        self.assertEqual((width("abc"), width("主機"), width("マシン"), width("ｶ"), width("é")), (3, 4, 6, 1, 1))
+        self.assertEqual(doctor.alt_text.pad("主機", 6), "主機  ")
+        self.assertEqual(doctor.alt_text.pad("toolong", 3), "toolong")
+
+
 class CardsFailed(unittest.TestCase):
     """C-57 D2's update cards in posts-failed/ ("card" in the post) are the bot's to retry: not counted as
     notifications that could be shown nowhere; said apart once one kept failing 15 minutes (manager 2026-10-19)."""
@@ -2418,8 +2577,19 @@ class DraftLeftovers(unittest.TestCase):
             recs = {r["id"]: r for r in doctor.external_records()}
         r = recs["plugin.demo.optional"]
         self.assertEqual(r["status"], "ok")
-        self.assertEqual(r["msg"], "demo：選用的 dc.post 不能用：它需要 dc.post v99，這版引擎提供的是 v1；"
+        self.assertEqual(r["msg"], "demo：選用的 dc.post 不能用：它需要 dc.post v99，這版引擎提供的是 v2、v1；"
                                    "選用的 no.such 不能用：它需要的介面 no.such，這版引擎沒有")
+
+    def test_an_unusable_source_fails_by_its_code_whatever_the_words(self):
+        """i18n 2b: plugin.on_this_machine's Problem with code source-unusable decides, never the words."""
+        bad = doctor.altplugin.Problem("plugins.demo: the source cannot be used (version must be a tag)", "source-unusable")
+        rows = [("core", "/c", {}, "on", ""), ("demo", "/r/demo", None, "unknown", bad),
+                ("other", "/r/other", None, "unknown", "plugins.other: the source of something else")]
+        with mock.patch.object(doctor.altplugin, "on_this_machine", return_value=(rows, [])), \
+                mock.patch.object(doctor.altplugin, "external", return_value=False):
+            recs = {r["id"]: r for r in doctor.external_records()}
+        self.assertEqual((recs["plugin.demo.source"]["status"], recs["plugin.demo.source"]["msg"]), ("fail", bad))
+        self.assertNotIn("plugin.other.source", recs)
 
     def test_a_draft_with_lines_hooks_or_data_is_a_warn(self):
         home = tempfile.mkdtemp(prefix="家 ")

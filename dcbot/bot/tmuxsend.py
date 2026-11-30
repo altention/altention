@@ -18,10 +18,18 @@ The order (manager 2026-10-24):
    foreground), nothing is typed and #audit is told.
 5. The keys.
 
+Clearing the box (manager 11-21, `--keys C-u --why "…"`): C-u alone, with a reason, into a Claude Code pane in its
+ordinary input box (still: no dialog, no ! mode, no agents list) even when someone's text is in it; what it clears is
+written to #audit first, in full (masked), so the owner's half-typed line can be found again; changed between the two
+looks, nothing is pressed (the line in #audit would not be what was cleared).
+
 Exit codes (the "code" of a refusal): 2 a wrong identifier or arguments, 3 no such pane or another one there now, 4
-refused, 5 #audit did not take the line. Standard library only; the screen and Claude checks are handed in."""
+refused, 5 #audit did not take the line. Standard library and altention.text (its words) only; the screen and
+Claude checks are handed in."""
 import re
 import time
+
+from altention import text as alt_text
 
 from . import tmuxref
 
@@ -36,6 +44,8 @@ NEW_LINE_KEYS = ("Enter", "C-m", "C-j")
 # ends up holding is not what spelled() reads ("x BSpace ! l s" is "!ls" there), so no guess is made of it
 EDIT_KEYS = ("BSpace", "C-h", "C-u", "C-w", "Left", "Right", "Home", "End", "C-a", "C-e")
 AUDIT_MOST = 300  # characters of what is typed that #audit shows (masked first)
+CLEARED_MOST = 1500  # characters of a cleared box #audit shows (one Discord message with the rest of the line)
+CLEAR_KEYS = ["C-u"]
 
 
 def box_check(screen):
@@ -49,8 +59,9 @@ def box_check(screen):
         if colour_view is not None and screen.input_dim(colour_view):
             return None  # grey: a placeholder or a suggestion, typed over
         if colour_view is None or screen.colourless(colour_view):
-            return "讀不到 Claude Code 畫面的顏色，看不出輸入框裡的「%s」是不是使用者打的：不知道就不送" % quoted
-        return "Claude Code 的輸入框裡已經有字「%s」（可能是使用者打到一半）：不打進去" % quoted
+            return alt_text.t("tmuxsend.no_colours", quoted=quoted) \
+                + alt_text.t("tmux.keys.how_to_clear")
+        return alt_text.t("tmuxsend.box_has_text", quoted=quoted) + alt_text.t("tmux.keys.how_to_clear")
     return check
 
 
@@ -77,66 +88,85 @@ def spelled(keys):
 def what_is_typed(text, keys):
     """Refused (code 2) for arguments that are wrong, (code 4) for what is not typed: see the module."""
     if (text is None) == (not keys):
-        raise Refused("要給文字或 --keys 其中一種", 2)
+        raise Refused(alt_text.t("tmuxsend.text_or_keys"), 2)
     if text is not None:
         if not text:
-            raise Refused("文字是空的", 2)
+            raise Refused(alt_text.t("tmuxsend.text_empty"), 2)
         if any(ord(c) < 32 or ord(c) == 127 for c in text):
-            raise Refused("文字裡有換行或控制字元：換行等於按 Enter，要按 Enter 請用 --enter")
+            raise Refused(alt_text.t("tmuxsend.text_control"))
         if ROOT_WORDS.search(text):
-            raise Refused("文字裡有指令以 sudo／su／doas／pkexec 開頭：要用 root，請使用者在那個窗格自己打")
+            raise Refused(alt_text.t("tmuxsend.text_root"))
     for k in keys:
         if not KEY.match(k):
-            raise Refused("不認得的按鍵：%s（只收 tmux 的鍵名，例如 Enter、Escape、C-c、Up）" % k, 2)
+            raise Refused(alt_text.t("tmuxsend.unknown_key", name=k), 2)
     if keys and ROOT_WORDS.search(spelled(keys)):
-        raise Refused("按鍵拼出來有指令以 sudo／su／doas／pkexec 開頭：要用 root，請使用者在那個窗格自己打")
+        raise Refused(alt_text.t("tmuxsend.keys_root"))
 
 
-def look(ref, is_claude, pane_state, folder=None, box_text=None):
-    """{"pane", "socket", "pid", "command", "claude", "state"} of the pane `ref` names, or Refused (code 3: not there
-    or another one; 4: not to be typed into)."""
+def look(ref, is_claude, pane_state, folder=None, box_text=None, box_read=None):
+    """{"pane", "socket", "pid", "command", "claude", "state", "box"} of the pane `ref` names, or Refused (code 3: not
+    there or another one; 4: not to be typed into). `box_read(raw screen)`: clearing — the box's text is read
+    (into "box") and not checked; only a Claude Code pane is cleared."""
     if not ref.get("pane_id"):
-        raise Refused("識別碼要有 #% 窗格編號（用 altention tmux list 給的）", 2)
+        raise Refused(alt_text.t("tmuxsend.need_pane_id"), 2)
     path, now = tmuxref.at(ref, folder)
     if now is None:
-        raise Refused("那個位置沒有窗格（%s:%s.%s）" % (ref["session"], ref["window"], ref["pane"]), 3)
+        raise Refused(alt_text.t("tmuxsend.no_pane", session=ref["session"], window=ref["window"], pane=ref["pane"]), 3)
     if now != ref["pane_id"]:
-        raise Refused("那個位置現在是窗格 %s，不是 %s：請重新 list" % (now, ref["pane_id"]), 3)
+        raise Refused(alt_text.t("tmuxsend.other_pane", now=now, pane_id=ref["pane_id"]), 3)
     code, out, _ = tmuxref.tmux(path, "display-message", "-p", "-t", now, "#{pane_id}\t#{pane_pid}\t#{pane_current_command}")
     f = out.rstrip("\n").split("\t")
     if code != 0 or len(f) != 3 or f[0] != now:
-        raise Refused("讀不到窗格 %s" % now, 3)
+        raise Refused(alt_text.t("tmuxsend.pane_unreadable", now=now), 3)
     pid, command = f[1], f[2]
     claude = bool(is_claude(command, pid))
-    state = None
+    state = box = None
+    if box_read is not None and not claude:
+        raise Refused(alt_text.t("tmux.keys.clear_claude_only"))
     if claude:
         code, view, _ = tmuxref.tmux(path, "capture-pane", "-p", "-t", now)
         state = pane_state(view) if code == 0 else None
         if state != "box":
-            why = {"dialog": "Claude Code 的畫面上不是一般輸入框（權限問題、選單或面板）",
-                   "shell": "Claude Code 的輸入框在 ! 模式：打進去會當成 shell 指令執行",
-                   "agents": "Claude Code 開著背景對話清單：打字會開一個新的對話"}.get(state, "讀不到 Claude Code 的畫面")
+            why = {"dialog": alt_text.t("tmuxsend.state_dialog"),
+                   "shell": alt_text.t("tmuxsend.state_shell"),
+                   "agents": alt_text.t("tmuxsend.state_agents")}.get(state, alt_text.t("tmuxsend.state_unknown"))
             raise Refused(why)
-        code, colour_view, _ = tmuxref.tmux(path, "capture-pane", "-p", "-e", "-t", now)
-        why = box_text(view, colour_view if code == 0 else None) if box_text else "讀不到 Claude Code 的輸入框"
-        if why:
-            raise Refused(why)
+        if box_read is not None:
+            box = box_read(view)
+            if box is None:  # no input box (a panel has the keys), though the state says box: not known, not cleared
+                raise Refused(alt_text.t("tmux.keys.clear_no_box"))  # (#code-review on a2a2bcd2)
+        else:
+            code, colour_view, _ = tmuxref.tmux(path, "capture-pane", "-p", "-e", "-t", now)
+            why = box_text(view, colour_view if code == 0 else None) if box_text else alt_text.t("tmuxsend.box_unreadable")
+            if why:
+                raise Refused(why)
     others = tmuxref.foreground(pid)
     if others is None:
-        raise Refused("看不出窗格前景的行程是誰的：不知道就不送")
+        raise Refused(alt_text.t("tmuxsend.foreground_unknown"))
     if others:
-        raise Refused("窗格前景的行程有別的使用者（%s）：需要的話請使用者在那個窗格開 root" % "、".join(others))
-    return {"pane": now, "socket": path, "pid": pid, "command": command, "claude": claude, "state": state}
+        raise Refused(alt_text.t("tmuxsend.foreground_others", users=alt_text.t("tmuxsend.list_sep").join(others)))
+    return {"pane": now, "socket": path, "pid": pid, "command": command, "claude": claude, "state": state, "box": box}
 
 
 def audit_line(ident, text, keys, enter, caller, reason):
     caller, reason = (tmuxref.masked(x).rstrip("\n") if x else x for x in (caller, reason))
     shown = tmuxref.masked(text if text is not None else " ".join(keys)).rstrip("\n")
     if len(shown) > AUDIT_MOST:
-        shown = shown[:AUDIT_MOST] + "…（共 %d 字）" % len(shown)
-    what = ("打字「%s」" % shown) if text is not None else ("按鍵 %s" % shown)
-    return "⌨️ tmux send：%s%s → %s（%s%s）" % (what, "，再按 Enter" if enter else "", ident, caller or "不知道是誰",
-                                               "；理由：%s" % reason if reason else "")
+        shown = shown[:AUDIT_MOST] + alt_text.t("tmuxsend.more", n=len(shown))
+    what = (alt_text.t("tmuxsend.typed", shown=shown)) if text is not None else (alt_text.t("tmuxsend.keys", shown=shown))
+    return alt_text.t("tmuxsend.audit_line", what=what, enter=alt_text.t("tmuxsend.then_enter") if enter else "", ident=ident, caller=caller or alt_text.t("tmuxsend.who_unknown"), reason=alt_text.t("tmuxsend.reason", reason=reason) if reason else "")
+
+
+def clear_line(ident, box, caller, reason):
+    """#audit's line for clearing a box: what was in it, in full (masked), so it can be typed again."""
+    caller, reason = (tmuxref.masked(x).rstrip("\n") for x in (caller, reason))
+    shown = tmuxref.masked(box).rstrip("\n") if box else ""
+    if len(shown) > CLEARED_MOST:
+        shown = shown[:CLEARED_MOST] + alt_text.t("tmux.keys.clear_more", n=len(shown))
+    what = alt_text.t("tmux.keys.clear_text", text=shown.replace("```", "`\u200b``")) if shown else \
+        alt_text.t("tmux.keys.clear_empty")
+    return alt_text.t("tmux.keys.clear_line", ident=ident, caller=caller or alt_text.t("tmux.keys.clear_who"),
+                      reason=reason, what=what)
 
 
 def type_into(look_, text, keys, enter, pace=None):
@@ -161,12 +191,25 @@ def type_into(look_, text, keys, enter, pace=None):
 
 
 def send(ref, ident, text=None, keys=(), enter=False, caller="", reason="", audit=None, is_claude=None,
-         pane_state=None, folder=None, pace=None, box_text=None, audit_later=None):
+         pane_state=None, folder=None, pace=None, box_text=None, audit_later=None, clear=False, box_read=None):
     """{"sent": True, "pane"} or {"error", "code"}: the order of the module. `audit(line)` posts to #audit and says
     whether it got there: True only then, None when not known (the time was up: it may still come), False when it
     did not; `audit_later(line)` posts a line without waiting for it (default: audit); `is_claude(command, pid)`,
-    `pane_state(raw screen)` and `box_text` (box_check) are the connector's."""
+    `pane_state(raw screen)`, `box_text` (box_check) and `box_read` (input_text: clearing) are the connector's.
+    `clear`: the box cleared (the module), `reason` its --why."""
     keys = list(keys or [])
+    if clear:
+        if text is not None or keys != CLEAR_KEYS or enter:
+            return {"error": alt_text.t("tmux.keys.clear_keys"), "code": 2}
+        if not (reason or "").strip():
+            return {"error": alt_text.t("tmux.keys.clear_no_reason"), "code": 2}
+        if box_read is None:
+            return {"error": alt_text.t("tmux.keys.clear_no_reader"), "code": 4}
+        try:
+            first = look(ref, is_claude, pane_state, folder, box_read=box_read)
+        except Refused as e:
+            return {"error": str(e), "code": e.code}
+        return cleared(ref, ident, first, caller, reason, audit, audit_later, is_claude, pane_state, folder, box_read)
     try:
         what_is_typed(text, keys)
         first = look(ref, is_claude, pane_state, folder, box_text)
@@ -175,25 +218,42 @@ def send(ref, ident, text=None, keys=(), enter=False, caller="", reason="", audi
     # (manager on #code-review-2's) any line, keys split by Enter as for sudo: an empty box takes Enter as nothing,
     # and the "!" after it opens ! mode all the same (#code-review-2 on e5f710b)
     if first["claude"] and any(line.startswith("!") for line in (text if text is not None else spelled(keys)).split("\n")):
-        return {"error": "以 ! 開頭的字在 Claude Code 的輸入框會進 ! 模式，當成 shell 指令執行：不打進去", "code": 4}
+        return {"error": alt_text.t("tmuxsend.bang"), "code": 4}
     if first["claude"] and any(k in EDIT_KEYS for k in keys) and any(len(k) == 1 or k == "Space" for k in keys):
-        return {"error": "--keys 裡同時有編輯鍵（%s）和打字的鍵：看不出輸入框最後會是什麼字，不打進 Claude Code"
-                % "、".join(k for k in EDIT_KEYS if k in keys), "code": 4}
+        return {"error": alt_text.t("tmuxsend.edit_and_type", edit_keys=alt_text.t("tmuxsend.list_sep").join(k for k in EDIT_KEYS if k in keys)), "code": 4}
     took = audit(audit_line(ident, text, keys, enter, caller, reason))
     if took is None:  # it may still be posted: then it says what was not done
         # not waited for: the caller's own time (altention tmux: SEND_TIMEOUT) is not to run out on a second wait
-        (audit_later or audit)("⌨️ tmux send：上一則沒有送出：#audit 沒有及時回答")
+        (audit_later or audit)(alt_text.t("tmuxsend.audit_late"))
     if not took:
-        return {"error": "#audit 記不上（機器人不在或沒有回答）：沒有送出", "code": 5}
+        return {"error": alt_text.t("tmuxsend.audit_failed"), "code": 5}
     try:
         again = look(ref, is_claude, pane_state, folder, box_text)
         if (again["pane"], again["pid"], again["command"], again["state"]) != \
                 (first["pane"], first["pid"], first["command"], first["state"]):
-            raise Refused("檢查之後窗格變了（%s → %s）" % (
-                "%s %s %s" % (first["pane"], first["pid"], first["command"]),
-                "%s %s %s" % (again["pane"], again["pid"], again["command"])))
+            raise Refused(alt_text.t("tmuxsend.changed", before="%s %s %s" % (first["pane"], first["pid"], first["command"]), after="%s %s %s" % (again["pane"], again["pid"], again["command"])))
     except Refused as e:
-        audit("⌨️ tmux send：上一則沒有送出：%s" % e)
-        return {"error": "沒有送出：%s" % e, "code": 4}  # any change between the looks is a refusal (the design's 4)
+        audit(alt_text.t("tmuxsend.not_sent_audit", e=e))
+        return {"error": alt_text.t("tmuxsend.not_sent", e=e), "code": 4}  # any change between the looks is a refusal (the design's 4)
     type_into(again, text, keys, enter, pace)
     return {"sent": True, "pane": again["pane"]}
+
+
+def cleared(ref, ident, first, caller, reason, audit, audit_later, is_claude, pane_state, folder, box_read):
+    """send()'s clearing, from #audit on: the box's text written there first, looked at again (the same pane, process,
+    screen state and text), then C-u."""
+    took = audit(clear_line(ident, first["box"], caller, reason))
+    if took is None:
+        (audit_later or audit)(alt_text.t("tmux.keys.clear_audit_late"))
+    if not took:
+        return {"error": alt_text.t("tmux.keys.clear_audit_failed"), "code": 5}
+    keys = ("pane", "pid", "command", "state", "box")
+    try:
+        again = look(ref, is_claude, pane_state, folder, box_read=box_read)
+        if tuple(again[k] for k in keys) != tuple(first[k] for k in keys):
+            raise Refused(alt_text.t("tmux.keys.clear_changed"))
+    except Refused as e:
+        audit(alt_text.t("tmux.keys.clear_not_done_audit", why=e))
+        return {"error": alt_text.t("tmux.keys.clear_not_done", why=e), "code": 4}
+    type_into(again, None, CLEAR_KEYS, False)
+    return {"sent": True, "pane": again["pane"], "cleared": len(first["box"] or "")}

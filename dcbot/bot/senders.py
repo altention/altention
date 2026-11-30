@@ -13,8 +13,11 @@ on that one, its answer carried in ALTENTION_SENDER beside ALTENTION_HANDED. Sam
 casual imitation, not forgery.
 
 The ledger before P1d wrote words ("頻道 <id> 的 Claude（自稱）", "#name", "<machine> 上的程式（folder）"): old_key()
-turns them into keys once (bot/fromkeys.py). Standard library only: tools/dcctl runs this with the system Python."""
+turns them into keys once (bot/fromkeys.py). Standard library only: tools/dcctl runs this with the system Python (altention.text
+is too; bot/__init__ puts the engine on the path for it)."""
 import re
+
+from altention import text as alt_text
 
 KINDS = ("channel", "claude", "program")
 
@@ -52,18 +55,19 @@ def label(k, name_of=None):
     if kind == "channel":
         name = name_of(int(a)) if name_of else None
         return "#%s" % name if name else "<#%s>" % a
-    return "%s 上的%s（%s）" % (a, " Claude" if kind == "claude" else "程式", b)
+    return alt_text.t("post.from_claude" if kind == "claude" else "post.from_program", host=a, folder=b)  # (as post.py says it)
 
 
 def who(k, name_of=None):
     """label() as the one who sent it: a channel's is "<#id> 的 Claude" (or "#name 的 Claude")."""
     got = parse(k)
-    return label(k, name_of) + (" 的 Claude" if got and got[0] == "channel" else "") if got else label(k, name_of)
+    said = label(k, name_of)
+    return alt_text.t("senders.channel_claude", channel=said) if got and got[0] == "channel" else said
 
 
-OLD_CHANNEL = re.compile(r"^頻道 (\d+) 的 Claude（自稱）$")
+OLD_CHANNEL = re.compile(r"^頻道 (\d+) 的 Claude（自稱）$")  # i18n: keep (the ledger's words before P1d, read back)
 OLD_NAMED = re.compile(r"^#(\S+)$")
-OLD_PLACE = re.compile(r"^(.+?) 上的( Claude|程式)（(.*)）$")
+OLD_PLACE = re.compile(r"^(.+?) 上的( Claude|程式)（(.*)）$")  # i18n: keep (as OLD_CHANNEL)
 
 
 def old_key(said, ids_of_name, machine_of=None):
@@ -83,7 +87,7 @@ def old_key(said, ids_of_name, machine_of=None):
         ids = list(ids_of_name(m.group(1)) or ())
         return key(channel=ids[0]) if len(ids) == 1 else None
     m = OLD_PLACE.match(said)
-    if m and m.group(3) and m.group(3) != "自稱":  # ("<machine> 上的程式（自稱）": dcctl's words before P1d said no folder)
+    if m and m.group(3) and m.group(3) != "自稱":  # i18n: keep; ("<machine> 上的程式（自稱）": dcctl's words before P1d said no folder)
         return key(machine=(machine_of(m.group(1)) if machine_of else None) or m.group(1), folder=m.group(3),
                    claude=m.group(2) == " Claude")
     return None

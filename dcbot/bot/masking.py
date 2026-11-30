@@ -15,7 +15,7 @@ import unicodedata
 
 from altention.redact import MARK, PATTERN, redact
 
-from . import messages
+from . import framewords, messages
 
 # The first part of a key, at the end of a text cut short (as altention.redact's pattern begins them)
 PARTIAL = re.compile(r"(?<![A-Za-z0-9_-])"  # a word of its own (after a blank, punctuation or the start): not "disk-usage"
@@ -24,7 +24,20 @@ PARTIAL = re.compile(r"(?<![A-Za-z0-9_-])"  # a word of its own (after a blank, 
                      r"|(?:M[Tjz]|N[DTjz]|O[DT])[A-Za-z0-9_-]{18,}(?:\.[A-Za-z0-9_-]*){0,2}"  # a Discord token: an id's digits in base64
                      r"|discord(?:app)?\.com/api/webhooks/\S*)$")
 PEM_OPEN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?![\s\S]*-----END [A-Z ]*PRIVATE KEY-----)[\s\S]*")
-CUT_MARK = re.compile(r"…（還有 \d+ 字")  # where the bot itself cut a text short (process.py, events.clip)
+known = {}
+
+
+def cut_mark():
+    """Where the bot itself cut a text short (process.more()), in any language: the words up to the count and the
+    word after it ("…（還有 12 字")."""
+    if "cut" not in known:
+        heads = []
+        for w in framewords.every("more"):
+            before, _, after = w.partition("{n}")
+            word = after[:next((i for i, c in enumerate(after) if unicodedata.category(c).startswith("P")), len(after))]
+            heads.append(re.escape(before) + r"\d+" + re.escape(word))  # (the word after the count: up to punctuation)
+        known["cut"] = re.compile("|".join("(?:%s)" % h for h in heads))
+    return known["cut"]
 
 
 def mask(text, cut=False):
@@ -33,9 +46,9 @@ def mask(text, cut=False):
         return text, 0
     before = text.count(MARK)
     out = PEM_OPEN.sub(MARK, redact(text))
-    pieces = CUT_MARK.split(out)
+    pieces = cut_mark().split(out)
     if len(pieces) > 1 or cut:  # what comes right before a cut, and the end of a text that is cut there
-        marks = CUT_MARK.findall(out)
+        marks = cut_mark().findall(out)
         ends = list(range(len(pieces) - 1)) + ([len(pieces) - 1] if cut else [])
         for i in ends:
             pieces[i] = PARTIAL.sub(MARK, pieces[i].rstrip()) + pieces[i][len(pieces[i].rstrip()):]

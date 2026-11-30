@@ -23,6 +23,19 @@ STDIN_COMMANDS = {"post", "edit", "send-json"}  # the dcctl commands that read s
 LOCAL_COMMANDS = {"backup", "restore-state"}  # C-28: about this machine's own state; each decides itself whether to act
 
 
+def _text():
+    """altention.text, imported when words are said, not at import: run as a script (doctor's --reach) the engine
+    is not on the path until it is put there."""
+    if HOME_REPO not in sys.path:
+        sys.path.insert(0, HOME_REPO)
+    from altention import text
+    return text
+
+
+def _t(key, **fields):
+    return _text().t(key, **fields)
+
+
 class NoBot(Exception):
     """No machine to hand the command to, no way there, or the line lost while it ran: the words say which."""
 
@@ -76,7 +89,7 @@ def bot_machine(cache=None, prog="altention dc"):
         cfg = sys.modules.get("altention.config")
         if not cache and not (cfg and isinstance(e, cfg.ConfigError)):
             raise
-        problem = "設定讀不出來（%s）" % e if cache else str(e)
+        problem = _t("botside.config_unreadable", e=e) if cache else str(e)
     else:
         if name is not None:
             if cache:
@@ -94,10 +107,10 @@ def bot_machine(cache=None, prog="altention dc"):
     try:
         with open(cache) as f:
             last = json.load(f)
-        sys.stderr.write("%s：%s；用上次找到的機器人（%s）\n" % (prog, problem, last["name"]))
+        sys.stderr.write(_t("botside.last_bot", prog=prog, problem=problem, name=last["name"]))
         return last["name"], {"ssh": last.get("ssh", [])}, bool(last.get("here"))
     except (OSError, ValueError, KeyError):
-        raise NoBot("%s，也沒有上次找到的機器人可用" % problem)
+        raise NoBot(_t("botside.no_last_bot", problem=problem))
 
 
 def way(m):
@@ -132,16 +145,18 @@ def run(args, input=None, cache=None, prog="altention dc", repo=HOME_REPO, where
         return subprocess.run([local_dcctl(this_engine(name), repo)] + list(args), **stdin, **io)
     alias, tried = way(m)
     if alias is None:
-        raise NoBot("連不上 %s（試過 %s）" % (name, "、".join(tried)) if tried else "連不上 %s（機器清單裡沒有它的 ssh 別名）" % name)
+        raise NoBot(_t("botside.unreachable_tried", name=name, tried=_text().items(tried)) if tried
+                    else _t("botside.unreachable_no_alias", name=name))
     try:
         said = ["ALTENTION_SENDER=" + quote(sender)] if sender else []
         r = subprocess.run(SSH + [alias, " ".join([HANDED + "=1"] + said + [dcctl_on(m)] + [quote(a) for a in args])],
                            timeout=timeout, **stdin, **io)
     except subprocess.TimeoutExpired:  # ssh killed by subprocess.run: what it did over there is not known
-        took = "%d 分鐘" % (timeout // 60) if timeout >= 60 and timeout % 60 == 0 else "%d 秒" % timeout
-        raise NoBot("連到 %s 的指令 %s還沒結束（經 %s），已經停掉；指令可能已經做了，沒有重送" % (name, took, alias))
+        took = _t("botside.minutes", n=timeout // 60) if timeout >= 60 and timeout % 60 == 0 \
+            else _t("botside.seconds", timeout=timeout)
+        raise NoBot(_t("botside.timed_out", name=name, took=took, alias=alias))
     if r.returncode == 255:
-        raise NoBot("連到 %s 的線斷了（經 %s），指令可能已經做了，沒有重送" % (name, alias))
+        raise NoBot(_t("botside.line_dropped", name=name, alias=alias))
     return r
 
 
@@ -155,11 +170,11 @@ def hand_over(argv, stdin=None):
     try:
         name, m, here = bot_machine(prog="dcctl")
     except NoBot as e:
-        sys.exit("dcctl：%s" % e)
+        sys.exit(_t("botside.dcctl_error", e=e))
     if here:
         return
     if os.environ.get(HANDED):  # sent here as the bot's machine, and this machine names another: two lists disagree
-        sys.exit("dcctl：這個指令是別台轉來的，但這台認為機器人在 %s；沒有再轉出去（兩台的機器清單要對一下）" % name)
+        sys.exit(_t("botside.handed_twice", name=name))
     data = None
     if argv[0] in STDIN_COMMANDS:
         stdin = stdin or sys.stdin
@@ -167,7 +182,7 @@ def hand_over(argv, stdin=None):
     try:
         r = run(argv, data, prog="dcctl", where=(name, m, here), sender=sender_here())
     except NoBot as e:
-        sys.exit("dcctl：%s" % e)
+        sys.exit(_t("botside.dcctl_error", e=e))
     sys.exit(r.returncode)
 
 
@@ -213,5 +228,5 @@ def reach():
 
 if __name__ == "__main__":
     if sys.argv[1:] != ["--reach"]:
-        sys.exit("用法：botside.py --reach（doctor 用：這台的 dcctl 轉不轉得到機器人那台，JSON）")
+        sys.exit(_t("botside.usage"))
     print(json.dumps(reach(), ensure_ascii=False))

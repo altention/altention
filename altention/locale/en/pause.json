@@ -1,0 +1,6 @@
+{
+ "pause.time_unreadable": "Cannot read the time \"{text}\": write HH:MM, YYYY-MM-DD HH:MM, or 30m, 2h, 1d",
+ "pause.no_such_time": "Cannot read the time \"{text}\": there is no such time",
+ "pause.past": "{until} has already passed",
+ "pause.too_far": "A pause can be at most 7 days ({until} is too far)"
+}

@@ -78,6 +78,18 @@ class Build(unittest.TestCase):
         got, _ = self.build("lab", "--board", "本週", "--json", "p.json", "--wait", "5")
         self.assertEqual((got["json"], got["wait"]), ({"content": "hi"}, 5))
 
+    def test_a_board_with_an_id_and_a_title(self):
+        """i18n 2b: --board <id> --title <words>: board is the title (what a bot of before keys by), board_id the id."""
+        got, _ = self.build("lab", "--board", "machines", "--title", "Machines and the bot", "the text")
+        self.assertEqual((got["board"], got["board_id"], got["text"]), ("Machines and the bot", "machines", "the text"))
+        got, _ = self.build("lab", "--board", "本週", "the text")
+        self.assertEqual((got["board"], "board_id" in got), ("本週", False), "no --title: as before")
+        got, _ = self.build("lab", "--board", "week", "--title", "本週", "--json", "p.json")
+        self.assertEqual((got["board"], got["board_id"]), ("本週", "week"))
+        for argv in (("lab", "--title", "t", "x"), ("lab", "--board", "Machines", "--title", "t", "x"),
+                     ("lab", "--board", "m", "--title", "", "x"), ("lab", "--board", "m" * 41, "--title", "t", "x")):
+            self.assertIn("altention dc post", self.refused(*argv), argv)
+
     def test_delete_one_or_several(self):
         got, read = self.build("lab", "--delete", "900", "--why", "寫錯了")
         self.assertEqual((got["delete_messages"], got["why"], got["wait"], read), (["900"], "寫錯了", 36, []))
@@ -149,6 +161,64 @@ class Reset(Build):
                            (("lab", "--reset", "--why", "w", "--unpause"), "不能跟"),
                            (("lab", "--reset", "--why", "w", "--json", "p.json"), "--json")):
             self.assertIn(said, self.refused(*argv), argv)
+
+class Model(Build):
+    """--model <name>|default --why "…": the model of that channel's next new conversation (the bot's side:
+    dcbot/tests/test_models.py)."""
+    def test_what_goes_to_the_bot(self):
+        for name in ("sonnet", "default", "claude-sonnet-5-5", "opus[1m]"):
+            got, read = self.build("lab", "--model", name, "--why", "省用量")
+            self.assertEqual((got["set_model"], got["why"], got["wait"], got["text"], read),
+                             (name, "省用量", 30, "", []), "stdin not read")
+
+    def test_what_is_refused(self):
+        for argv, said in ((("lab", "--model", "sonnet"), "--why"),
+                           (("lab", "--model"), "要給模型名字"),
+                           (("lab", "--model", "--why", "w"), "要給模型名字"),
+                           (("lab", "--model", "a b", "--why", "w"), "要給模型名字"),
+                           (("lab", "--model", "sonnet", "--why", "w", "hello"), "單獨用"),
+                           (("lab", "--model", "sonnet", "--why", "w", "--reset"), "單獨用"),
+                           (("lab", "--model", "sonnet", "--why", "w", "--rename", "x"), "單獨用"),
+                           (("lab", "--model", "sonnet", "--why", "w", "--json", "p.json"), "單獨用")):
+            self.assertIn(said, self.refused(*argv), argv)
+
+
+class ChanOps(Build):
+    """C-164 stage 0: --detach | --archive [--force] | --unarchive back|new|restore [--force] | --stop, with --why (the
+    bot's side: dcbot/tests/test_chanops.py)."""
+    def test_what_goes_to_the_bot(self):
+        for argv, op in ((("--detach",), {"op": "detach"}), (("--archive",), {"op": "archive"}),
+                         (("--archive", "--force"), {"op": "archive", "force": True}),
+                         (("--unarchive", "back"), {"op": "unarchive", "how": "back"}),
+                         (("--force", "--unarchive", "back"), {"op": "unarchive", "how": "back", "force": True}),
+                         (("--unarchive", "new"), {"op": "unarchive", "how": "new"}),
+                         (("--unarchive", "restore"), {"op": "unarchive", "how": "restore"}),
+                         (("--stop",), {"op": "stop"})):
+            got, read = self.build("lab", *argv, "--why", "使用者說的")
+            self.assertEqual((got["chanop"], got["why"], got["wait"], got["text"], read), (op, "使用者說的", 120, "", []),
+                             argv)
+
+    def test_what_is_refused(self):
+        for argv, said in ((("lab", "--detach"), "--why"),
+                           (("lab", "--detach", "--stop", "--why", "w"), "一次只能用一個"),
+                           (("lab", "--unarchive", "--why", "w"), "back"),
+                           (("lab", "--unarchive", "later", "--why", "w"), "back"),
+                           (("lab", "--stop", "--force", "--why", "w"), "--force 只跟"),
+                           (("lab", "--detach", "--force", "--why", "w"), "--force 只跟"),
+                           (("lab", "--unarchive", "new", "--force", "--why", "w"), "--force 只跟"),
+                           (("lab", "--force", "--why", "w", "hi"), "--force 只跟"),
+                           (("lab", "--archive", "--why", "w", "hello"), "單獨用"),
+                           (("lab", "--archive", "--why", "w", "--reset"), "單獨用"),
+                           (("lab", "--stop", "--why", "w", "--json", "p.json"), "--json")):
+            self.assertIn(said, self.refused(*argv), argv)
+
+
+class ResumeWhy(Build):
+    """C-164 drill 11-21: --resume with --why, for the card and #audit of an attached pane (it was refused)."""
+    def test_the_why_goes_with_it(self):
+        got, _ = self.build("lab", "--resume", "1a2b", "--why", "使用者說的")
+        self.assertEqual((got["resume"], got["why"]), ("1a2b", "使用者說的"))
+
 
 if __name__ == "__main__":
     unittest.main()

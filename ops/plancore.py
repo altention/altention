@@ -22,6 +22,17 @@ import shlex
 import subprocess
 
 from altention import plugin, plugin_steps
+from altention import text as alt_text
+
+class Unusable(str):
+    """Why an instance's schedule setting cannot be used, for people (the words), with what a program reads (i18n 2b):
+    code "instance" (an override of an item, its line kept) or "problem" (a setting naming nothing), and `detail`,
+    the setting and what is wrong with it."""
+    def __new__(cls, words, code, detail):
+        s = str.__new__(cls, words)
+        s.code, s.detail = code, detail
+        return s
+
 
 DAYS = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
 NEW_MARK = re.compile(r"#\s*altention:([A-Za-z0-9_-]+)(?:/([A-Za-z0-9_.-]+))?\s*$")  # what apply writes at the end of a line
@@ -37,7 +48,7 @@ class Unknown(Exception):
 def minutes(text):
     m = re.match(r"^(\d+)([mh])$", str(text))
     if not m:
-        raise ValueError("看不懂的長度：%r" % text)
+        raise ValueError(alt_text.t("plancore.bad_length", text=text))
     return int(m.group(1)) * (60 if m.group(2) == "h" else 1)
 
 
@@ -55,7 +66,7 @@ def cron_time(when, name):
         return when
     if "at" in when:
         if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", str(when["at"])):
-            raise ValueError("at 要寫成 HH:MM：%r" % when["at"])
+            raise ValueError(alt_text.t("plancore.at_format", at=when["at"]))
         h, m = (int(x) for x in when["at"].split(":"))
         days = when.get("days", "daily")
         dow = "*" if days in (None, "daily") else ",".join(str(d) for d in sorted(DAYS[x] for x in days))
@@ -67,14 +78,14 @@ def cron_time(when, name):
         if when.get("after"):  # a fixed time after the machine's minute (3a.10: the sync 5 minutes after the update)
             off = (off + minutes(when["after"])) % every
         if off >= every:
-            raise ValueError("offset 要比 every 小")
+            raise ValueError(alt_text.t("plancore.offset_too_big"))
         if every < 60 and 60 % every == 0:
             return "*/%d * * * *" % every if off == 0 else "%s * * * *" % ",".join(str(x) for x in range(off, 60, every))
         if every % 60 == 0 and 1440 % every == 0:
             hours, (off_h, off_m) = every // 60, divmod(off, 60)
             return "%d %s * * *" % (off_m, "*" if hours == 1 else ("%d-23/%d" % (off_h, hours) if off_h else "*/%d" % hours))
-        raise ValueError("every %s 寫不成 cron" % when["every"])
-    raise ValueError("once 寫不成 cron")
+        raise ValueError(alt_text.t("plancore.every_no_cron", every=when["every"]))
+    raise ValueError(alt_text.t("plancore.once_no_cron"))
 
 
 def words(command):
@@ -157,7 +168,7 @@ def settings_wanted(rows):
             what = "%s/%s" % (name, it.get("key"))
             if it.get("file") != SETTINGS_FILE or not isinstance(it.get("key"), str) or \
                     not isinstance(it.get("at_least"), int) or isinstance(it.get("at_least"), bool):
-                unknown.append((what, "只認 %s 裡、at_least 是整數的設定" % SETTINGS_FILE))
+                unknown.append((what, alt_text.t("plancore.settings_only", settings_file=SETTINGS_FILE)))
                 continue
             items.append((name, it["key"], it["at_least"]))
     return items, unknown
@@ -223,7 +234,7 @@ def wanted(rows, machine, settings, bot):
                 command = plugin.expand(h["command"], folder, settings)
             except plugin.PluginError:
                 continue  # cannot be written out: nothing to match, nothing taken
-            want.append({"plugin": name, "name": "%s%s" % (h["event"], "（%s）" % h["matcher"] if h.get("matcher") else ""),
+            want.append({"plugin": name, "name": "%s%s" % (h["event"], alt_text.t("plancore.matcher", matcher=h["matcher"]) if h.get("matcher") else ""),
                          "kind": "hook off", "key": (h["event"], h.get("matcher") or "", tuple(words(command)), h.get("timeout")),
                          "text": command})
 
@@ -237,14 +248,16 @@ def wanted(rows, machine, settings, bot):
             continue
         items, problems = plugin.effective_schedules(name, d, settings)
         for p in problems:
-            unknown.append((p.split("：", 1)[0], "這一筆不用：" + p.split("：", 1)[-1]))
+            what, detail = (p.split("：", 1) + [p])[:2]  # i18n: keep (splits altention/plugin.py effective_schedules' "where.key：detail")
+            unknown.append((what, Unusable(alt_text.t("plancore.not_used", detail=detail), "problem", detail)))
         gates = plugin_steps.gated(name, d) if name != "core" else {}  # C-77 G5: waits for a step (its line kept if there)
         for s in (items if name != "core" else []):
             if s.get("name") in gates:
                 want.append({"plugin": name, "name": s["name"], "kind": "gated", "key": None, "text": "", "step": gates[s["name"]]})
                 continue
             if s.get("unknown"):
-                unknown.append(("%s/%s" % (name, s.get("name")), "實例的設定不能用：%s；這一項現在的行不動" % s["unknown"]))
+                unknown.append(("%s/%s" % (name, s.get("name")), Unusable(alt_text.t("plancore.instance_unusable", unknown=s["unknown"]),
+                                                                         "instance", str(s["unknown"]))))
                 special("held", name, s)
                 continue
             if s.get("enabled") is False:
@@ -253,7 +266,7 @@ def wanted(rows, machine, settings, bot):
             try:
                 time, command = render_schedule(name, folder, d, s, settings, machine)
             except (plugin.PluginError, ValueError, KeyError) as e:  # cannot be written out: not compared, never touched
-                unknown.append(("%s/%s" % (name, s.get("name")), "寫不出這一項：%s" % e))
+                unknown.append(("%s/%s" % (name, s.get("name")), alt_text.t("plancore.cannot_write", error=e)))
                 continue
             want.append({"plugin": name, "name": s["name"], "kind": "cron", "key": cron_key(time, command),
                          "text": "%s %s" % (time, command), "scheduler": s.get("scheduler", True),
@@ -261,7 +274,8 @@ def wanted(rows, machine, settings, bot):
         for c in (items if name == "core" else d.get("cron", [])):
             if plugin.step_here(c, machine, True, bot):
                 if c.get("unknown"):
-                    unknown.append(("%s/%s" % (name, c.get("name")), "實例的設定不能用：%s；這一項現在的行不動" % c["unknown"]))
+                    unknown.append(("%s/%s" % (name, c.get("name")), Unusable(alt_text.t("plancore.instance_unusable", unknown=c["unknown"]),
+                                                                             "instance", str(c["unknown"]))))
                     special("held", name, c)
                     continue
                 if c.get("enabled") is False:
@@ -270,7 +284,7 @@ def wanted(rows, machine, settings, bot):
                 try:
                     command = plugin.expand(c["run"], folder, settings)
                 except plugin.PluginError as e:
-                    unknown.append(("%s/%s" % (name, c.get("name")), "寫不出這一項：%s" % e))
+                    unknown.append(("%s/%s" % (name, c.get("name")), alt_text.t("plancore.cannot_write", error=e)))
                     continue
                 when = cron_time(c["when"], machine)  # a string as it is, or every/offset/after for this machine
                 want.append({"plugin": name, "name": c["name"], "kind": "cron", "key": cron_key(when, command),
@@ -280,10 +294,10 @@ def wanted(rows, machine, settings, bot):
             try:
                 command = plugin.expand(h["command"], folder, settings)
             except plugin.PluginError as e:
-                unknown.append(("%s/%s" % (name, h.get("event")), "寫不出這一項：%s" % e))
+                unknown.append(("%s/%s" % (name, h.get("event")), alt_text.t("plancore.cannot_write", error=e)))
                 continue
             key = (h["event"], h.get("matcher") or "", tuple(words(command)), h.get("timeout"))
-            want.append({"plugin": name, "name": "%s%s" % (h["event"], "（%s）" % h["matcher"] if h.get("matcher") else ""),
+            want.append({"plugin": name, "name": "%s%s" % (h["event"], alt_text.t("plancore.matcher", matcher=h["matcher"]) if h.get("matcher") else ""),
                          "kind": "hook", "key": key, "text": command})
     return want, unknown
 
@@ -591,7 +605,7 @@ def compare(want, cron_have, hook_have, paused=(), away=(), engine=None, old_hoo
             result.append(("hook off", declared_off, h[1], ""))
         elif owner is not None and owner in off:
             event, matcher = h[0][0], h[0][1]
-            result.append(("hook off", {"plugin": owner, "name": "%s%s" % (event, "（%s）" % matcher if matcher else ""),
+            result.append(("hook off", {"plugin": owner, "name": "%s%s" % (event, alt_text.t("plancore.matcher", matcher=matcher) if matcher else ""),
                                         "kind": "hook", "key": h[0], "text": h[1]}, h[1], ""))
         else:
             result.append(("unclaimed", None, h[1], ""))
@@ -681,13 +695,13 @@ def read_crontab_raw(run=subprocess.run):
     try:
         r = run(["crontab", "-l"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise Unknown("crontab -l 跑不起來（%s）" % e)
+        raise Unknown(alt_text.t("plancore.crontab_no_start", error=e))
     err = r.stderr.decode("utf-8", "replace") if isinstance(r.stderr, bytes) else (r.stderr or "")
     if r.returncode == 0:
         return r.stdout if isinstance(r.stdout, bytes) else r.stdout.encode("utf-8")
     if re.search(r"no crontab for", err, re.I):
         return b""
-    raise Unknown("crontab -l 失敗（%s）" % (err.strip()[:200] or "結束碼 %s" % r.returncode))
+    raise Unknown(alt_text.t("plancore.crontab_failed", error=err.strip()[:200] or alt_text.t("plancore.exit_code", returncode=r.returncode)))
 
 
 def raw_lines(raw):
@@ -725,13 +739,13 @@ def read_settings_raw():
     except FileNotFoundError:
         return None, {}
     except OSError as e:
-        raise Unknown("%s 讀不出來（%s）" % (path, e))
+        raise Unknown(alt_text.t("plancore.unreadable", path=path, error=e))
     try:
         data = json.loads(raw.decode("utf-8"))
     except ValueError as e:
-        raise Unknown("%s 讀不出來（%s）" % (path, e))
+        raise Unknown(alt_text.t("plancore.unreadable", path=path, error=e))
     if not isinstance(data, dict):
-        raise Unknown("%s 不是 JSON 物件" % path)
+        raise Unknown(alt_text.t("plancore.not_object", path=path))
     return raw, data
 
 
@@ -745,7 +759,7 @@ def read_settings():
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as e:
-        raise Unknown("%s 讀不出來（%s）" % (path, e))
+        raise Unknown(alt_text.t("plancore.unreadable", path=path, error=e))
     if not isinstance(data, dict):
-        raise Unknown("%s 不是 JSON 物件" % path)
+        raise Unknown(alt_text.t("plancore.not_object", path=path))
     return data

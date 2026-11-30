@@ -27,6 +27,7 @@ import traceback
 import discord
 
 from . import config
+from altention import text as alt_text
 from . import deliver as outgoing  # (C-172a P1b; this class has a deliver() of its own)
 
 SEEN = os.path.join(config.STATE, "seen.json")
@@ -34,8 +35,6 @@ WINDOW = 30 * 60   # seconds: older missed messages are only pointed out
 LIMIT = 30         # per channel
 NEW_SECS = 24 * 3600  # a channel made this long before the bot went down, with no message seen yet, is read too
 REPLAYED = ("!help", "!status", "!recap", "!where", "!screen", "/btw")  # the commands done from a catch-up: they only show
-NOT_DONE = "-# ⏸️ 離線時收到的 %s 沒有執行，要的話再送一次。"
-NOT_DONE_MANY = "-# ⏸️ 離線時收到的 %d 則沒有執行，要的話再送一次：%s"
 ONE_BY_ONE = 3   # up to this many are said one line each; more, in one message (manager: no flood)
 LISTED = 5       # what that one message lists of them
 
@@ -44,8 +43,9 @@ def told(skipped):
     """The channel's lines for the messages not done (their words as typed): one each, or one for them all."""
     shown = ["`%s`" % h.replace("`", "'") for h in skipped]
     if len(shown) <= ONE_BY_ONE:
-        return [NOT_DONE % s for s in shown]
-    return [NOT_DONE_MANY % (len(shown), "、".join(shown[:LISTED]) + ("…" if len(shown) > LISTED else ""))]
+        return [alt_text.t("catchup.not_done", command=s) for s in shown]
+    listed = alt_text.items(shown[:LISTED]) + ("…" if len(shown) > LISTED else "")
+    return [alt_text.tn("catchup.not_done_many", len(shown), listed=listed)]
 
 
 def held(message, terminal=False):
@@ -175,13 +175,12 @@ class Catchup(object):
             skipped = [(m, h) for m, h in kept if h is not None]
             try:
                 if stale:
-                    await outgoing.deliver(ch, "-# ⚠️ 機器人離線期間你在這裡發的 %d 則訊息超過 %d 分鐘了，沒有送給 Claude，需要的話請重發：%s"
-                                  % (len(stale), WINDOW // 60, " ".join(m.jump_url for m in stale[:5])), silent=True,
+                    await outgoing.deliver(ch, alt_text.tn("catchup.stale", len(stale), minutes=WINDOW // 60, links=" ".join(m.jump_url for m in stale[:5])), silent=True,
                                           intent="status")
                     for m in stale:
                         self.mark(m)
                 if fresh:
-                    await outgoing.deliver(ch, "-# 🔁 補送機器人重啟期間你發的 %d 則訊息" % len(fresh), silent=True, intent="status")
+                    await outgoing.deliver(ch, alt_text.tn("catchup.replaying", len(fresh)), silent=True, intent="status")
                 for m, _ in skipped:
                     self.mark(m)
                 for line in told([h for _, h in skipped]):
@@ -196,5 +195,5 @@ class Catchup(object):
                     traceback.print_exc()
                 await asyncio.sleep(0.5)
         if total:
-            await self.bot.audit("重啟後補收了 %d 則離線期間的訊息%s" % (total, "，其中 %d 則指令沒有執行（%s）" % (
-                len(held_total), "、".join(held_total[:5])) if held_total else ""))
+            not_run = alt_text.tn("catchup.audit_not_run", len(held_total), commands=alt_text.items(held_total[:5])) if held_total else ""
+            await self.bot.audit(alt_text.tn("catchup.audit", total, not_run=not_run))

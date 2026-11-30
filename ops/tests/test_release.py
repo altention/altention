@@ -126,6 +126,44 @@ class Rig(unittest.TestCase):
         return p.stdout.strip()
 
 
+class MergedBack(Rig):
+    """C-209: release.py merged-back VERSION [REV]: is the tag in the history of this repository's remote's main."""
+
+    def test_says_whether_the_remotes_main_holds_the_tag(self):
+        git(self.private, "checkout", "-q", "-b", "release/v0.7.2")
+        self.write("README.md", "the fix\n")
+        self.commit("on the release branch")
+        git(self.private, "tag", "v0.7.2")
+        git(self.private, "checkout", "-q", "main")
+        self.write("README.md", "the same fix, brought in with one parent\n")
+        self.commit("candidate")
+        git(self.private, "push", "-q", "origin", "main")
+        code, out = self.run_("merged-back", "0.7.2")
+        self.assertEqual(code, 1, out)
+        self.assertIn("origin/main", out)
+        self.assertIn("git merge -s ours v0.7.2", out)
+        git(self.private, "merge", "-q", "-s", "ours", "--no-edit", "v0.7.2")
+        code, out = self.run_("merged-back", "0.7.2", "HEAD")
+        self.assertEqual(code, 0, out)
+        code, out = self.run_("merged-back", "0.7.2")
+        self.assertEqual(code, 1, "the remote's main, fetched: not pushed yet\n" + out)
+        git(self.private, "push", "-q", "origin", "main")
+        code, out = self.run_("merged-back", "0.7.2")
+        self.assertEqual(code, 0, out)
+
+    def test_wrong_usage_and_unknown_names(self):
+        self.assertEqual(self.run_("merged-back")[0], 2)
+        self.assertEqual(self.run_("merged-back", "v0.7.2")[0], 2)
+        self.assertEqual(self.run_("merged-back", "0.7.2", "--push")[0], 2)
+        code, out = self.run_("merged-back", "0.7.9")
+        self.assertEqual(code, 2, out)
+        self.assertIn("v0.7.9", out)
+        git(self.private, "tag", "v0.7.2")
+        code, out = self.run_("merged-back", "0.7.2", "nope")
+        self.assertEqual(code, 2, out)
+        self.assertIn("nope", out)
+
+
 class Publishes(Rig):
     def test_check_passes_and_makes_nothing(self):
         code, out = self.run_("check")
@@ -225,8 +263,8 @@ class Publishes(Rig):
                 self.assertEqual("For people (zh-TW)」這段" in out, said, out)
 
     def test_english_is_not_asked_for_its_own_words(self):
-        """C-70: once altention/text.py speaks English, plain "For people" is its part: no reminder for en."""
-        with mock.patch.dict(release.alt_text.TEXT, {"en": {}, "en-GB": {}}):
+        """C-70: once the engine speaks English (altention.text.SPOKEN), plain "For people" is its part: no reminder for en."""
+        with mock.patch.object(release.alt_text, "SPOKEN", ("en", "en-GB", "zh-TW")):
             code, out = self.run_("publish", "0.1.0")
         self.assertEqual(code, 0, out)
         self.assertNotIn("For people (en", out)
@@ -605,6 +643,37 @@ class Plugins(Rig):
         self.assertEqual(code, 1, out)
         self.assertIn("沒有 plugin.json", out)
 
+    def test_its_words_in_other_languages_c117(self):
+        """text v1: language unsaid is a reminder; i18n written wrong is refused; altention language and
+        altention.text.for_plugin need "text" in uses."""
+        code, out = self.run_("check-plugin", "demo")
+        self.assertEqual(code, 0, out)
+        self.assertIn("plugin.json 沒寫 language", out)
+        self.put("plugin.json", json.dumps(dict(PLUGIN, language="en", i18n={"zh-TW": {"title": "示範"}})))
+        self.plug_commit("words")
+        code, out = self.run_("check-plugin", "demo")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("沒寫 language", out)
+        self.put("plugin.json", json.dumps(dict(PLUGIN, language="en", i18n={"zh-TW": {"guide.nope.title": "x"}})))
+        self.plug_commit("wrong")
+        code, out = self.run_("check-plugin", "demo")
+        self.assertEqual(code, 1, out)
+        self.assertIn("guide.nope.title", out)
+        for rel, body in (("bin/l.sh", "L=$(altention language)\n"),
+                          ("bin/w.py", "from altention import text\nT = text.for_plugin('demo')\n")):
+            self.put("plugin.json", json.dumps(dict(PLUGIN, language="en")))
+            self.put(rel, body)
+            self.plug_commit("uses " + rel)
+            code, out = self.run_("check-plugin", "demo")
+            self.assertEqual(code, 1, out)
+            self.assertIn('"text": 1', out)
+            self.put("plugin.json", json.dumps(dict(PLUGIN, language="en", uses=dict(PLUGIN.get("uses") or {}, text=1))))
+            self.plug_commit("with text")
+            code, out = self.run_("check-plugin", "demo")
+            self.assertEqual(code, 0, out)
+            git(self.plug, "rm", "-q", rel)
+            self.plug_commit("clean")
+
     def test_what_it_takes_from_the_engine_c94(self):
         """check-plugin reads the plugin's files (tests and docs aside): a dcbot/ file or altention module no
         interface lists is refused, an interface used but not in "uses" too; a transitional one is a reminder."""
@@ -621,9 +690,9 @@ class Plugins(Rig):
         dcctl = {"bin/go.py": 'import os\nP = os.path.join(ENGINE, "dcbot", "tools", "dcctl")\n'}
         code, out = check(dcctl)
         self.assertEqual(code, 1, out)
-        self.assertIn('拒絕：bin/go.py:2 用到介面 dcctl，plugin.json 的 uses 要寫 "dcctl": 1', out)
+        self.assertIn('拒絕：bin/go.py:2 用到介面 dcctl，plugin.json 的 uses 要寫 "dcctl": 2', out)
         code, out = check(dcctl, {"dcctl": 1})
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 0, out)  # (2 also offers 1: C-117 2a's codes are added, nothing taken away)
         # dcremote is two interfaces: its subcommand says which one (C-92 b); one not named in it asks for both
         far = 'ssh lap "~/altention/engine/dcbot/tools/dcremote %s"\n'
         code, out = check({"bin/go.sh": far % "tmux-list lap"}, {})

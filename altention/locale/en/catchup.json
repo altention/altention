@@ -1,0 +1,13 @@
+{
+ "catchup.not_done": "-# ⏸️ {command}, received while the bot was offline, was not run; send it again if you want it.",
+ "catchup.not_done_many.one": "-# ⏸️ {n:d} command received while the bot was offline was not run; send it again if you want it: {listed}",
+ "catchup.not_done_many.other": "-# ⏸️ {n:d} commands received while the bot was offline were not run; send them again if you want them: {listed}",
+ "catchup.stale.one": "-# ⚠️ {n:d} message you sent here while the bot was offline is older than {minutes:d} minutes and was not passed to Claude; send it again if needed: {links}",
+ "catchup.stale.other": "-# ⚠️ {n:d} messages you sent here while the bot was offline are older than {minutes:d} minutes and were not passed to Claude; send them again if needed: {links}",
+ "catchup.replaying.one": "-# 🔁 Passing on {n:d} message you sent while the bot was restarting",
+ "catchup.replaying.other": "-# 🔁 Passing on {n:d} messages you sent while the bot was restarting",
+ "catchup.audit_not_run.one": " ({n:d} of them a command, not run: {commands})",
+ "catchup.audit_not_run.other": " ({n:d} of them commands, not run: {commands})",
+ "catchup.audit.one": "After the restart, picked up {n:d} message sent while the bot was offline{not_run}",
+ "catchup.audit.other": "After the restart, picked up {n:d} messages sent while the bot was offline{not_run}"
+}

@@ -20,6 +20,7 @@ import traceback
 from altention.dc import invite
 
 from . import config, messages, postbox
+from altention import text as alt_text
 
 FILE = "permissions.json"  # in config.STATE (synced to the standby: bot/standby.py SYNCED)
 CARD = "bot-admin"  # the #update card's id (bot/update_cards.py)
@@ -50,7 +51,7 @@ def said(bits):
     """Permissions in the owner's words: whether Administrator is there, and which of the 14 are missing."""
     gone = invite.missing(bits)
     return messages.perms("admin" if invite.has_admin(bits) else "no_admin") + \
-        ("，" + messages.perms("missing", names="、".join(gone)) if gone else "")
+        (alt_text.t("perms.missing_sep") + messages.perms("missing", names=alt_text.items(gone)) if gone else "")
 
 
 def has_admin(bot):
@@ -121,4 +122,4 @@ class Perms(object):
 def card(fields):
     """The #update card, left in the bot's own post queue (a file, at once): the pump shows it like altention.dc.card's
     (bot/update_cards.py), tried again when Discord does not take it."""
-    postbox.write({"card": dict(fields, id=CARD, at=time.time()), "from_name": "機器人（權限檢查）"})
+    postbox.write({"card": dict(fields, id=CARD, at=time.time()), "from_name": alt_text.t("perms.audit_sender")})

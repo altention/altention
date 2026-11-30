@@ -94,6 +94,20 @@ class Context(unittest.TestCase):
         self.assertIsNone(transcript.context("/nonexistent"))
         self.assertIsNone(transcript.context(None))
 
+    def test_turn_info_from_the_same_row(self):
+        rows = [{"type": "assistant", "perTurnEffort": "low", "message": {"model": "claude-sonnet-5-5", "usage": {"input_tokens": 9}}},
+                {"type": "assistant", "isSidechain": True, "perTurnEffort": "max",
+                 "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 7}}}]
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        self.addCleanup(os.remove, f.name)
+        self.assertEqual(transcript.turn_info(f.name), {"model": "sonnet", "model_id": "claude-sonnet-5-5", "reasoning": "low"})
+        self.assertEqual(transcript.turn_info(f.name, {"effort": {"level": "xhigh"}})["reasoning"], "xhigh")
+        self.assertEqual(transcript.turn_info("/nonexistent", {"effort": {"level": "high"}}), {"reasoning": "high"})
+        self.assertEqual(transcript.turn_info("/nonexistent", {"effort": "high"}), {})
+        self.assertEqual([transcript.short_model(m) for m in ("claude-fable-5-2", "claude-opus-4-1-20250805", "gpt-5", "")],
+                         ["fable", "opus", "gpt-5", ""])
+
     def test_window(self):
         self.assertEqual(transcript.window("claude-haiku-4-5"), 200000)
         self.assertEqual(transcript.window("claude-opus-5-5"), 1000000)

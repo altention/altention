@@ -1,0 +1,19 @@
+{
+ "dclease.ssh_down": "ssh failed",
+ "dclease.ssh_no_state": "ssh works, but nothing found ({engine}/dcbot/state is not there)",
+ "dclease.ssh_no_heartbeat": "ssh works, but the heartbeat cannot be read",
+ "dclease.ssh_heartbeat": "ssh works, heartbeat {secs} seconds ago",
+ "dclease.ssh_restarting": "ssh works, but the bot keeps restarting (its process has run only {secs} seconds)",
+ "dclease.own_message_gone": "this machine's own message is gone",
+ "dclease.bad_token": "the bot's token is wrong",
+ "dclease.no_permission": "no permission",
+ "dclease.no_channel": "the channel is not there",
+ "dclease.rate_limited": "Discord rate limit",
+ "dclease.discord_down": "trouble on Discord's side",
+ "dclease.discord_error": "Discord returned an error ({code})",
+ "dclease.timed_out": "took too long",
+ "dclease.network": "the network cannot be reached",
+ "dclease.program_error": "a program error ({name})",
+ "dclease.no_trouble": "no trouble any more",
+ "dclease.unknown_args": "dclease: {args} is not known (-h for help)"
+}

@@ -36,5 +36,66 @@ class Said(unittest.TestCase):
         self.assertEqual(posts.pair_limit(state, 1, 2), 2)
 
 
+class Typed(unittest.TestCase):
+    """C-117 2a, design D: the words after !talklimit and !agentanswers are taken in every language, and the zh-TW
+    ones of before v0.8.0 whatever the table says now."""
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        from bot import agentanswer, config
+        self.agentanswer = agentanswer
+        patch = mock.patch.object(config, "STATE", tempfile.mkdtemp())
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.bot = main.Bot()
+
+        async def nothing(*a, **k):
+            return None
+        self.bot.audit = nothing
+
+        class Ch(object):
+            id, name, category = 7, "c", None
+        self.ch = Ch()
+
+    def run_cmd(self, cmd):
+        import asyncio
+        said = []
+
+        async def send(text, view=None):
+            said.append(text)
+        asyncio.run(self.bot.command(self.ch, cmd, send))
+        return self.bot.chan(self.ch), said
+
+    def check(self):
+        for word in ("off", "OFF", "0", "none", "關"):
+            st, _ = self.run_cmd("!talklimit 5")
+            self.assertEqual(st.get("talk_limit"), 5)
+            st, _ = self.run_cmd("!talklimit " + word)
+            self.assertEqual(st.get("talk_limit"), 0, word)
+        for word in ("default", "預設"):
+            self.run_cmd("!talklimit 5")
+            st, _ = self.run_cmd("!talklimit " + word)
+            self.assertNotIn("talk_limit", st, word)
+        st, said = self.run_cmd("!talklimit maybe")
+        self.assertIn("用法", said[-1])
+        for off, on in (("off", "on"), ("關", "開")):
+            st, _ = self.run_cmd("!agentanswers " + off)
+            self.assertFalse(self.agentanswer.allowed(st), off)
+            st, _ = self.run_cmd("!agentanswers " + on)
+            self.assertTrue(self.agentanswer.allowed(st), on)
+
+    def test_every_language_and_the_old_words(self):
+        self.check()
+
+    def test_the_old_words_after_the_tables_change(self):
+        from unittest import mock
+        from altention import text as alt_text
+        tables = {("zh-TW", "dcbot"): {k: v for k, v in alt_text.table("zh-TW", "dcbot").items() if not k.startswith("dcbot.typed.")},
+                  ("en", "dcbot"): {}}
+        with mock.patch.dict(alt_text._tables, tables):
+            self.check()
+
+
 if __name__ == "__main__":
     unittest.main()

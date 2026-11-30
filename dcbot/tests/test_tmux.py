@@ -19,7 +19,7 @@ from unittest import mock
 import bot  # noqa: F401  (first: it puts the engine's folder on the path; the connectors lie beside dcbot/)
 from altention.connectors.claude_code import typist as cc_typing  # noqa: E402
 from altention.connectors.claude_code import screen
-from bot import config, events, tmuxio
+from bot import config, events, toclaude, tmuxio
 from tests import fakepane
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -208,15 +208,15 @@ class Panels(unittest.TestCase):
     def test_btw_prompt_carries_the_thread(self):
         self.assertEqual(events.btw_prompt([], "  first\nquestion "), "first question")
         p = events.btw_prompt([["q1", "a1"], ["q2", "a2 " * 3]], "q3")
-        self.assertIn("先前的問答：問：q1 → 答：a1；問：q2 → 答：a2 a2 a2）", p)
-        self.assertEqual(events.btw_prompt([], "q", fresh=True), "（這是新的旁支問題，和先前其他 /btw 的問答無關）q")
-        self.assertTrue(p.endswith("現在的問題：q3"))
+        self.assertIn("earlier exchanges: Q: q1 -> A: a1; Q: q2 -> A: a2 a2 a2) ", p)  # (in English: toclaude.py)
+        self.assertEqual(events.btw_prompt([], "q", fresh=True), toclaude.BTW_FRESH % "q")
+        self.assertTrue(p.endswith("The question now: q3"))
         self.assertNotIn("\n", events.btw_prompt([["多\n行", "答\n案"]], "q"))
         many = [["q%d" % i, "x" * 300] for i in range(20)]
         long = events.btw_prompt(many, "last")
         self.assertLessEqual(len(long), screen.BTW_MAX, "well under the ~780 characters Claude Code takes for a paste")
-        self.assertIn("問：q19", long, "the newest exchanges are the ones kept")
-        self.assertNotIn("問：q0 ", long)
+        self.assertIn("Q: q19 ", long, "the newest exchanges are the ones kept")
+        self.assertNotIn("Q: q0 ", long)
 
     def test_btw_follow_ups_in_chinese_stay_under_the_paste_threshold(self):
         pairs = [["中文的問題" * 30, "很長的中文回答" * 100] for _ in range(6)]  # the third follow-up of 2026-10-06

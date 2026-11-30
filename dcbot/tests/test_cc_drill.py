@@ -10,7 +10,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from bot import cc_drill
+from altention import text as alt_text
+from bot import cc_drill, cc_probe
 from tests import tmuxguard  # noqa: F401  (no test reaches a real tmux server)
 
 
@@ -99,6 +100,31 @@ class Summary(unittest.TestCase):
         got = cc_drill.summary([True, True, True, True, False, True, True, True, True, True, False], True, True, "9.9.9")
         self.assertEqual((got["ok"], got["failed"], got["why"]), (False, [4, 10], "沒接住的步驟：4、10"))
         self.assertEqual(cc_drill.summary([], None, None, "9.9.9")["started"], False, "step 0 never ran")
+
+
+class FakeApiRemembers(unittest.TestCase):
+    """The fake API answers the probe's step 4 with the word, by the word's form and who said what, not by the
+    questions' words: they are in the installation's language (v0.8.0 C-117)."""
+    def conversation(self, lang, word):
+        with mock.patch.object(alt_text, "lang", lambda: lang):
+            first, second = alt_text.t("cc_probe.ask_remember", word=word), alt_text.t("cc_probe.ask_word")
+        return ([{"role": "user", "content": [{"type": "text", "text": first}]}],
+                [{"role": "user", "content": [{"type": "text", "text": "<system-reminder>x</system-reminder>"},
+                                              {"type": "text", "text": first}]},
+                 {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+                 {"role": "user", "content": second}])
+
+    def test_every_language(self):
+        for lang in ("zh-TW", "en", "ja"):
+            word = cc_probe.new_word()
+            step2, step4 = self.conversation(lang, word)
+            self.assertIsNone(cc_drill.remembered(step2), "step 2: ok")
+            self.assertEqual(cc_drill.remembered(step4), word, lang)
+
+    def test_others_are_ok(self):
+        self.assertIsNone(cc_drill.remembered(None))
+        self.assertIsNone(cc_drill.remembered([{"role": "user", "content": "hi"}, {"role": "user", "content": "x"}]))
+        self.assertTrue(cc_probe.WORD.fullmatch(cc_probe.new_word()))
 
 
 if __name__ == "__main__":

@@ -27,6 +27,21 @@ FORMAT = 1
 _warned = set()
 _failed = {}  # path -> (its mtime, when): a broken file is not read again (nor waited for) for FAILED_FOR seconds
 FAILED_FOR = 5
+_saying = []  # set while _said() looks its words up: text.lang() reads plugins.json through here (C-117)
+
+
+def _said(key, **fields):
+    """ConfigError's words in the installation's language. The language is a setting read through this module: a
+    plugins.json that cannot be read is met again while finding it, and its words are then the default language's
+    (text.lang() falls back to it all the same); so it never goes round."""
+    from . import text  # (text imports this module)
+    if _saying:
+        return text.fill(text.lookup(key, text.DEFAULT) or key, fields)
+    _saying.append(key)
+    try:
+        return text.t(key, **fields)
+    finally:
+        _saying.pop()
 
 
 def config_dir():
@@ -46,13 +61,13 @@ def instance_dir():
             with open(pointer) as f:
                 named = f.readline().strip()
         except OSError as e:
-            raise ConfigError("讀不了 %s：%s" % (pointer, e))
+            raise ConfigError(_said("config.pointer_unreadable", pointer=pointer, error=e))
     if named == "-":  # this machine has left its instance (ops/instance.py leave): none, whatever is in the root
         return None
     if named:  # said where it is: it has to be there
         path = os.path.expanduser(named)
         if not os.path.isdir(path):
-            raise ConfigError("實例資料夾不存在：%s（由 %s 指定）" % (path, "ALT_INSTANCE" if os.environ.get("ALT_INSTANCE") else pointer))
+            raise ConfigError(_said("config.no_instance", path=path, named_by="ALT_INSTANCE" if os.environ.get("ALT_INSTANCE") else pointer))
         return os.path.realpath(path)
     default = os.path.join(root(), "instance")
     return os.path.realpath(default) if os.path.isdir(default) else None
@@ -73,7 +88,7 @@ def load(name):
         if path and os.path.exists(path):
             seen = _failed.get(path)
             if seen and seen[0] == _mtime(path) and time.time() - seen[1] < FAILED_FOR:
-                raise ConfigError("%s 存在但讀不出來（不是 JSON 物件）；不會改用別的設定" % path)
+                raise ConfigError(_said("config.broken", path=path))
             data = read_json(path)
             for _ in range(2):  # caught while git swaps the file: read again before calling it broken
                 if isinstance(data, dict):
@@ -82,13 +97,12 @@ def load(name):
                 data = read_json(path)
             if not isinstance(data, dict):
                 _failed[path] = (_mtime(path), time.time())
-                raise ConfigError("%s 存在但讀不出來（不是 JSON 物件）；不會改用別的設定" % path)
+                raise ConfigError(_said("config.broken", path=path))
             _failed.pop(path, None)
             fmt = data.get("format")
             if isinstance(fmt, int) and fmt > FORMAT and path not in _warned:
                 _warned.add(path)
-                sys.stderr.write("altention: %s 的格式是 %d，比這版引擎認得的 %d 新；照樣讀，新的欄位會被忽略\n"
-                                 % (path, fmt, FORMAT))
+                sys.stderr.write(_said("config.newer_format", path=path, format=fmt, known=FORMAT) + "\n")
             return data, source
     return None, "none"
 

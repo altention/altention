@@ -212,5 +212,26 @@
    "key": "dcbot.default_permission",
    "question": "dcbot.default_permission"
   }
- ]
+ ],
+ "language": "zh-TW",
+ "i18n": {
+  "en": {
+   "title": "Core",
+   "description": "Runs Claude Code conversations from Discord: the bot, sync, machine management. Always needed; cannot be turned off.",
+   "secrets.discord-token.label": "The bot's token",
+   "secrets.owner-id.label": "The owner's Discord ID",
+   "secrets.guild-id.label": "The server's ID",
+   "secrets.standby-webhook.label": "Discord webhook URL for standby's notify-only mode",
+   "secrets.healthchecks-url.label": "healthchecks.io ping URL"
+  },
+  "ja": {
+   "title": "コア",
+   "description": "Discord から Claude Code の会話を管理します：ボット、同期、マシン管理。必須で、無効にはできません。",
+   "secrets.discord-token.label": "ボットのトークン",
+   "secrets.owner-id.label": "オーナーの Discord ID",
+   "secrets.guild-id.label": "サーバーの ID",
+   "secrets.standby-webhook.label": "スタンバイの通知のみモードで使う Discord webhook の URL",
+   "secrets.healthchecks-url.label": "healthchecks.io の ping URL"
+  }
+ }
 }

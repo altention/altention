@@ -36,7 +36,10 @@
                                           🔔 **[…]**, 📌 **…**, ⌨️ 終端機那邊輸入) is refused; refused: exit 4
                                           (sending it again will not help); logged to #audit. A Claude's to
                                           another's channel (not its own, nor a thread of it) gets "-# 📨 來自
-                                          #its-channel" on top, as altention dc post --json; a program's never
+                                          #its-channel" on top, as altention dc post --json; a program's never.
+                                          Exit 5: no channel of that name; 6: Discord refused it (the last line
+                                          on stderr is then ALT-DISCORD <HTTP status>, for programs; an ID of no
+                                          channel is Discord's 404: 6 too)
   dcctl send-json CHANNEL [--mention owner|user:ID|role:ID]…
                                           the same as `altention dc post CHANNEL --json -` (C-172a P1d): post the
                                           message payload (JSON) stdin holds as it is, through the bot (in another's
@@ -60,6 +63,12 @@
                                           holds; over 2000 characters is refused, never cut or split; a reserved
                                           frame, @everyone, or a message not the caller's is refused with exit 4;
                                           logged to #audit; through the bot, as send-json
+  dcctl review-pass --channels ID,ID CH/MSG…|auto
+                                          (for deploy.sh --pass) each message as JSON: its channel, whether the
+                                          bot wrote it, its words and its entry on the bot's ledger; a message given
+                                          without its channel ("-/MSG") is looked for in the listed channels
+  dcctl audit TEXT                        a line in #audit (deploy.sh --unreviewed says there who deployed what
+                                          without a review, and why)
   dcctl whoami                            who dcctl takes you for: the key the bot's ledger keeps (channel:<id>,
                                           claude:<machine>:<folder>, program:<machine>:<folder>) and the words
                                           #audit writes; looked up from the Claude Code above this command (its own
@@ -105,13 +114,24 @@ sys.path.insert(1, os.path.dirname(ROOT))  # the engine: altention/ (shared sett
 if __name__ == "__main__":  # the bot runs on another machine: the command goes there, before this one's settings are read
     from altention.dc import botside  # noqa: E402
     botside.hand_over(sys.argv[1:])
-from bot import config, kinds, ledger, payloads, pending, rawpost, rules, senders, sentids, util  # noqa: E402
+from bot import categories, config, kinds, ledger, payloads, pending, rawpost, rules, senders, sentids, util  # noqa: E402
 from altention.connectors.claude_code import sessions as cc_sessions  # noqa: E402
+from altention import text as alt_text  # noqa: E402
 
 API = "https://discord.com/api/v10"
 
 
-GAVE_UP = "Discord 限速中（%s），試了 5 次都沒過，等一下再試"  # call()'s last word when the 429s do not end (post: its own)
+GAVE_UP = "dcctl.rate_limit_gave_up"  # the key of call()'s last word when the 429s do not end (post: its own)
+NO_CHANNEL, DISCORD_REFUSED = 5, 6  # `dcctl send` and `altention dc post --wait` (C-117 2a, dcctl 2, dc.post 2): the channel not
+# found (or not one), Discord refused it; DISCORD_REFUSED's last line on stderr is "ALT-DISCORD <HTTP status>", for a program
+refusing = {"on": False}  # call() exits DISCORD_REFUSED with that line (dcctl send), not 1
+
+
+def discord_refused(words, status):
+    """Exit DISCORD_REFUSED: the words for people, then the line for programs (the last line on stderr)."""
+    print(words, file=sys.stderr)
+    print("ALT-DISCORD %d" % int(status), file=sys.stderr)
+    sys.exit(DISCORD_REFUSED)
 
 
 def call(method, path, body=None):
@@ -132,12 +152,14 @@ def call(method, path, body=None):
                     wait = 2
                 # said, for whoever runs this (a Claude's dc post waits that long; C-73: 50 seconds went by unsaid);
                 # nothing about resending: whether it went is said once it did (or GAVE_UP once it did not)
-                print("Discord 限速中（%s %s），等 %.0f 秒後再試" % (method, path.split("?")[0], wait), file=sys.stderr, flush=True)
+                print(alt_text.t("dcctl.rate_limited_wait", method=method, path=path.split("?")[0], wait=wait), file=sys.stderr, flush=True)
                 time.sleep(wait)
                 continue
-            if e.code == 429:
-                sys.exit(GAVE_UP % ("%s %s" % (method, path.split("?")[0])) if "%s" in GAVE_UP else GAVE_UP)
-            sys.exit("Discord API 錯誤 %s：%s" % (e.code, detail[:300]))
+            said = alt_text.t(GAVE_UP, what="%s %s" % (method, path.split("?")[0])) if e.code == 429 \
+                else alt_text.t("dcctl.api_error", code=e.code, detail=detail[:300])
+            if refusing["on"]:
+                discord_refused(said, e.code)
+            sys.exit(said)
 
 
 EMBEDDED = 1 << 17  # an application flag: its Activities are on (Discord's APPLICATION_FLAGS; measured 2026-10-21: an app
@@ -157,19 +179,19 @@ def token_check(timeout=15):
     "invalid" | "unreachable", "said": words}: for doctor, which must not wait for a 401 when the token is used
     (C-109). The token itself is never in it."""
     if not config.TOKEN:
-        return {"state": "none", "said": "這台的機器人設定裡沒有 token"}
+        return {"state": "none", "said": alt_text.t("dcctl.token_none")}
     req = urllib.request.Request(API + "/users/@me", headers={"Authorization": "Bot " + config.TOKEN,
                                                              "User-Agent": "DiscordBot (altention dcbot, 1.0)"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             me = json.loads(r.read() or b"{}")
-        return {"state": "ok", "said": "Discord 認得這個 token（機器人 %s）" % (me.get("username") or "?")}
+        return {"state": "ok", "said": alt_text.t("dcctl.token_ok", name=me.get("username") or "?")}
     except urllib.error.HTTPError as e:
         if e.code == 401:
-            return {"state": "invalid", "said": "Discord 不收這個 token（401）：token 失效了"}
-        return {"state": "unreachable", "said": "Discord 回 %s，沒辦法確定 token 有沒有效" % e.code}
+            return {"state": "invalid", "said": alt_text.t("dcctl.token_invalid")}
+        return {"state": "unreachable", "said": alt_text.t("dcctl.token_unsure_status", code=e.code)}
     except (urllib.error.URLError, OSError, ValueError) as e:
-        return {"state": "unreachable", "said": "連不到 Discord（%s），沒辦法確定 token 有沒有效" % getattr(e, "reason", e)}
+        return {"state": "unreachable", "said": alt_text.t("dcctl.token_unreachable", reason=getattr(e, "reason", e))}
 
 
 LIST_SECS = 60  # how long the server's channel list read from Discord serves every dcctl here (C-87)
@@ -252,7 +274,7 @@ def listing_for(ref, kind=None):
     chans = channels()
     if str(ref or "").strip() and last["cached"]:
         found, why = resolve(ref, chans, kind)
-        if found is None and (why is None or why.startswith("找不到")):
+        if found is None and (why is None or none_found(why)):
             chans = channels(fresh=True)
     return chans
 
@@ -271,6 +293,23 @@ def close_names(name, chans, n=5):
     names = sorted(set(c["name"] for c in chans if c["type"] == 0))
     got = difflib.get_close_matches(name, names, n=n, cutoff=0.4)
     return got + [x for x in names if name and (name in x or x in name) and x not in got][:n - len(got)]
+
+
+class Why(str):
+    """Why resolve() found no channel, said for people; `.code` for the program: "none" (no channel of that name) or
+    "several" (more than one; C-117 2a: the code read, not the words)."""
+    def __new__(cls, words, code):
+        got = str.__new__(cls, words)
+        got.code = code
+        return got
+
+
+def none_found(why):
+    return getattr(why, "code", None) == "none"
+
+
+def several(why):
+    return getattr(why, "code", None) == "several"
 
 
 def resolve(ref, chans, kind=None, sender_category=None):
@@ -293,14 +332,13 @@ def resolve(ref, chans, kind=None, sender_category=None):
         same = [c for c in found if sender_category and cats.get(c.get("parent_id")) == sender_category]
         if len(same) == 1:
             return same[0], None
-        listed = "、".join("%s/%s（ID %s）" % (cats.get(c.get("parent_id")) or "（沒有分類）", c["name"], c["id"]) for c in found)
-        return None, "有 %d 個頻道叫 #%s：%s。請用「分類/名稱」或頻道 ID 指定。" % (len(found), name, listed)
+        listed = alt_text.items(alt_text.t("dcctl.channel_where", category=cats.get(c.get("parent_id")) or alt_text.t("dcctl.no_category"), name=c["name"], id=c["id"]) for c in found)
+        return None, Why(alt_text.t("dcctl.several_channels", n=len(found), name=name, listed=listed), "several")
     near = close_names(name, chans)
-    return None, "找不到頻道 #%s%s。頻道可能改名了（用同一個 altention 指令的 `dc read --map` 看全部）" % (
-        ref, "，相近的：" + "、".join("#" + x for x in near) if near else "")
+    return None, Why(alt_text.t("dcctl.no_channel", ref=ref, near=alt_text.t("dcctl.near_names") + alt_text.items("#" + x for x in near) if near else ""), "none")
 
 
-def find(ref, kind=None):
+def find(ref, kind=None, exit_code=1):
     chans = listing_for(ref, kind)
     if str(ref).isdigit():  # an ID may also be a thread's, which the guild's channel list does not hold
         for c in chans:
@@ -308,7 +346,8 @@ def find(ref, kind=None):
                 return c
     found, why = resolve(ref, chans, kind)
     if found is None:
-        sys.exit(why or ("找不到：%s" % ref))
+        print(why or (alt_text.t("dcctl.not_found", ref=ref)), file=sys.stderr)
+        sys.exit(exit_code if why is None or none_found(why) else 1)  # (several of that name: 1, as dc post)
     return found
 
 
@@ -321,7 +360,7 @@ def peer_ref(ref, chans):
     ref = str(ref or "").strip().lstrip("#")
     if ref.isdigit():
         found = next((c for c in chans if str(c["id"]) == ref), None)
-        return (found, None) if found else (None, "找不到 ID %s" % ref)
+        return (found, None) if found else (None, alt_text.t("dcctl.no_id", ref=ref))
     cats = [c for c in chans if c["type"] == 4 and c["name"] == ref]
     others = [c for c in chans if c["type"] != 4]
     chan, why = None, None
@@ -329,12 +368,12 @@ def peer_ref(ref, chans):
         chan, why = resolve(ref, chans)  # (#code-review of 0e0d4b9: given the channels alone, "category/name" never matched)
         chan = chan if chan is None or chan["type"] != 4 else None
     if cats and chan is not None:
-        return None, "「%s」同時是分類和頻道的名字，請用 ID 指定（dcctl channels 看得到）" % ref
+        return None, alt_text.t("dcctl.both_names", ref=ref)
     if len(cats) > 1:
-        return None, "有 %d 個分類叫「%s」，請用 ID 指定" % (len(cats), ref)
+        return None, alt_text.t("dcctl.several_categories", n=len(cats), ref=ref)
     if cats:
         return cats[0], None
-    return (chan, None) if chan is not None else (None, why or "找不到「%s」" % ref)
+    return (chan, None) if chan is not None else (None, why or alt_text.t("dcctl.no_such", ref=ref))
 
 
 def position_plan(chans, what, how, other=None, system=None):
@@ -359,24 +398,23 @@ def position_plan(chans, what, how, other=None, system=None):
         if ref is None:
             raise ValueError(why)
         if ref["id"] == target["id"]:
-            raise ValueError("不能放在自己的上面或下面")
+            raise ValueError(alt_text.t("dcctl.position_self"))
         at = next((i for i, c in enumerate(order) if c["id"] == ref["id"]), None)
         if at is None:
-            raise ValueError("「%s」跟「%s」不在同一層（分類只跟分類比，頻道只跟同一個分類、同一種的頻道比）"
-                             % (target["name"], ref["name"]))
+            raise ValueError(alt_text.t("dcctl.position_other_level", name=target["name"], other=ref["name"]))
         order.insert(at if how == "above" else at + 1, target)
     elif how == "top":
         order.insert(0, target)
     elif how == "bottom":
         order.append(target)
     else:
-        raise ValueError("要給 --above、--below、--top 或 --bottom 其中一個")
+        raise ValueError(alt_text.t("dcctl.position_how"))
     note = ""
     if target["type"] == 4 and system and target["name"] != system and system_last:
         last = [c for c in order if c["name"] == system]
         if last and order[-1]["id"] != last[0]["id"]:
             order = [c for c in order if c["id"] != last[0]["id"]] + last
-            note = "「%s」維持在最下面" % system
+            note = alt_text.t("dcctl.position_system_last", system=system)
     return [{"id": c["id"], "position": i} for i, c in enumerate(order)], [c["name"] for c in order], note
 
 
@@ -407,7 +445,7 @@ def notify_target(post, chans, sender_category=None):
         post["channel"] = str(mine[0]["id"]) if len(mine) == 1 else default
     ref = str(post["channel"]).strip().lstrip("#")
     found, why = resolve(ref, chans, 0, sender_category)
-    if found is None and why and why.startswith("有 "):
+    if found is None and several(why):
         cats = dict((c["id"], c["name"]) for c in chans if c["type"] == 4)
         category, _, name = ref.rpartition("/")
         same = sorted((c for c in chans if c["type"] == 0 and c["name"] == name.lstrip("#")
@@ -415,8 +453,7 @@ def notify_target(post, chans, sender_category=None):
                       key=lambda c: (c.get("position", 0), int(c["id"])))
         pick = same[0]
         post["channel"] = str(pick["id"])
-        post["text"] = "（有 %d 個 #%s，送到 %s/%s）\n%s" % (len(same), pick["name"], cats.get(pick.get("parent_id")) or "（沒有分類）",
-                                                     pick["name"], post.get("text", ""))
+        post["text"] = alt_text.t("dcctl.notify_several", n=len(same), name=pick["name"], category=cats.get(pick.get("parent_id")) or alt_text.t("dcctl.no_category"), text=post.get("text", ""))
     return post
 
 
@@ -438,7 +475,7 @@ QUEUED, NOT_SENT = 3, 4  # --wait's exit codes: still in the queue when the time
 def refusal(lead, why):
     """The line for a post the bot refused: its reason as it is when it already names the command (bot/util.tool():
     "dcctl edit：沒有改：…"), else after `lead` ("dcctl：沒有送出："); never two of them (C-191)."""
-    why = why or "不知道原因"
+    why = why or alt_text.t("dcctl.why_unknown")
     return why if why.startswith(("dcctl ", "altention dc ")) else lead + why
 
 
@@ -455,12 +492,12 @@ def wait_for(post, secs, moved=None):
         time.sleep(0.2)
     if got is None:
         if bot_moving():  # (C-188: a takeover or failback under way, not the bot down)
-            print("altention dc post：" + MOVING, file=sys.stderr)
+            print(alt_text.t("dcctl.dc_post") + alt_text.t(MOVING), file=sys.stderr)
             sys.exit(QUEUED)
         age = postbox.heartbeat_age()
-        why = "機器人沒在跑（%s）" % ("%d 秒沒有心跳" % age if age is not None else "沒有心跳") if age is None or age > 90 \
-            else "機器人還沒處理到它"
-        print("altention dc post：等了 %g 秒還沒送出：%s。這則還在佇列裡，之後會送出，不用重送" % (secs, why), file=sys.stderr)
+        why = alt_text.t("dcctl.bot_not_running", beat=alt_text.t("dcctl.no_heartbeat_for", age=age) if age is not None else alt_text.t("dcctl.no_heartbeat")) if age is None or age > 90 \
+            else alt_text.t("dcctl.bot_not_yet")
+        print(alt_text.t("dcctl.wait_queued", secs=secs, why=why), file=sys.stderr)
         sys.exit(QUEUED)
     if "text" in got:  # C-176: a post the bot answers (--waiting, --answer, --talk-continue): its answer, as it is
         print(got["text"], file=sys.stdout if got.get("ok") else sys.stderr)
@@ -468,11 +505,14 @@ def wait_for(post, secs, moved=None):
             print(got["message_id"])
         sys.exit(0 if got.get("ok") else NOT_SENT)
     if not got.get("ok"):
-        print(refusal("altention dc post：沒有送出：", got.get("why")), file=sys.stderr)
-        sys.exit(NOT_SENT)
-    print(moved or "已送出到 #%s" % str(post.get("channel", "")).lstrip("#"))
+        words = refusal(alt_text.t("dcctl.dc_post_not_sent"), got.get("why"))
+        if got.get("status"):  # (C-117 2a: a program reads the status, not the words)
+            discord_refused(words, got["status"])
+        print(words, file=sys.stderr)
+        sys.exit(NO_CHANNEL if got.get("code") == "channel" else NOT_SENT)
+    print(moved or alt_text.t("dcctl.sent_to", channel=str(post.get("channel", "")).lstrip("#")))
     if post.get("thread_new") and got.get("channel_id"):  # (--thread-new: the thread it opened, C-172a P1d)
-        print("討論串 %s" % got["channel_id"])
+        print(alt_text.t("dcctl.thread", thread=got["channel_id"]))
     print(got.get("message_id") or "")
 
 
@@ -491,9 +531,9 @@ def post_target_error(post, sender_category=None, chans=None):
         return None
     ref = str(post.get("channel") or "").strip().lstrip("#")
     found, why = resolve(ref, chans if chans is not None else channels(), 0, sender_category)
-    if found is not None or ((post.get("create") or post.get("notify") or post.get("card")) and why and why.startswith("找不到")):
+    if found is not None or ((post.get("create") or post.get("notify") or post.get("card")) and none_found(why)):
         return None
-    return why + ("" if why.startswith("有 ") else "；真的要開一個新的紀錄頻道，加上 --create。")
+    return Why(why + ("" if several(why) else alt_text.t("dcctl.add_create")), why.code)
 
 
 def audit(text):
@@ -508,15 +548,60 @@ def place(ref):
     """(id, how the audit line names it) of a channel by name or ID, or of a thread by its ID (the guild's
     channel list does not hold threads)."""
     if str(ref).isdigit() and not any(str(c["id"]) == str(ref) for c in listing_for(ref)):
-        return str(ref), "討論串 %s" % ref
+        return str(ref), alt_text.t("dcctl.thread", thread=ref)
     c = find(ref)
     return str(c["id"]), "#%s" % c["name"]
 
 
 def message_id(ref):
     if not str(ref).isdigit():
-        sys.exit("訊息要用 ID 指定（dcctl history 每則後面的 id）：%s" % ref)
+        sys.exit(alt_text.t("dcctl.message_by_id", ref=ref))
     return str(ref)
+
+
+AUTO_LOOK = 50  # --pass auto: how far back in each review channel
+
+
+def review_pass(refs, channels):
+    """deploy.sh --pass (deploy_candidate.check_passes() decides): what each "CH/MSG" ("-/MSG": in one of
+    `channels`) is. Never exits: a message not found or Discord not reached is said in its "error"."""
+    me, out, book = None, [], ledger.read()
+    for ref in refs:
+        if ref == "auto":  # (--pass auto, manager 11-30) the bot's own last messages in each review channel
+            for c in channels:
+                try:
+                    me = me or call("GET", "/users/@me")["id"]
+                    for m in call("GET", "/channels/%s/messages?limit=%d" % (c, AUTO_LOOK)):
+                        if m["author"]["id"] == me:
+                            out.append({"id": m["id"], "channel": str(c), "bot": True, "auto": True,
+                                        "content": m.get("content") or "", "ledger": ledger.entry(m["id"], c, book)})
+                except SystemExit as e:
+                    out.append({"id": "auto", "channel": str(c), "error": str(e)[:300]})
+                except Exception as e:
+                    out.append({"id": "auto", "channel": str(c), "error": "%s: %s" % (type(e).__name__, str(e)[:200])})
+            continue
+        cid, _, mid = ref.partition("/")
+        got = {"id": mid, "channel": None if cid == "-" else cid}
+        try:
+            me = me or call("GET", "/users/@me")["id"]
+            for c in ([cid] if cid != "-" else channels):
+                try:
+                    m = call("GET", "/channels/%s/messages/%s" % (c, mid))
+                except SystemExit as e:  # call() exits on Discord's refusal: a 404 is "not in that channel"
+                    if " 404" in str(e) and cid == "-":
+                        continue
+                    raise
+                got.update(channel=str(c), bot=m["author"]["id"] == me, content=m.get("content") or "",
+                           ledger=ledger.entry(mid, c, book))
+                break
+            else:
+                got["error"] = "not found in the review channels"
+        except SystemExit as e:
+            got["error"] = str(e)[:300]
+        except Exception as e:  # (Discord not reached: refused by the caller, which offers --unreviewed)
+            got["error"] = "%s: %s" % (type(e).__name__, str(e)[:200])
+        out.append(got)
+    return out
 
 
 def paused_said(state=None, names=None, now=None):
@@ -532,23 +617,22 @@ def paused_said(state=None, names=None, now=None):
     rows = [(cid, st["paused"]) for cid, st in sorted((state or {}).items())
             if isinstance(st, dict) and isinstance(st.get("paused"), dict) and st["paused"].get("until")]
     if not rows:
-        return "目前沒有暫停中的頻道"
+        return alt_text.t("dcctl.paused_none")
     if names is None:
         try:
             names = {str(c["id"]): c["name"] for c in channels()}
         except Exception:
             names = {}
-    out = ["暫停中的頻道："]
+    out = [alt_text.t("dcctl.paused_head")]
     for cid, p in rows:
         held, when = len(p.get("held") or []), pausetime.shown(p["until"], now)
         if p.get("resumed"):
-            what = "已恢復，留著的 %d 則還在交給它" % held
+            what = alt_text.t("dcctl.paused_resumed", held=held)
         elif p["until"] <= now:
-            what = "應該在 %s 恢復，機器人上線後會補叫" % when
+            what = alt_text.t("dcctl.paused_late", when=when)
         else:
-            what = "到 %s 恢復" % when
-        out.append("- #%s（%s）· %s · %s：%s%s" % (names.get(str(cid), "?"), cid, what, p.get("by") or "?", p.get("why") or "",
-                                                 " · 留著 %d 則" % held if held and not p.get("resumed") else ""))
+            what = alt_text.t("dcctl.paused_until", when=when)
+        out.append(alt_text.t("dcctl.paused_row", name=names.get(str(cid), "?"), cid=cid, what=what, by=p.get("by") or "?", why=p.get("why") or "", held=alt_text.t("dcctl.paused_held", held=held) if held and not p.get("resumed") else ""))
     return "\n".join(out)
 
 
@@ -568,7 +652,7 @@ def send_body(words, pings=False):
     (OWNER_ID; none set: nobody): never @everyone, a role or anyone else in the text (messaging review P0-1)."""
     text = " ".join(words)
     if units(text) > EDIT_LIMIT:
-        print("沒有送出：超過 %d 字（%d 字；不會截斷或拆成幾則，長的請用 altention dc post）" % (EDIT_LIMIT, units(text)),
+        print(alt_text.t("dcctl.send_too_long", limit=EDIT_LIMIT, n=units(text)),
               file=sys.stderr)
         sys.exit(SEND_TOO_LONG)
     owner = [str(config.OWNER_ID)] if pings and config.OWNER_ID else []
@@ -584,9 +668,9 @@ def json_body(raw, ping=()):
     try:
         body = json.loads(raw)
     except ValueError as e:
-        sys.exit("dcctl send-json：stdin 不是 JSON（%s），沒有送出" % e)
+        sys.exit(alt_text.t("dcctl.json_bad", e=e))
     if not isinstance(body, dict) or not body:
-        sys.exit("dcctl send-json：stdin 要是一個有內容的 JSON 物件（一則訊息的 payload），沒有送出")
+        sys.exit(alt_text.t("dcctl.json_empty"))
     refuse(rawpost.refused(body, "send-json") or rules.refused(body, ping, json_mentions(), "send-json"))  # (the bot
     return rawpost.quiet(body)                                                                          # checks again)
 
@@ -611,7 +695,7 @@ def mentions_asked(args):
     return ping, rest
 
 
-MOVING = "機器人正在換主機，這則已經排著，切換完會處理，不用重送"  # (manager 11-16, C-188)
+MOVING = "dcctl.moving"  # the key of what a post waiting for the bot to switch machines says (manager 11-16, C-188)
 
 
 def bot_moving():
@@ -649,11 +733,11 @@ def sender_of(env=None, claude=None, looked=False):
     if env.get("ALTENTION_AS_PROGRAM"):  # (a program saying it is one: the supervisor. It becomes a program: no line
         folder = os.path.basename(os.getcwd().rstrip("/")) or "?"  # of where it comes from, edits by its key (that
         # machine's and folder's). One account: anyone may set it; a guard against mistakes only, as P0-2's)
-        return {"key": senders.key(machine=me, folder=folder), "words": "%s 上的程式（%s）" % (me, folder)}
+        return {"key": senders.key(machine=me, folder=folder), "words": alt_text.t("dcctl.program_on", machine=me, folder=folder)}
     if env.get(HANDED):
         desc = looked_up.decoded(env.get(looked_up.ENV))
         if desc is None:
-            return {"key": senders.key(machine=me, folder="?"), "words": "%s 上的程式（別台轉來，沒帶寄件人）" % me}
+            return {"key": senders.key(machine=me, folder="?"), "words": alt_text.t("dcctl.program_handed", machine=me)}
         via = desc["machine"]
     else:
         host = socket.gethostname().split(".")[0]
@@ -661,8 +745,8 @@ def sender_of(env=None, claude=None, looked=False):
     channel = desc.get("channel") or (sender_channel(desc["pane"]) if desc.get("pane") else None)
     key = senders.key(channel=channel, machine=desc["machine"], folder=desc["folder"], claude=desc["claude"])
     words = senders.who(key)
-    notes = (["查證過"] if desc["claude"] else []) + (["從 %s 轉來" % via] if via else [])
-    return {"key": key, "words": words + ("（%s）" % "，".join(notes) if notes else "")}
+    notes = ([alt_text.t("dcctl.verified")] if desc["claude"] else []) + ([alt_text.t("dcctl.handed_from", via=via)] if via else [])
+    return {"key": key, "words": words + (alt_text.t("dcctl.paren_after", text=alt_text.t("dcctl.notes_sep").join(notes)) if notes else "")}
 
 
 def source_of(cid):
@@ -729,7 +813,7 @@ def refuse_reserved(text, how):
 
 
 QUEUE_WAIT = 20  # seconds dcctl send-json / edit wait for the bot to say it is done (manager 11-16)
-QUEUED_SAID = "機器人還沒處理到，已排著，會送，不用重送（ID 到時記在 #audit）"  # (one wording, the bot down or busy: #code-review on e41c4b2e)
+QUEUED_SAID = "dcctl.queued"  # the key (one wording, the bot down or busy: #code-review on e41c4b2e)
 
 
 def queue(post, done):
@@ -747,10 +831,10 @@ def queue(post, done):
             break
         time.sleep(0.2)
     if got is None:
-        print("dcctl：" + (MOVING if bot_moving() else QUEUED_SAID), file=sys.stderr)
+        print(alt_text.t("dcctl.dcctl") + alt_text.t(MOVING if bot_moving() else QUEUED_SAID), file=sys.stderr)
         sys.exit(QUEUED)
     if not got.get("ok"):
-        print(refusal("dcctl：沒有送出：", got.get("why")), file=sys.stderr)
+        print(refusal(alt_text.t("dcctl.dcctl_not_sent"), got.get("why")), file=sys.stderr)
         sys.exit(NOT_SENT)
     done(got)
 
@@ -761,10 +845,10 @@ def edit_text(raw):
     rest would have nowhere to go."""
     text = raw.rstrip("\r\n")
     if not text.strip():
-        sys.exit("dcctl edit：stdin 沒有內容，訊息沒有改（不能把訊息改成空的）")
+        sys.exit(alt_text.t("dcctl.edit_empty"))
     n = units(text)
     if n > EDIT_LIMIT:
-        sys.exit("dcctl edit：新內容有 %d 字，超過一則訊息的上限 %d 字，訊息沒有改（不會自動截斷或拆成幾則）" % (n, EDIT_LIMIT))
+        sys.exit(alt_text.t("dcctl.edit_too_long", n=n, limit=EDIT_LIMIT))
     return text
 
 
@@ -772,17 +856,17 @@ def format_message(m, chars=600):
     """One message of a channel's history as text: when, who, reactions, content, attachments."""
     when = datetime.datetime.fromisoformat(m["timestamp"]).astimezone().strftime("%m-%d %H:%M:%S")
     a = m.get("author") or {}
-    who = "機器人" if a.get("bot") else (a.get("global_name") or a.get("username") or "?")
+    who = alt_text.t("dcctl.bot") if a.get("bot") else (a.get("global_name") or a.get("username") or "?")
     marks = "".join((r.get("emoji") or {}).get("name") or "" for r in m.get("reactions") or [])
     from bot import msgtext  # (C-172a P1a: content, embeds, Components V2, stickers, polls, forwards, as every reader)
     text = msgtext.text_of(m)
     for snap in m.get("message_snapshots") or []:  # a forward: its attachments are listed with the message's own
         m = dict(m, attachments=(m.get("attachments") or []) + ((snap.get("message") or {}).get("attachments") or []))
     if chars and len(text) > chars:
-        text = "%s…（共 %d 字，--chars 0 看全文）" % (text[:chars], len(text))
+        text = alt_text.t("dcctl.history_cut", text=text[:chars], n=len(text))
     for att in m.get("attachments") or []:
-        text += "\n[附件] %s %s" % (att.get("filename"), att.get("url"))
-    return "[%s] %s%s (id %s)\n%s" % (when, who, " " + marks if marks else "", m.get("id"), text or "（沒有文字）")
+        text += alt_text.t("dcctl.history_attachment", name=att.get("filename"), url=att.get("url"))
+    return "[%s] %s%s (id %s)\n%s" % (when, who, " " + marks if marks else "", m.get("id"), text or alt_text.t("dcctl.history_no_text"))
 
 
 def history(channel_id, n, before=None):
@@ -804,7 +888,8 @@ KEEP_NOTES = 5
 
 
 GUIDE_DEFAULTS = {"example_channel_a": "#project-a", "example_channel_b": "#project-b", "example_board": "",
-                  "skill_examples": "`/deep-research`、`/code-review`、`/simplify`、`/loop`、`/schedule`"}
+                  "skill_examples": None}  # (None: GUIDE_SKILLS in the installation's language, guide_values())
+GUIDE_SKILLS = ("/deep-research", "/code-review", "/simplify", "/loop", "/schedule")
 
 
 def expand(text, values, includes):
@@ -824,14 +909,13 @@ def guide_values():
     from altention import config as altconfig
     titles = altconfig.setting("core.guide.machine_titles", {}) or {}
     if not isinstance(titles, dict):
-        raise GuideError("core.guide.machine_titles 要是「名稱 → 顯示名稱」的字典，現在是 %s：%r（改實例的 plugins.json）"
-                         % (type(titles).__name__, titles))
+        raise GuideError(alt_text.t("dcctl.guide_titles_bad", type=type(titles).__name__, titles=titles))
     title = lambda n: titles.get(n, n)  # noqa: E731
     bot = altconfig.bot_machine()[0] or altconfig.this_machine()
     attach = sorted(n for n, m in altconfig.machines().items()
                     if "dcattach" in (m.get("roles") or []) and altconfig.ssh_aliases(m) and n != bot)
-    values = {"bot_machine": title(bot), "attach_machines": "、".join(title(n) for n in attach),
-              "machines": "、".join(title(n) for n in [bot] + attach)}
+    values = {"bot_machine": title(bot), "attach_machines": alt_text.items(title(n) for n in attach),
+              "machines": alt_text.items(title(n) for n in [bot] + attach)}
     cwd = altconfig.setting("core.default_cwd") or os.path.dirname(ROOT)
     home = os.path.expanduser("~")
     cwd = os.path.expanduser(cwd)
@@ -840,7 +924,7 @@ def guide_values():
     values["engine"] = "~" + engine[len(home):] if engine == home or engine.startswith(home + "/") else engine
     values.update(chat_channel="#" + config.CHAT_CHANNEL, audit_channel="#" + config.AUDIT_CHANNEL, guide_channel="#" + config.GUIDE_CHANNEL)
     for k, d in GUIDE_DEFAULTS.items():
-        values[k] = altconfig.setting("core.guide." + k, d)
+        values[k] = altconfig.setting("core.guide." + k, d if d is not None else alt_text.items("`%s`" % n for n in GUIDE_SKILLS))
     values["example_machine"] = altconfig.setting("core.guide.example_machine", title(attach[0]) if attach else "")
     includes = {}
     inst = altconfig.instance_dir()
@@ -861,10 +945,10 @@ SETTING_OF = {"default_cwd": "core.default_cwd", "bot_machine": "core.guide.mach
 
 def check_values(values):
     """Every value the template takes must be text: name the setting (in the instance's plugins.json) when not."""
-    bad = ["%s（%s）是 %s：%r" % (name, SETTING_OF.get(name, "core.guide." + name), type(v).__name__, v)
+    bad = [alt_text.t("dcctl.guide_value_bad", name=name, setting=SETTING_OF.get(name, "core.guide." + name), type=type(v).__name__, value=v)
            for name, v in sorted(values.items()) if not isinstance(v, str)]
     if bad:
-        raise GuideError("說明範本的設定值要是文字，這些不是（改實例的 plugins.json）：" + "；".join(bad))
+        raise GuideError(alt_text.t("dcctl.guide_values_bad") + alt_text.t("dcctl.guide_values_sep").join(bad))
 
 
 def guide_text():
@@ -875,7 +959,7 @@ def guide_text():
     try:
         return expand(text, values, includes)
     except KeyError as e:
-        raise GuideError("GUIDE.md 用了不認得的名稱 {{%s}}（有哪些名稱見 GUIDE.variables.md）" % e.args[0])
+        raise GuideError(alt_text.t("dcctl.guide_unknown_name", name=e.args[0]))
 
 
 def guide_chunks(text, limit=1900):
@@ -921,17 +1005,17 @@ def guide(note=None):
     chans = listing_for(name, 0)
     ch = next((c for c in chans if c["name"] == name and c["type"] == 0), None)
     if ch is None:  # in the system category when there is one (C-57: a new installation's bot makes both on its first start)
-        system = next((c for c in chans if c["type"] == 4 and c["name"] == config.SYSTEM_CATEGORY), None)
+        system = categories.system_row(chans)
         ch = call("POST", "/guilds/%d/channels" % config.GUILD_ID,
-                  dict({"name": name, "type": 0, "topic": "機器人的使用說明和更新紀錄。這裡不聊天，機器人不會回應這個頻道的訊息。"},
+                  dict({"name": name, "type": 0, "topic": alt_text.t("dcctl.guide_topic")},
                        **({"parent_id": system["id"]} if system else {})))
         forget()
-        audit("建立頻道 #%s" % name)
+        audit(alt_text.t("dcctl.audit_created_channel", name=name))
     me = call("GET", "/users/@me")["id"]
     mine = [(m["id"], m.get("content") or "") for m in history(ch["id"], 200) if m["author"]["id"] == me]
     chunks = guide_chunks(guide_text())
     if note:
-        note = "%s**%s 更新**\n%s" % (NOTE_MARK, time.strftime("%Y-%m-%d %H:%M"), note.strip())
+        note = alt_text.t("dcctl.guide_note", note_mark=NOTE_MARK, when=time.strftime("%Y-%m-%d %H:%M"), note=note.strip())
     edits, deletes, posts = guide_plan(mine, chunks, note)
     for mid, content in edits:
         call("PATCH", "/channels/%s/messages/%s" % (ch["id"], mid), {"content": content})
@@ -939,9 +1023,9 @@ def guide(note=None):
         call("DELETE", "/channels/%s/messages/%s" % (ch["id"], mid))
     for content in posts:
         call("POST", "/channels/%s/messages" % ch["id"], {"content": content[:2000], "flags": 4})  # 4: no link previews
-    print("#%s：改 %d 則、刪 %d 則、貼 %d 則" % (name, len(edits), len(deletes), len(posts)))
+    print(alt_text.t("dcctl.guide_done", name=name, edited=len(edits), deleted=len(deletes), posted=len(posts)))
     if edits or deletes or posts:
-        audit("更新 #%s 的說明（改 %d、刪 %d、貼 %d）" % (name, len(edits), len(deletes), len(posts)))
+        audit(alt_text.t("dcctl.audit_guide", name=name, edited=len(edits), deleted=len(deletes), posted=len(posts)))
 
 
 def threads(channel_id=None):
@@ -1017,20 +1101,20 @@ def kind_of(c, st):
     st = st or {}
     kind = kinds.channel_kind(st)  # the one function that says what a channel is (bot/kinds.py)
     if c["name"] == config.GUIDE_CHANNEL:
-        return "📖", "使用說明（機器人不回應）"
-    if kind == kinds.ARCHIVED or not st and c.get("_category") == config.ARCHIVE_CATEGORY:
-        return "🗄️", "封存"
+        return "📖", alt_text.t("dcctl.kind_guide")
+    if kind == kinds.ARCHIVED or not st and categories.is_shelf_row(c.get("parent_id"), c.get("_category")):
+        return "🗄️", alt_text.t("dcctl.kind_archived")
     if kind == kinds.TERMINAL:
-        return "💻", "終端機"
+        return "💻", alt_text.t("dcctl.kind_terminal")
     if kind == kinds.RECORD or c["name"] in (config.AUDIT_CHANNEL, "notifications"):
-        return "📝", "一般頻道（紀錄用，機器人不回應）"
+        return "📝", alt_text.t("dcctl.kind_record")
     if kind == kinds.CONVERSATION and kinds.has_conversation(st):
         where = (st.get("pane") or {}).get("host")
         cwd = (st.get("cwd") or "").replace(os.path.expanduser("~"), "~")
-        return "🤖", "Claude 對話，工作目錄 %s%s" % (cwd or "?", "（在 %s）" % where if where else "")
+        return "🤖", alt_text.t("dcctl.kind_claude", cwd=cwd or "?", where=alt_text.t("dcctl.kind_claude_on", where=where) if where else "")
     if kind == kinds.UNKNOWN:
-        return "❔", "不認得的種類（%s）" % st.get("kind")
-    return "❔", "還沒設定"
+        return "❔", alt_text.t("dcctl.kind_unknown", kind=st.get("kind"))
+    return "❔", alt_text.t("dcctl.kind_unset")
 
 
 def structure(chans, state, me=None):
@@ -1040,22 +1124,22 @@ def structure(chans, state, me=None):
         c["_category"] = cats.get(c.get("parent_id"), {}).get("name")
     texts = sorted((c for c in chans if c["type"] == 0),
                    key=lambda c: (cats[c["parent_id"]]["position"] if c.get("parent_id") in cats else -1, c["position"]))
-    out = ["Discord 伺服器結構（🤖 Claude 對話・💻 終端機・📝 一般頻道・🗄️ 封存）"]
+    out = [alt_text.t("dcctl.map_head")]
     mine = next((c for c in texts if str(c["id"]) == str(me)), None)
     if mine is not None:
-        out.append("你在 #%s（分類「%s」）。" % (mine["name"], mine["_category"] or "無"))
+        out.append(alt_text.t("dcctl.map_you", name=mine["name"], category=mine["_category"] or alt_text.t("dcctl.map_no_category")))
     elif me is not None:
-        out.append("（找不到你所在的頻道：你可能不是從 Discord 頻道開的對話。）")
+        out.append(alt_text.t("dcctl.map_you_unknown"))
     last = object()
     for c in texts:
         if c["_category"] != last:
             last = c["_category"]
-            out.append("\n【%s】" % (last or "（沒有分類）"))
+            out.append(alt_text.t("dcctl.map_category", category=last or alt_text.t("dcctl.no_category")))
         mark, words = kind_of(c, state.get(str(c["id"])))
         topic = " ".join((c.get("topic") or "").split())
-        out.append("- #%s %s %s%s%s" % (c["name"], mark, words, "　— " + topic[:80] if topic else "",
-                                       "　← 你在這裡" if mine is c else ""))
-    out.append("\n讀頻道：用你剛才跑的那支 altention 的 dc read <頻道>；傳話或貼東西：dc post <頻道> \"…\"（同名頻道優先選你所在分類的，也可以寫成 分類/頻道）。")
+        out.append("- #%s %s %s%s%s" % (c["name"], mark, words, alt_text.t("dcctl.map_topic_sep") + topic[:80] if topic else "",
+                                       alt_text.t("dcctl.map_here") if mine is c else ""))
+    out.append(alt_text.t("dcctl.map_foot"))
     return "\n".join(out)
 
 
@@ -1140,7 +1224,7 @@ def main(argv):
     elif cmd == "ensure":
         with list_lock():  # two at once make one (C-80): looked for again in a fresh list, made, before the next looks
             if any(c["name"] == args[0] and c["type"] == 0 for c in listing_for(args[0], 0)):
-                print("已存在 #%s" % args[0])
+                print(alt_text.t("dcctl.exists", name=args[0]))
                 return
             return main(["create"] + args)
     elif cmd == "create":
@@ -1151,31 +1235,31 @@ def main(argv):
             body["parent_id"] = find(opt("--category"), 4)["id"]
         c = call("POST", "/guilds/%d/channels" % config.GUILD_ID, body)
         forget()
-        print("已建立 #%s（%s）" % (c["name"], c["id"]))
-        audit("建立頻道 #%s" % c["name"])
+        print(alt_text.t("dcctl.created_channel", name=c["name"], id=c["id"]))
+        audit(alt_text.t("dcctl.audit_created_channel", name=c["name"]))
     elif cmd == "category":
         c = call("POST", "/guilds/%d/channels" % config.GUILD_ID, {"name": args[0], "type": 4})
         forget()
-        print("已建立分類 %s（%s）" % (c["name"], c["id"]))
-        audit("建立分類 %s" % c["name"])
+        print(alt_text.t("dcctl.created_category", name=c["name"], id=c["id"]))
+        audit(alt_text.t("dcctl.audit_created_category", name=c["name"]))
     elif cmd == "rename":
         c = find(args[0])
         call("PATCH", "/channels/%s" % c["id"], {"name": args[1]})
         forget()
-        print("已改名")
-        audit("#%s 改名為 #%s" % (c["name"], args[1]))
+        print(alt_text.t("dcctl.renamed"))
+        audit(alt_text.t("dcctl.audit_renamed", name=c["name"], new=args[1]))
     elif cmd == "topic":
         c = find(args[0])
         call("PATCH", "/channels/%s" % c["id"], {"topic": " ".join(args[1:])})
-        print("已更新主題")
-        audit("#%s 更新主題" % c["name"])
+        print(alt_text.t("dcctl.topic_set"))
+        audit(alt_text.t("dcctl.audit_topic", name=c["name"]))
     elif cmd == "archive":  # as /archive (C-63): the bot closes, records and moves; here it is only asked for
         from bot import postbox  # standard library only: this runs with the system Python
         c = find(args[0])
         postbox.write({"channel": str(c["id"]), "archive": True, "from_name": "dcctl archive"})
         age = postbox.heartbeat_age()
-        print("已請機器人封存 #%s，結果會記在 #audit%s" % (c["name"], "" if age is not None and age <= 90 else
-                                                     "（機器人目前離線，上線後才會做）"))
+        print(alt_text.t("dcctl.archive_asked", name=c["name"], offline="" if age is not None and age <= 90 else
+                                                     alt_text.t("dcctl.archive_offline")))
     elif cmd == "move":
         c = find(args[0])
         catname = args[1]
@@ -1185,71 +1269,75 @@ def main(argv):
                 cat = call("POST", "/guilds/%d/channels" % config.GUILD_ID, {"name": catname, "type": 4})
             call("PATCH", "/channels/%s" % c["id"], {"parent_id": cat["id"]})
             forget()
-        print("已移到 %s" % cat["name"])
-        audit("#%s 移到 %s" % (c["name"], cat["name"]))
+        print(alt_text.t("dcctl.moved", category=cat["name"]))
+        audit(alt_text.t("dcctl.audit_moved", name=c["name"], category=cat["name"]))
     elif cmd == "position":
         how = next((h for h in ("above", "below", "top", "bottom") if "--" + h in args), None)
         if not args or args[0].startswith("--") or how is None:
-            sys.exit("用法：dcctl position <分類或頻道> --above <X> | --below <X> | --top | --bottom")
+            sys.exit(alt_text.t("dcctl.position_usage"))
         try:
             other = opt("--" + how) if how in ("above", "below") and args.index("--" + how) + 1 < len(args) else None
-            payload, names, note = position_plan(channels(fresh=True), args[0], how, other, config.SYSTEM_CATEGORY)  # every position is sent: never from an older list
+            fresh = channels(fresh=True)
+            payload, names, note = position_plan(fresh, args[0], how, other, (categories.system_row(fresh) or {}).get("name"))  # every position is sent: never from an older list
         except ValueError as e:
-            sys.exit("dcctl position：%s" % e)
+            sys.exit(alt_text.t("dcctl.position_error", e=e))
         call("PATCH", "/guilds/%d/channels" % config.GUILD_ID, payload)
         forget()
-        print("新的順序：" + " > ".join(names) + ("（%s）" % note if note else ""))
-        audit("調整 %s 的位置（%s）：%s" % (args[0], how, " > ".join(names)))
+        print(alt_text.t("dcctl.position_new") + " > ".join(names) + (alt_text.t("dcctl.paren_after", text=note) if note else ""))
+        audit(alt_text.t("dcctl.audit_position", what=args[0], how=how, order=" > ".join(names)))
     elif cmd == "delete":
         if "--yes" not in args:
-            sys.exit("刪除需要使用者在對話中明確同意後，加上 --yes")
+            sys.exit(alt_text.t("dcctl.delete_needs_yes"))
         c = find(args[0])
         call("DELETE", "/channels/%s" % c["id"])
         forget()
-        print("已刪除 #%s" % c["name"])
-        audit("刪除頻道 #%s" % c["name"])
+        print(alt_text.t("dcctl.deleted", name=c["name"]))
+        audit(alt_text.t("dcctl.audit_deleted", name=c["name"]))
     elif cmd == "send":
         rest = [a for a in args if a != "--mentions"]
         if not rest:
-            sys.exit("用法：dcctl send CHANNEL TEXT [--mentions]")
+            sys.exit(alt_text.t("dcctl.send_usage"))
         body = send_body(rest[1:], pings="--mentions" in args)  # (before the channel is looked for: too long reads no list)
         refuse_reserved(body["content"], "send")
         refuse(rules.everyone_refused(body, "send"))  # (C-172a P1c)
         to = notify_default() if rest[0] == "@notify" else rest[0]  # (C-103: the supervisor, while the bot is down)
-        cid = str(to).lstrip("#") if str(to).lstrip("#").isdigit() else find(to)["id"]  # an ID: no list (C-87)
+        cid = str(to).lstrip("#") if str(to).lstrip("#").isdigit() else find(to, exit_code=NO_CHANNEL)["id"]  # an ID: no list (C-87)
+        refusing["on"] = True  # (an ID not found is Discord's 404 here: DISCORD_REFUSED with ALT-DISCORD 404; source_of()
+        # asks Discord of it first for a channel's Claude: #activity-manager 11-20)
         where = source_of(cid)  # (a Claude's to another's channel: where it comes from on top, C-172a P1d)
         if where:
             body, why = payloads.sourced(body, where)
             if why:
-                print("dcctl send：沒有送出：%s" % why, file=sys.stderr)
+                print(alt_text.t("dcctl.send_not_sent", why=why), file=sys.stderr)
                 sys.exit(SEND_TOO_LONG)
         m = call("POST", "/channels/%s/messages" % cid, body) or {}  # straight to Discord: the bot may be down (the
+        refusing["on"] = False
         remember_sent(m.get("id"))  # supervisor tells the owner through this); its ledger entry is the bot's to write,
         try:                        # later (C-172a P1b batch 4)
             if m.get("id"):
                 pending.write(cid, m["id"], who_says(), framed=("source",) if where else ())  # (the key: bot/senders.py)
         except OSError as e:
-            print("dcctl send：沒記進機器人的訊息紀錄（%s）" % e, file=sys.stderr)
-        print("已送出\n%s" % m.get("id", ""))  # the message's ID on the last line
+            print(alt_text.t("dcctl.send_not_noted", e=e), file=sys.stderr)
+        print(alt_text.t("dcctl.sent_id", id=m.get("id", "")))  # the message's ID on the last line
         try:  # (P0-5; the message went: a failing #audit line does not make it look as if it had not)
-            audit("<#%s> 用 send 發了訊息 %s（%s）" % (cid, m.get("id", "?"), who_words()))
+            audit(alt_text.t("dcctl.audit_sent", cid=cid, message=m.get("id", "?"), who=who_words()))
             if rules.owner_pinged(body, config.OWNER_ID):  # (C-103: who pinged the owner, each time; manager 11-16;
                 # only when the text does: --mentions alone pings nobody, manager 11-17)
-                audit("<#%s> 用 send --mentions @ 了使用者（訊息 %s；%s）" % (cid, m.get("id", "?"), who_words()))
+                audit(alt_text.t("dcctl.audit_sent_ping", cid=cid, message=m.get("id", "?"), who=who_words()))
         except (SystemExit, Exception) as e:
-            print("dcctl send：#audit 沒記到（%s）" % e, file=sys.stderr)
+            print(alt_text.t("dcctl.send_no_audit", e=e), file=sys.stderr)
     elif cmd == "send-json":
         ping, rest = mentions_asked(args)
         if len(rest) != 1:
-            sys.exit("用法：dcctl send-json CHANNEL [--mention owner|user:ID|role:ID]…（訊息的 payload 是 JSON，從 stdin 讀）")
+            sys.exit(alt_text.t("dcctl.json_usage"))
         body = json_body(sys.stdin.read(), ping)  # before anything is asked of Discord
         cid, label = place(rest[0])
         queue(dict(as_dc_post(), channel=cid, json=body, ping=ping),  # (C-172a P1d: altention dc post --json's way: the
-              lambda got: print("已送出\n%s" % (got.get("message_id") or "")))  # bot's from_json; the ID last, as send
+              lambda got: print(alt_text.t("dcctl.sent_id", id=got.get("message_id") or "")))  # bot's from_json; the ID last, as send
     elif cmd == "pin":
         rest = [a for a in args if a != "--unpin"]
         if len(rest) != 2:
-            sys.exit("用法：dcctl pin CHANNEL MESSAGE_ID [--unpin]")
+            sys.exit(alt_text.t("dcctl.pin_usage"))
         cid, label = place(rest[0])
         mid = message_id(rest[1])
         off = "--unpin" in args
@@ -1257,14 +1345,14 @@ def main(argv):
         try:  # (a pinned post stays in the ledger however many come after it, so dcctl edit may still change it: C-172a
             pending.write_pin(cid, mid, not off)  # P1c; the ledger is the bot's, it takes this in on its next round)
         except OSError as e:
-            print("dcctl pin：沒記進機器人的訊息紀錄（%s）" % e, file=sys.stderr)
-        print("已取消釘選" if off else "已釘選")
+            print(alt_text.t("dcctl.pin_not_noted", e=e), file=sys.stderr)
+        print(alt_text.t("dcctl.unpinned") if off else alt_text.t("dcctl.pinned"))
         if not off and ledger.entry(mid, cid, ledger.read()) is None:  # (#code-review on 0ae18afc: said, not silent)
-            print("這則不在機器人的紀錄裡，釘了也不能用 dcctl edit 改（剛用 dcctl send 發的除外：機器人幾秒內會記上）")
-        audit("%s %s訊息 %s" % (label, "取消釘選" if off else "釘選", mid))
+            print(alt_text.t("dcctl.pin_not_in_ledger"))
+        audit(alt_text.t("dcctl.audit_unpinned" if off else "dcctl.audit_pinned", label=label, mid=mid))
     elif cmd == "edit":
         if len(args) != 2:
-            sys.exit("用法：dcctl edit CHANNEL MESSAGE_ID（新內容從 stdin 讀）")
+            sys.exit(alt_text.t("dcctl.edit_usage"))
         text = edit_text(sys.stdin.read())  # before anything is asked of Discord
         refuse_reserved(text, "edit")
         refuse(rules.everyone_refused({"content": text}, "edit"))
@@ -1274,38 +1362,43 @@ def main(argv):
         refuse(rules.change_refused(noted, who_says(), "edit") if noted else None)  # file yet, maybe just sent: the
         m = call("GET", "/channels/%s/messages/%s" % (cid, mid))  # bot, which takes dcctl send's notes in first,
         if str((m.get("author") or {}).get("id")) != str(call("GET", "/users/@me")["id"]):  # decides and says why;
-            refuse("dcctl edit：那則訊息不是機器人自己發的，不能改")  # refused: exit 4, as the other rules: manager 11-17)
+            refuse(alt_text.t("dcctl.edit_not_bots"))  # refused: exit 4, as the other rules: manager 11-17)
         if m.get("components") or m.get("embeds"):
-            refuse("dcctl edit：那則訊息有按鈕或卡片，不能改")
+            refuse(alt_text.t("dcctl.edit_has_components"))
         if (m.get("content") or "") == text:
-            print("內容相同，沒有改")
+            print(alt_text.t("dcctl.edit_same"))
             return
         who = who_says()  # (the bot checks the ledger again, edits it and writes the #audit line)
         queue({"raw": {"content": text}, "edit_message": mid, "channel": cid, "label": label, "who": who,
                "from_name": who_words()},
-              lambda got: print("已修改"))
+              lambda got: print(alt_text.t("dcctl.edited")))
     elif cmd == "whoami":  # (C-172a P1d: what send, send-json and edit go by)
         print(who_says())
         print(who_words())
     elif cmd == "threads":
         for t in threads(find(args[0])["id"] if args else None):
-            print("%-22s %-14s %s%s" % (t["id"], "#" + t["parent"], t["name"], "（已收起）" if t["archived"] else ""))
+            print("%-22s %-14s %s%s" % (t["id"], "#" + t["parent"], t["name"], alt_text.t("dcctl.thread_archived") if t["archived"] else ""))
     elif cmd == "post":
         from bot import postbox  # standard library only: this runs with the system Python
-        post = json.load(sys.stdin)
+        try:
+            post = json.load(sys.stdin)  # (what altention dc post hands it; nothing else is read: arguments are not)
+        except ValueError as e:
+            sys.exit(alt_text.t("dcctl.post_needs_json", e=e))
+        if not isinstance(post, dict):
+            sys.exit(alt_text.t("dcctl.post_needs_json", e=type(post).__name__))
         pane = post.pop("pane", None)  # "socket|%id": the sender's tmux pane, if it ran inside one on this machine
         if pane and not post.get("from_channel"):
             post["from_channel"] = sender_channel(pane)
         global GAVE_UP
-        GAVE_UP = "Discord 限速，這則沒有送出，等一下再送"
+        GAVE_UP = "dcctl.rate_limit_not_sent"
         wait = post.pop("wait", None)  # altention dc post/notify --wait N (C-87): until the bot says it is on Discord
         if wait is not None:
             if any(post.get(k) for k in NO_WAIT if not (k == "board" and "json" in post)):  # (a framed board is: P1d)
-                sys.exit("altention dc post：--wait 只用在貼訊息和通知")
+                sys.exit(alt_text.t("dcctl.wait_only_posts"))
             try:
                 wait = float(wait)
             except (TypeError, ValueError):
-                sys.exit("altention dc post：--wait 要給秒數")
+                sys.exit(alt_text.t("dcctl.wait_needs_secs"))
             post["receipt"] = secrets.token_hex(8)
         got = []  # the channel list, asked of Discord once at most (C-73: 10 a minute for the whole bot) and only
                   # when a name is to be resolved: an ID needs none, the sender's category serves names alone
@@ -1327,7 +1420,7 @@ def main(argv):
             return next((c["name"] for c in chans if me and c["id"] == me.get("parent_id")), None)
         problem, moved = None, None
         if reserved(post) and any(post.get(k) for k in NOT_RESERVED):
-            sys.exit("altention dc post：%s 只能用來貼訊息或通知" % str(post["channel"]).lstrip("#"))
+            sys.exit(alt_text.t("dcctl.reserved_only_posts", channel=str(post["channel"]).lstrip("#")))
         if post.get("notify") and (reserved(post) or str(post.get("channel") or "").strip().lstrip("#").isdigit()):
             pass  # an ID or @audit/@notify: no list at all (C-87); the bot posts it there, or, not found, to the default saying so
         elif post.get("notify"):  # only notifications need the list here; the reporting path queues even without it
@@ -1338,23 +1431,24 @@ def main(argv):
                 problem = post_target_error(post, sender_cat, chans)
                 ref = str(post.get("channel") or "").strip().lstrip("#")
                 if not problem and not ref.isdigit() and resolve(ref, chans, 0, sender_cat)[0] is None:
-                    moved = "（預設的通知頻道 %s 不存在：機器人會建立它再貼出）" % ref if ref == notify_default().lstrip("#") else \
-                        "（找不到頻道 #%s：通知會改送到預設的通知頻道 %s，開頭註明原本要送哪裡）" % (ref, notify_default())
+                    moved = alt_text.t("dcctl.notify_default_missing", ref=ref) if ref == notify_default().lstrip("#") else \
+                        alt_text.t("dcctl.notify_redirected", ref=ref, default=notify_default())
             except (Exception, SystemExit):  # call() exits on an HTTP error (5xx, 429, 401): that counts too
                 post["channel"] = post.get("channel") or notify_default()  # queued as it is: the bot resolves it
         elif named(post):  # an ID, or a channel the bot makes: no list needed
             problem = post_target_error(post, sender_category(), listing())
-        if problem:
-            sys.exit("altention dc post：" + problem)
+        if problem:  # (none of that name: NO_CHANNEL; several of that name: 1, as any other error; #code-review of a38e3d23)
+            print(alt_text.t("dcctl.dc_post") + problem, file=sys.stderr)
+            sys.exit(NO_CHANNEL if none_found(problem) else 1)
         postbox.write(post)
         if wait is not None:
             return wait_for(post, wait, moved)
-        print(moved or "已送出到 #%s" % str(post.get("channel", "")).lstrip("#"))
+        print(moved or alt_text.t("dcctl.sent_to", channel=str(post.get("channel", "")).lstrip("#")))
         age = postbox.heartbeat_age()
         if (age is None or age > 90) and bot_moving():  # (C-188: changing machines, not down)
-            print("（%s）" % MOVING)
+            print(alt_text.t("dcctl.paren_line", text=alt_text.t(MOVING)))
         elif age is None or age > 90:  # still queued: delivered when the bot is back, nothing to resend
-            print("（機器人目前離線%s，訊息已排進佇列，上線後會送出，不用重送）" % ("（%d 秒沒有心跳）" % age if age is not None else ""))
+            print(alt_text.t("dcctl.queued_offline", beat=alt_text.t("dcctl.offline_beat", age=age) if age is not None else ""))
     elif cmd == "paused":
         print(paused_said())
     elif cmd == "recap":
@@ -1371,7 +1465,7 @@ def main(argv):
             if rec:
                 sid, cwd = rec["sessionId"], rec.get("cwd") or cwd
         if not sid:
-            sys.exit("這個頻道背後沒有 Claude 對話")
+            sys.exit(alt_text.t("dcctl.no_conversation"))
         n = next((int(a) for a in args[1:2] if a.isdigit()), 5)
         print(sessions.recap_text(sessions.recap(cc_sessions.transcript(cwd, sid), n), 2000, 4000))
     elif cmd == "history":
@@ -1380,18 +1474,21 @@ def main(argv):
         where = args[0] if args[0].isdigit() else find(args[0])["id"]  # an ID may also be a thread's
         for m in history(where, max(1, min(n, 500)), opt("--before")):
             print(format_message(m, chars) + "\n")
+    elif cmd == "review-pass":
+        print(json.dumps(review_pass([a for a in args if "/" in a or a == "auto"], [c for c in (opt("--channels") or "").split(",") if c])))
+    elif cmd == "audit":  # who said it is the ledger's key for who runs this, not words the caller gives (#code-review-2 11-30)
+        audit("%s (%s, %s)" % (" ".join(a for a in args), who_words(), who_says()))
     elif cmd == "guide":
         try:
             print(guide_text()) if "--check" in args else guide(opt("--note"))
         except GuideError as e:
-            sys.exit("dcctl guide：%s" % e)
+            sys.exit(alt_text.t("dcctl.guide_error", e=e))
     elif cmd == "app":
         info = app_info()
         if "--json" in args:
             print(json.dumps(info))
         else:
-            print("Activities：%s\napplication %s · 擁有者 %s · 伺服器 %s"
-                  % ("開" if info["activities"] else "沒開", info["app_id"], info["owner_id"], info["guild_id"]))
+            print(alt_text.t("dcctl.app_info", state=alt_text.t("dcctl.app_on") if info["activities"] else alt_text.t("dcctl.app_off"), app_id=info["app_id"], owner_id=info["owner_id"], guild_id=info["guild_id"]))
     elif cmd == "check":
         got = token_check()
         print(json.dumps(got, ensure_ascii=False) if "--json" in args else got["said"])
@@ -1404,7 +1501,7 @@ def main(argv):
         for r in call("GET", "/guilds/%d/roles" % config.GUILD_ID):
             print("%-22s %s" % (r["id"], r["name"]))
     else:
-        sys.exit("不認得的指令：%s（dcctl --help）" % cmd)
+        sys.exit(alt_text.t("dcctl.unknown_command", cmd=cmd))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,10 @@
+{
+ "rewrite.timed_out": "{timeout:d}秒以内に終わりませんでした",
+ "rewrite.exit_code_said": "終了コード{returncode:d}：{said}",
+ "rewrite.exit_code": "終了コード{returncode:d}",
+ "rewrite.not_json": "出力がJSONではありません",
+ "rewrite.not_a_list": "出力がメッセージのリストではありません",
+ "rewrite.bad_message": "メッセージの形式が正しくありません",
+ "rewrite.image_elsewhere": "画像がボットの指定した場所にありません：{path}",
+ "rewrite.empty": "内容がありません"
+}

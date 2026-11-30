@@ -214,7 +214,7 @@ def _kind(ev):
     return {"dc_kind": UNKNOWN}
 
 
-ADDED = ("texts", "context", "agent_meta", "agent_run", "agent_prompt", "dc_turn_start", "dc_turn_sure")  # what
+ADDED = ("texts", "context", "agent_meta", "agent_run", "agent_prompt", "dc_turn_start", "dc_turn_sure", "dc_turn_info")  # what
 # enrich() adds to an event. None may be a name Claude Code uses in what it hands a hook, nor one tools/dchook adds:
 # the bot's tests/test_hook_fields.py holds them against real payloads. A new one starts with "dc_".
 READS = ("PreToolUse", "Stop", "StopFailure", "Ask", "Plan")  # the events with which what Claude said is read
@@ -528,8 +528,13 @@ def enrich(ev, pos, texts=True):
                 ev["texts"] = said
         unknown = rec.get("midway") and not rec["sure"]  # met in what may be its middle, and its first row not read yet
         ev["dc_turn_start"], ev["dc_turn_sure"] = None if unknown else rec["start"], rec["sure"]
+    last = cc_transcript.last_reply(transcript) if transcript and kind == "Stop" else None  # read once for both
     if transcript and kind == "Stop":
-        ev["context"] = cc_transcript.context(transcript)
+        ev["context"] = last and last[:2]
+    if kind == "Stop" and not isinstance(ev.get("dc_turn_info"), dict):  # one there already: an adapter's, as it is
+        info = cc_transcript.turn_info(transcript, ev, last=last) if transcript else {}
+        if info:
+            ev["dc_turn_info"] = info
 
 
 AGENT_TRIES, AGENT_GAP = 6, 0.25  # how often, and how far apart, a subagent's files are looked for (agent_waits())

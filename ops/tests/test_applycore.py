@@ -10,6 +10,7 @@ _testing.guard_home()  # tests never touch the real home (altention/testing.py)
 import copy
 import io
 import json
+import time
 import os
 import shutil
 import subprocess
@@ -661,6 +662,10 @@ class Unlisted(Rig):
         self.assertNotIn("拿掉", text)
         self.assertEqual(self.get(), [b"SHELL=/bin/bash", progress], text)
         self.assertFalse(os.path.exists(settings), "not a hook added either")
+        self.assertNotIn("ALT-WHY", text)
+        code, text, _ = self.with_config(lambda out: plugins.apply(True, (), out, codes=True))
+        self.assertEqual(code, 1, text)
+        self.assertIn("\nALT-WHY 這台不在機器清單上：什麼都不寫\n", text, "C-117 2b: the reason for a program too")
 
 
 class Report(Rig):
@@ -1102,7 +1107,7 @@ class Overrides(Report):
     plugin's time back; the report does not take such changes for a mass removal (manager 2026-10-17)."""
     BASE = {"plugins": {"progress": {"on": "host-a"}, "usage": {"on": "host-a"}}}
 
-    def apply_with(self, settings, write=True, setting=None):
+    def apply_with(self, settings, write=True, setting=None, codes=False):
         out = io.StringIO()
         engine = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         cfg = plugins.config
@@ -1113,7 +1118,7 @@ class Overrides(Report):
                 mock.patch.object(cfg, "this_machine", return_value="host-a"), \
                 mock.patch.object(cfg, "bot_machine", return_value=("host-a", {}, False)), \
                 mock.patch.object(plugins.plugin, "ENGINE", engine):
-            code = plugins.apply(write, (), out)
+            code = plugins.apply(write, (), out, codes=codes)
         return code, out.getvalue()
 
     def settings(self, **schedules):
@@ -1153,6 +1158,33 @@ class Overrides(Report):
         self.assertEqual(code, 0, out)
         self.assertEqual(hooks(), before)
         self.line("chatlog/sync")
+
+    def test_codes_say_each_change_for_a_program_and_only_when_asked(self):
+        """C-117 2b: --codes adds "ALT-CHANGE <code> <item>" for each change (ops/install.py counts them, not the
+        words); a look without --write says the same; without --codes not one such line."""
+        self.all_as_asked()
+        off = self.settings()
+        off["plugins"]["chatlog"] = {"disabled_on": ["host-a"]}
+        code, out = self.apply_with(off, write=False, codes=True)
+        self.assertEqual(code, 0, out)
+        looked = sorted(l for l in out.splitlines() if l.startswith("ALT-CHANGE "))
+        code, out = self.apply_with(off, codes=True)
+        self.assertEqual(code, 0, out)
+        said = sorted(l for l in out.splitlines() if l.startswith("ALT-CHANGE "))
+        self.assertEqual(said, looked)
+        self.assertIn("ALT-CHANGE remove chatlog/sync", said)
+        hooks = [l for l in said if l.startswith("ALT-CHANGE remove-hook chatlog/")]
+        self.assertEqual(len(hooks), 2, said)
+        self.assertEqual(len(said), len([l for l in out.splitlines() if l.startswith("- 拿掉")]), out)
+        code, out = self.apply_with(self.settings())
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("ALT-CHANGE", out)
+        self.assertIn("- 加上", out)
+        self.apply_with(off)
+        code, out = self.apply_with(self.settings(), codes=True)
+        said = [l for l in out.splitlines() if l.startswith("ALT-CHANGE ")]
+        self.assertIn("ALT-CHANGE add chatlog/sync", said)
+        self.assertEqual(len([l for l in said if l.startswith("ALT-CHANGE add-hook chatlog/")]), 2, said)
 
     def test_a_plugin_whose_uses_this_engine_does_not_offer_is_blocked_and_comes_back_c94(self):
         """C-94: chatlog's plugin.json asking for an interface version this engine does not offer: apply takes its
@@ -1327,6 +1359,33 @@ class Overrides(Report):
         self.apply_with(self.settings(planner={"remind": {"when": {"every": "7m"}}}))
         self.assertIn(other, self.get(), "held: its line, and only this engine's, is left as it is")
 
+    def test_doctor_reads_the_unusable_settings_by_their_codes_whatever_the_words(self):
+        """i18n 2b: the report plugins.py writes carries "unusable" (name, code, detail); doctor says them from it,
+        and still does with the words of unknown in another language."""
+        import doctor
+        self.all_as_asked()
+        s = self.settings(progress={"run": {"when": {"every": "7m"}}}, core={"supervisor": {"when": {"every": "10m"}}})
+        rep = self.report(settings=s)
+        self.assertEqual(sorted((n, c) for n, c, _d in rep["unusable"]),
+                         [("core.schedules.supervisor", "problem"), ("progress/run", "instance")], rep["unusable"])
+        names = {n for n, _c, _d in rep["unusable"]}
+        other = {n: "a reason in another language" for n in names}
+        rep["unknown"] = [[u[0], other[u[0]]] if u[0] in names else u for u in rep["unknown"]]
+        self.assertEqual(len(rep["unusable_words"]), len(rep["unusable"]))
+        rep["unusable_words"] = [other[n] for n, _c, _d in rep["unusable"]]
+        rep["unknown"].append(["progress/run", "another reason, not about the setting"])  # #code-review-2 nit: kept
+        self.assertEqual(doctor.report_odd(rep), "")
+        r = doctor.would_apply_record("host-a", dict(rep, at=time.time() - 60), time.time(), True, True)
+        self.assertIn("實例的排程設定有 2 筆不能用", r["msg"])
+        self.assertIn("plugins.progress.schedules.run：", r["msg"])
+        self.assertIn("core.schedules.supervisor：這一版還不能改", r["msg"])
+        self.assertNotIn("another language", r["msg"])
+        r = doctor.would_apply_record("host-a", dict(rep, at=time.time() - 60), time.time(), True, False)
+        self.assertIn("不知道 1 項：progress/run", r["msg"], "the item's other reason is not hidden with its setting")
+        self.assertTrue(all(len(u) == 3 for u in rep["unusable"]), "three fields: what a doctor of 3df2265d reads")
+        later = dict(rep, unusable=[u + ["a field of later"] for u in rep["unusable"]])
+        self.assertEqual(doctor.report_odd(later), "", "more fields than three: still readable")
+
     def test_the_cores_watch_and_sync_may_be_overridden_and_their_intervals_written(self):
         """C-37 C: the sync's interval (sync.interval) and the watch's change their lines; the supervisor's may not;
         apply writes the intervals update.py and the sync count three rounds by."""
@@ -1466,6 +1525,25 @@ class OtherEngine(Rig):
             self.assertEqual(after[len(before):], [mine], "this engine's line added at the end")
             code, text = self.apply_with(self.settings())
             self.assertEqual(self.get(), after, "and the next run changes nothing")
+            os.remove(self.file)
+
+    def test_only_a_schedule_file_to_make_is_a_change_whatever_its_words(self):
+        """#code-review on 4377ca1f (low 4, manager): the crontab and settings as asked, only a schedule file missing:
+        apply makes it, not "nothing to change"; told by the make-file code of create_missing's Act, in any words."""
+        real = applycore.create_missing
+
+        def other_words(files, machine, dry_run=False, defaults=()):
+            return [applycore.Act("made an empty schedule file", a.code, a.item) if getattr(a, "code", None) else a
+                    for a in real(files, machine, dry_run=dry_run, defaults=defaults)]
+        for made_by in (real, other_words):
+            self.all_as_asked()
+            fresh = os.path.join(self.tmp, "fresh-%s.json" % made_by.__name__)
+            with mock.patch.object(applycore, "schedule_files", return_value=[("planner", fresh)]), \
+                    mock.patch.object(applycore, "default_schedule_files", return_value=set()), \
+                    mock.patch.object(applycore, "create_missing", made_by):
+                code, text = self.apply_with(self.settings())
+            self.assertTrue(os.path.exists(fresh), text)
+            self.assertNotIn("沒有要改的", text.splitlines(), made_by.__name__)  # (the line of an apply that stops there)
             os.remove(self.file)
 
     def test_a_folder_this_engine_moved_from_is_rewritten_as_before(self):

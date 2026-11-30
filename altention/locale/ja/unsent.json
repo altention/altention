@@ -1,0 +1,9 @@
+{
+ "unsent.resend": "もう一度送る",
+ "unsent.owner_only": "オーナーだけが使えます。",
+ "unsent.auto_dialog": "ダイアログが閉じたら自動で送り直します",
+ "unsent.auto_box": "ターミナルが通常の入力欄に戻ったら自動で送り直します",
+ "unsent.press_resend": "下の「もう一度送る」を押してください",
+ "unsent.when_done": "対応したら、{said}",
+ "unsent.auto_short": "自動で送り直します"
+}

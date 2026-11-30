@@ -488,6 +488,24 @@ class ClosedByTheBot(unittest.TestCase):
         self.assertEqual(tmux_bridge.from_elsewhere(dict(self.st, pane=None), True, end, closed), tmux_bridge.CLOSED_END)
         self.assertFalse(tmux_bridge.from_elsewhere(dict(self.st, pane=None), True, dict(end, session_id=B), closed), "another conversation's end")
 
+    def test_an_attached_pane_judged_by_the_record_too(self):
+        """C-164 drill 11-21: a Claude typed into the owner's pane that never came up still ends with a SessionEnd of
+        the id it was to take up, after the old one was typed again (the pane bound to the channel by then): not
+        said as "the conversation ended in the terminal" under the card that said it was taken back."""
+        from bot import tmux_bridge
+        attached = {"cwd": "/w", "session_id": A, "pane": dict(self.PANE)}
+        end = dict({"hook_event_name": "SessionEnd", "session_id": B, "host": "lap"}, **self.SAYS)
+        closed = [dict(self.PANE, at=__import__("time").time(), session=B)]
+        self.assertEqual(tmux_bridge.from_elsewhere(attached, None, end, closed), tmux_bridge.CLOSED_END)
+        self.assertFalse(tmux_bridge.from_elsewhere(attached, None, dict(end, session_id=A), closed), "the channel's own end")
+        self.assertFalse(tmux_bridge.from_elsewhere(attached, None, end, []), "no record: the table says whose, as before")
+        other = dict(end, dc_pane=dict(self.SAYS["dc_pane"], pane="%9"), session_id="z")
+        self.assertFalse(tmux_bridge.from_elsewhere(attached, None, other, closed),
+                         "by the table, of a pane that is not the channel's: still the table's word (#code-review-2 nit)")
+        start = dict(end, hook_event_name="SessionStart")
+        self.assertFalse(tmux_bridge.from_elsewhere(attached, None, start, closed))
+        self.assertEqual(closed, [], "came up after all: the record goes")
+
     def test_open_forgets_it_only_for_the_same_pane_and_conversation(self):
         for pane, sid, left in ((dict(self.PANE), A, 0), (dict(self.PANE, id="%9"), A, 1), (dict(self.PANE), B, 1),
                                 (dict(self.PANE, host="other"), A, 1), (dict(self.PANE, socket="/tmp/tmux-1/else"), A, 1)):

@@ -13,7 +13,7 @@ import asyncio
 import time
 import traceback
 
-from . import deliver, kinds, messages, sessions
+from . import deliver, kinds, messages, sessions, toclaude
 
 
 async def new_conversation(bot, ch, st):
@@ -118,7 +118,7 @@ class Resets(object):
                                             then=messages.reset("audit_then", then=then) if then else ""))
         if job.get("own"):  # its new conversation carries on: the handover, or what --then says
             from .posts import Origin
-            await self.bot.tmux.submit(Origin(ch, auto=True), then or messages.reset("own_default", why=why))
+            await self.bot.tmux.submit(Origin(ch, auto=True), then or toclaude.NEW_CONVERSATION % why)
         elif then:  # another channel's Claude: as a post from the one that asked (it can answer back)
             fr = self.bot.get_channel(int(job["from_channel"])) if str(job.get("from_channel") or "").isdigit() else None
             await self.posts.give(ch, job.get("by"), fr, then, {"then": then})

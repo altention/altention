@@ -7,8 +7,8 @@ from unittest import mock
 from bot import util
 
 MARK = "m0"
-_LINE = re.compile(r"<<<原文 \w+ (開始|結束)>>>\n")
-_LAST = re.compile(r"\n<<<原文 \w+ 結束>>>$")
+_LINE = re.compile(r"<<<(?:quote \w+ (?:begin|end)|原文 \w+ (?:開始|結束))>>>\n")  # (the old words too: 3b'-frames)
+_LAST = re.compile(r"\n<<<(?:quote \w+ end|原文 \w+ 結束)>>>$")
 
 
 def fixed(case):

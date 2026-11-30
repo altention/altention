@@ -43,11 +43,15 @@ import time
 # What 3a.9 is to print for every step (agreed with #bot-dev 2026-10-06): `<status> <id> <text>`.
 STEP_LINE = re.compile(r"^(ok|changed|skip|fail|todo|unknown) ([a-z0-9][a-z0-9.-]*)( .*)?$")  # unknown: manager 2026-10-06
 NEEDS_USER = 2            # exit status: the user has to do something (a token is missing, a link's place is taken)
+# A machine of an installation with no bot anywhere ends in this one todo (24b0a826): `install.sh discord` still to run.
+# So a first install with nothing else to ask exits NEEDS_USER, not 0; "done" is the first install that went through.
+NO_BOT = ["dcbot.token"]
 NO_START = "ALT_NO_START"  # the installer's switch: install only, start nothing that keeps running
 ANY_ENGINE = "ALT_TEST_ANY_ENGINE"  # tests only: any checkout may write, while HOME is not the real home
 REFUSED = 1               # exit status when this checkout is not this machine's engine
-REFUSED_LINE = re.compile(r"^fail core\.engine( |$)")  # the one line it prints then, naming the machine's engine
-CANNOT_TELL = "判斷不了"   # in that line when the machine list cannot be read: refused all the same
+REFUSED_LINE = re.compile(r"^fail core\.engine\.(other|unknown)( |$)")  # the one line it prints then; the code says
+# which kind of refusal (engine_id.check), so no words of any language are compared (3h)
+
 ENGINE_HOME = os.path.join("altention", "engine")  # under HOME: where a new machine's engine is cloned (install.sh's own example)
 MACHINE, OTHER, ACCOUNT = "host-a", "host-b", "alice"
 INSTANCE = os.path.join("altention", "instance")          # under HOME: where a local instance is made
@@ -56,7 +60,9 @@ TOKEN = os.path.join(".config", "dcbot", "env")
 ODD_HOME = "家 目錄 home"                                  # a home whose path has Chinese and spaces
 INSTALL_SECS = 300
 # Not compared between two runs: scratch, caches, logs, and what a git repo rewrites on any command.
-VOLATILE = re.compile(r"(^|/)(tmp|\.cache|__pycache__)(/|$)|\.log$|(^|/)\.git/(index|logs|ORIG_HEAD|FETCH_HEAD|COMMIT_EDITMSG)")
+# The scheduler's apply-report.<machine>.json: what apply would change, stamped with the time it was worked out.
+VOLATILE = re.compile(r"(^|/)(tmp|\.cache|__pycache__)(/|$)|\.log$|(^|/)\.git/(index|logs|ORIG_HEAD|FETCH_HEAD|COMMIT_EDITMSG)"
+                      r"|(^|/)scheduler/apply-report\.[^/]*\.json$")
 FOREIGN_CRON = "SHELL=/bin/zsh\nPATH=/usr/local/bin:/usr/bin:/bin\n# someone else's project\n7 * * * * /usr/bin/true  # not ours\n"
 
 CRONTAB_STUB = r"""#!/bin/sh
@@ -288,8 +294,18 @@ def hook_commands(settings):
 
 
 # ---------------------------------------------------------------- checks shared by scenarios
-def common(r, h, run, want_rc):
-    """What holds for every run: the exit status, the line format, nothing started, nothing reached for."""
+def went_through(h):
+    """The scenario's first install did all it could: exit 0, or NEEDS_USER with only the bot's token left."""
+    if not h.runs:
+        return False
+    run = h.runs[0]
+    return run["rc"] == 0 or run["rc"] == NEEDS_USER and [x.split()[1] for x in run["lines"]
+                                                         if x.startswith("todo ") and len(x.split()) > 1] == NO_BOT
+
+
+def common(r, h, run, want_rc, todos=None):
+    """What holds for every run: the exit status, the line format, nothing started, nothing reached for.
+    `todos`: with NEEDS_USER, the todo lines' step names must be exactly these (NO_BOT: nothing else is asked)."""
     n = h.name
     r.check(n + ".exit", run["rc"] == want_rc, "結束碼 %d" % want_rc, "實際是 %d；最後幾行：%s" % (run["rc"], tail(run)))
     bad = [x for x in run["lines"] if not STEP_LINE.match(x)]
@@ -301,6 +317,10 @@ def common(r, h, run, want_rc):
                 "結束碼 0 時沒有 fail、todo 或 unknown 的行", "有 %s" % (sorted(set(kinds) & {"fail", "todo", "unknown"}) or "0 行符合格式的輸出"))
     elif want_rc == NEEDS_USER:
         r.check(n + ".lines-agree", "todo" in kinds, "結束碼 2 時至少有一行 todo", "沒有 todo 的行")
+        if todos is not None:
+            got = [x.split()[1] for x in run["lines"] if x.startswith("todo ") and len(x.split()) > 1]
+            r.check(n + ".todos", sorted(got) == sorted(todos), "要使用者做的只有 %s" % "、".join(todos),
+                    "todo 的行：%s" % ("；".join(x for x in run["lines"] if x.startswith("todo "))[:200] or "沒有"))
     r.check(n + ".no-start", not h.calls("nohup", "setsid", "tmux", "systemctl"), "沒有啟動任何常駐程式",
             "; ".join(h.calls("nohup", "setsid", "tmux", "systemctl"))[:200])
     r.check(n + ".no-remote", not h.calls("ssh", "scp", "gh"), "沒有連到別台機器或 GitHub",
@@ -353,12 +373,12 @@ def rerun_same(r, h, extra, times=2):
 
 # ---------------------------------------------------------------- scenarios
 def s1(r, top):
-    """One machine, no instance, no machine list: exit 0, and a local instance is made."""
+    """One machine, no instance, no machine list: exit 2 with only the bot's token left (NO_BOT), a local instance made."""
     h = Home(top, "s1")
     write(h.crontab, FOREIGN_CRON)
     extra = h.logs_remote()
     run = h.install(extra)
-    common(r, h, run, 0)
+    common(r, h, run, NEEDS_USER, NO_BOT)
     inst = h.path(INSTANCE)
     r.check("s1.instance", os.path.isdir(os.path.join(inst, ".git")), "自動建了本機實例 ~/altention/instance（git repo）",
             "沒有這個資料夾" if not os.path.isdir(inst) else "不是 git repo")
@@ -383,7 +403,7 @@ def s2(r, top):
     machines = {MACHINE: {"ssh": ["local"], "roles": []}, OTHER: {"ssh": [OTHER], "roles": []}}
     inst = h.instance(machines, "Host %s\n  HostName 192.0.2.10\n  User %s\n" % (OTHER, ACCOUNT))
     run = h.install()
-    common(r, h, run, 0)
+    common(r, h, run, NEEDS_USER, NO_BOT)
     cfg = h.path(".ssh", "config")
     text = read(cfg) or ""
     include = "Include %s" % os.path.join(os.path.realpath(inst), "ssh_config")
@@ -402,7 +422,7 @@ def s2(r, top):
     krun = k.install()
     ktext = read(k.path(".ssh", "config")) or ""
     kinclude = "Include %s" % os.path.join(os.path.realpath(kinst), "ssh_config")
-    r.check("s2b.exit", krun["rc"] == 0, "已經有 ~/.ssh/config 時結束碼 0", "實際是 %d；%s" % (krun["rc"], tail(krun)))
+    r.check("s2b.exit", krun["rc"] == NEEDS_USER, "已經有 ~/.ssh/config 時結束碼 2（只差機器人）", "實際是 %d；%s" % (krun["rc"], tail(krun)))
     r.check("s2b.ssh-kept", mine in ktext, "使用者原有的 Host 設定原樣保留")
     r.check("s2b.ssh-include-first", ktext.count(kinclude) == 1 and ktext.find(kinclude) < ktext.find("Host mine"),
             "Include 只有一行，而且在原有的 Host 之前（放在後面不會生效）", "檔案：%r" % ktext[:160])
@@ -412,7 +432,7 @@ def s2(r, top):
 def s3(r, top, first, second):
     """Run again, twice: nothing differs."""
     for h, extra in (first, second):
-        if h.runs and h.runs[0]["rc"] == 0:
+        if went_through(h):
             rerun_same(r, h, extra)
         else:
             r.check("%s.rerun" % h.name, False, "重跑兩次結果相同", "第一次就沒有成功，沒有東西可比")
@@ -455,7 +475,7 @@ def s6(r, top):
     """Scenario 1 in a home whose path has Chinese and spaces."""
     h = Home(top, "s6", ODD_HOME)
     run = h.install(h.logs_remote())
-    common(r, h, run, 0)
+    common(r, h, run, NEEDS_USER, NO_BOT)
     r.check("s6.instance", os.path.isdir(os.path.join(h.path(INSTANCE), ".git")), "路徑含中文和空白的家目錄也建得出本機實例")
     installed_paths(r, h)
 
@@ -470,7 +490,7 @@ def log_of(h):
 def s7(r, top, first):
     """After a single-machine install, the instance's sync twice: a local commit, quiet (no error, nothing told);
     the log is 600 and holds no environment (manager 2026-10-06)."""
-    if not first or not first[0].runs or first[0].runs[0]["rc"] != 0:
+    if not first or not went_through(first[0]):
         return r.check("s7.sync", False, "裝完之後同步兩次", "s1 沒有成功，沒有東西可同步")
     h = first[0]
     inst = h.path(INSTANCE)
@@ -508,12 +528,12 @@ def s8(r, top):
     p.wait()
     r.check("s8.killed", "core.done" not in (p.stdout.read() or b"").decode("utf-8", "replace"), "安裝跑到一半被 kill")
     run = h.install(extra)
-    common(r, h, run, 0)
+    common(r, h, run, NEEDS_USER, NO_BOT)
     r.check("s8.instance", os.path.isdir(os.path.join(h.path(INSTANCE), ".git")), "重跑後實例在")
     r.check("s8.no-half", not os.path.lexists(h.path(INSTANCE) + ".initializing"), "沒有留下做到一半的實例")
     again = h.install(extra)
-    r.check("s8.again-quiet", again["rc"] == 0 and not [x for x in again["lines"] if x.startswith("changed ")],
-            "再跑一次沒有 changed", "；".join(x for x in again["lines"] if x.startswith("changed "))[:200])
+    r.check("s8.again-quiet", again["rc"] == run["rc"] and not [x for x in again["lines"] if x.startswith("changed ")],
+            "再跑一次結束碼相同，沒有 changed", "；".join(x for x in again["lines"] if x.startswith("changed "))[:200])
 
 
 def s9(r, top):
@@ -545,7 +565,7 @@ def s11(r, top):
     os.utime(cfg, (1000000000, 1000000000))
     os.utime(h.path(".ssh"), (1000000000, 1000000000))
     run = h.install(h.logs_remote())
-    common(r, h, run, 0)
+    common(r, h, run, NEEDS_USER, NO_BOT)
     r.check("s11.ssh-untouched", os.stat(cfg).st_mtime == 1000000000 and os.stat(h.path(".ssh")).st_mtime == 1000000000
             and read(cfg) == "Host mine\n  HostName 192.0.2.30\n", "單機：~/.ssh 和 config 的內容、修改時間都沒變")
 
@@ -571,7 +591,7 @@ def s13(r, top):
     write(h.path(".ssh", "config"), mine, 0o640)
     h.instance({MACHINE: {"ssh": ["local"], "roles": []}, OTHER: {"ssh": [OTHER], "roles": []}}, "Host %s\n" % OTHER)
     run = h.install()
-    r.check("s13.exit", run["rc"] == 0, "結束碼 0", "實際是 %d；%s" % (run["rc"], tail(run)))
+    r.check("s13.exit", run["rc"] == NEEDS_USER, "結束碼 2（只差機器人）", "實際是 %d；%s" % (run["rc"], tail(run)))
     root = h.path(".local", "state", "altention", "install", "backup")
     saved = [os.path.join(root, d, "ssh_config") for d in (os.listdir(root) if os.path.isdir(root) else [])]
     r.check("s13.backup", any(read(x) == mine for x in saved), "寫之前備份了原本的 ~/.ssh/config", str(saved))
@@ -637,8 +657,9 @@ def from_wrong_tree(paths):
     return [p for p in paths if os.path.realpath(p).startswith(src)]
 
 
-def refused(r, name, h, engine, official, label, must_say=None):
-    """install.sh and install.sh --links from `engine` do nothing and say where this machine's engine is."""
+def refused(r, name, h, engine, official, label, kind="other"):
+    """install.sh and install.sh --links from `engine` do nothing and print fail core.engine.<kind>; "other" names
+    where this machine's engine is, "unknown" (it cannot be told) has no place to name."""
     for tag, args in (("links", ("--links",)), ("full", ())):  # the light one first: nothing the full one did hides it
         before, wrote = h.snapshot(), len(h.calls("crontab"))
         run = h.install(h.logs_remote(), engine=engine, args=args)
@@ -646,10 +667,11 @@ def refused(r, name, h, engine, official, label, must_say=None):
         what = "%s跑 install.sh%s" % (label, " --links" if args else "")
         r.check(n + "-exit", run["rc"] == REFUSED, "%s：結束碼 %d" % (what, REFUSED), "實際是 %d；%s" % (run["rc"], tail(run)))
         said = [x for x in run["lines"] if REFUSED_LINE.match(x)]
-        need = must_say or os.path.realpath(official)
-        r.check(n + "-says", bool(said) and need in said[0],
-                "%s：有一行 fail core.engine，%s" % (what, "寫著「%s」" % must_say if must_say else "寫出正式引擎在哪"),
-                "沒有這一行；輸出：%s" % tail(run) if not said else "那一行沒有 %s：%s" % (need, said[0][:160]))
+        code = "fail core.engine.%s" % kind
+        need = os.path.realpath(official) if official else ""
+        r.check(n + "-says", bool(said) and said[0].split(" ")[:2] == code.split(" ") and need in said[0],
+                "%s：有一行 %s%s" % (what, code, "，寫出正式引擎在哪" if need else ""),
+                "沒有這一行；輸出：%s" % tail(run) if not said else "那一行不是 %s%s：%s" % (code, "＋" + need if need else "", said[0][:160]))
         did = [x for x in run["lines"] if x.split(" ")[0] in ("ok", "changed")]
         r.check(n + "-no-step", not did, "%s：沒有做任何一步" % what, "有 %d 行 ok 或 changed，例如：%s" % (len(did), (did or [""])[0][:120]))
         bad = [x for x in run["lines"] if not STEP_LINE.match(x)]
@@ -671,7 +693,7 @@ def s15(r, top):
     if laid:
         r.note("s15.clone", "clone 是 HEAD 加上工作樹裡還沒提交的 %d 個檔" % laid)
     run = h.install(h.logs_remote(), engine=official)
-    common(r, h, run, 0)
+    common(r, h, run, NEEDS_USER, NO_BOT)
     r.check("s15.not-refused", not any(REFUSED_LINE.match(x) for x in run["lines"]), "全新的家目錄、第一份 clone：身分檢查放行")
     r.check("s15.instance", os.path.isdir(os.path.join(h.path(INSTANCE), ".git")), "照常建了本機實例")
     cmd = h.path(".local", "bin", "altention")
@@ -693,20 +715,20 @@ def s15(r, top):
 
 def s16(r, top, h):
     """This machine has its engine (s15); a second clone must not write."""
-    if h is None or not h.runs or h.runs[0]["rc"] != 0:
+    if h is None or not went_through(h):
         return r.check("s16.setup", False, "第二份 clone 被拒", "s15 的第一次安裝沒有成功，沒有正式引擎可以對照")
     official, second = h.path(ENGINE_HOME), h.path("second")
     clone_engine(second)
     refused(r, "s16", h, second, official, "從第二份 clone ")
     before = h.snapshot()
     run = h.install(h.logs_remote(), engine=official)
-    r.check("s16.official-still-works", run["rc"] == 0 and not differences(before, h.snapshot()),
-            "之後從正式引擎重跑：結束碼 0，而且什麼都沒變", "結束碼 %d；%s" % (run["rc"], "；".join(differences(before, h.snapshot())[:2])[:200]))
+    r.check("s16.official-still-works", run["rc"] == h.runs[0]["rc"] and not differences(before, h.snapshot()),
+            "之後從正式引擎重跑：結束碼和第一次相同，而且什麼都沒變", "結束碼 %d；%s" % (run["rc"], "；".join(differences(before, h.snapshot())[:2])[:200]))
 
 
 def s17(r, top, h):
     """A worktree never writes: of this machine's engine (s15), and on a machine with nothing installed yet."""
-    if h is not None and h.runs and h.runs[0]["rc"] == 0:
+    if h is not None and went_through(h):
         official, tree = h.path(ENGINE_HOME), h.path("worktree")
         wrong = add_worktree(official, tree)
         if wrong:
@@ -733,7 +755,7 @@ def s18(r, top):
     clone_engine(official)
     inst = h.instance({MACHINE: {"ssh": ["local"], "roles": []}})
     write(os.path.join(inst, "machines.json"), "{ not json\n")
-    refused(r, "s18", h, official, None, "機器清單壞掉、判斷不了時，從 ~/altention/engine 的 clone ", must_say=CANNOT_TELL)
+    refused(r, "s18", h, official, None, "機器清單壞掉、判斷不了時，從 ~/altention/engine 的 clone ", kind="unknown")
     r.check("s18.nothing-made", not os.path.exists(h.path(".claude")) and not h.cron(), "沒有 ~/.claude、crontab 是空的")
 
 
@@ -785,11 +807,11 @@ def s20(r, top):
         r.note("s20.unpack", "壓縮檔是 HEAD 加上工作樹裡還沒提交的 %d 個檔" % laid)
     r.check("s20.no-git", not os.path.lexists(os.path.join(official, ".git")), "引擎資料夾沒有 .git")
     run = h.install(h.logs_remote(), engine=official)
-    common(r, h, run, 0)
+    common(r, h, run, NEEDS_USER, NO_BOT)
     r.check("s20.not-refused", not any(REFUSED_LINE.match(x) for x in run["lines"]), "全新的家目錄、解開的壓縮檔：身分檢查放行",
             tail(run))
-    said = [x for x in run["lines"] if x.startswith("skip dcbot.token ")]
-    r.check("s20.no-bot-said", bool(said) and "install.sh discord" in said[0], "沒有 token：有一行 skip dcbot.token 說怎麼輸入",
+    said = [x for x in run["lines"] if x.startswith("todo dcbot.token ")]
+    r.check("s20.no-bot-said", bool(said) and "install.sh discord" in said[0], "沒有 token：有一行 todo dcbot.token 說怎麼輸入",
             tail(run, 4))
     r.check("s20.instance", os.path.isdir(os.path.join(h.path(INSTANCE), ".git")), "照常建了本機實例")
     pointer = read(h.path(".config", "altention", "engine")) or ""
@@ -812,15 +834,33 @@ def s20(r, top):
     before = h.snapshot()
     again = h.install(h.logs_remote(), engine=official)
     diff = differences(before, h.snapshot())
-    r.check("s20.again", again["rc"] == 0 and not diff, "重跑一次：結束碼 0，什麼都沒變",
+    r.check("s20.again", again["rc"] == run["rc"] and not diff, "重跑一次：結束碼和第一次相同，什麼都沒變",
             "結束碼 %d；%s" % (again["rc"], "；".join(diff[:2])[:200]))
     r.check("s20.no-git-made", not os.path.lexists(os.path.join(official, ".git")), "安裝沒有在引擎資料夾裡建 .git")
     return h
 
 
+def s23(r, top):
+    """A new instance's language from the system's locale (v0.8.0 C-117 4e): LANG=ja → ja, LANG=C → en; always
+    written into the instance, and said to the user in the step line (with the variable it was guessed from)."""
+    for name, lang, want in (("s23ja", "ja_JP.UTF-8", "ja"), ("s23c", "C", "en")):
+        h = Home(top, name)
+        run = h.install(dict(h.logs_remote(), LANG=lang))
+        common(r, h, run, NEEDS_USER, NO_BOT)
+        try:
+            core = json.loads(read(os.path.join(h.path(INSTANCE), "plugins.json")) or "{}").get("core") or {}
+        except ValueError:
+            core = {}
+        r.check(name + ".written", core.get("language") == want, "LANG=%s：實例的 core.language 寫成 %s" % (lang, want),
+                "寫的是 %r" % core.get("language"))
+        said = [x for x in run["lines"] if x.startswith("changed core.language ")]
+        r.check(name + ".said", len(said) == 1 and "LANG" in said[0] and bool(re.search(r"(?<![A-Za-z-])%s(?![A-Za-z-])" % want, said[0])),  # a word of its own ("en" is in "altention")
+                "LANG=%s：有一行 changed core.language 告訴使用者是 %s、從 LANG 猜的" % (lang, want), tail(run, 4))
+
+
 def s21(r, top, h):
     """This machine's engine is an unpacked archive (s20); a second one unpacked elsewhere must not write."""
-    if h is None or not h.runs or h.runs[0]["rc"] != 0:
+    if h is None or not went_through(h):
         return r.check("s21.setup", False, "第二份壓縮檔被拒", "s20 的第一次安裝沒有成功，沒有正式引擎可以對照")
     second = h.path("下載", "altention engine")
     unpack_engine(second)
@@ -833,7 +873,7 @@ def s22(r, top):
     official = h.path(PUBLIC_ENGINE)
     unpack_engine(official)
     os.symlink(h.path("mnt", "not there", ".git"), os.path.join(official, ".git"))
-    refused(r, "s22", h, official, None, ".git 指到讀不到的地方時，從 ~/altention/engine ", must_say=CANNOT_TELL)
+    refused(r, "s22", h, official, None, ".git 指到讀不到的地方時，從 ~/altention/engine ", kind="unknown")
     r.check("s22.nothing-made", not os.path.exists(h.path(".claude")) and not h.cron()
             and not os.path.exists(h.path(INSTANCE)), "沒有實例、沒有 ~/.claude、crontab 是空的")
 
@@ -905,6 +945,8 @@ def main(argv):
             s21(r, top, tar)
         if want("s22"):
             s22(r, top)
+        if want("s23"):
+            s23(r, top)
     finally:
         now = real_state()
         r.check("real.untouched", now == real, "真的 crontab、~/.ssh/config、hook、skill 連結、token 都沒有變",

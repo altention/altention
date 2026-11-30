@@ -1,0 +1,22 @@
+{
+ "cc_probe.launch_note": "This is an automatic check by the altention bot, not the user's conversation.",
+ "cc_probe.no_window": "tmux could not open a window",
+ "cc_probe.ended": "Claude Code ended as soon as it opened ({how})",
+ "cc_probe.no_box_timeout": "Waited {start_secs:d} seconds; no input box ever showed on the screen",
+ "cc_probe.ask_remember": "[altention probe, you can ignore this] Reply only ok, and remember this word: {word}",
+ "cc_probe.no_session": "The ID of the previous conversation is not known",
+ "cc_probe.on_resume": "Resuming the previous conversation: {why}",
+ "cc_probe.ask_word": "[altention probe, you can ignore this] What was the word you were asked to remember? Reply with only that word.",
+ "cc_probe.ask_ok": "[altention probe, you can ignore this] Reply only ok",
+ "cc_probe.reply_timeout": "No reply after {reply_secs:d} seconds",
+ "cc_probe.cannot_run": "Could not run ({error})",
+ "cc_probe.no_result": "No result (exit code {returncode})",
+ "cc_probe.no_output": "No output (exit code {returncode})",
+ "cc_probe.end_status": "exit code {status}",
+ "cc_probe.end_signal": "signal {signal}",
+ "cc_probe.end_unknown": "reason unknown",
+ "cc_probe.step_no_box": "It did not open, or no input box showed on the screen",
+ "cc_probe.step_no_reply": "The message sent got no reply",
+ "cc_probe.step_no_box_after": "After the reply, no input box showed on the screen",
+ "cc_probe.step_forgot": "After resuming the previous conversation, it could not say what it was told"
+}

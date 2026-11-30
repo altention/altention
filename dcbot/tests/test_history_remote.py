@@ -162,6 +162,7 @@ class Shown(unittest.TestCase):
         for code, out, stderr, words in (
                 (255, "", "", "現在連不上"),
                 (1, "", "dcremote：不認得 history", "那台的程式還沒更新到能讀它"),
+                (1, "", "dcremote: unknown command history\nALT-UNKNOWN-COMMAND history", "那台的程式還沒更新到能讀它"),
                 (1, "", "ModuleNotFoundError: No module named 'altention'", "那台的 dcremote 跑不起來（結束碼 1：ModuleNotFoundError: No module named 'altention'）"),
                 (1, "", "", "那台的 dcremote 跑不起來（結束碼 1）"),
                 (4, "", "dcremote history：讀不出來（ValueError: x）", "那台不給讀或讀不出來（結束碼 4：dcremote history：讀不出來（ValueError: x））"),

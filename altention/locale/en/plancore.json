@@ -1,0 +1,17 @@
+{
+ "plancore.bad_length": "Cannot read the length: {text!r}",
+ "plancore.at_format": "at must be written as HH:MM: {at!r}",
+ "plancore.offset_too_big": "offset must be smaller than every",
+ "plancore.every_no_cron": "every {every} cannot be written as cron",
+ "plancore.once_no_cron": "once cannot be written as cron",
+ "plancore.settings_only": "Only settings in {settings_file} whose at_least is a whole number are understood",
+ "plancore.matcher": " ({matcher})",
+ "plancore.not_used": "Not used: {detail}",
+ "plancore.instance_unusable": "A setting cannot be used: {unknown}; this item's current line is left as it is",
+ "plancore.cannot_write": "Cannot write this item: {error}",
+ "plancore.crontab_no_start": "crontab -l does not start ({error})",
+ "plancore.crontab_failed": "crontab -l failed ({error})",
+ "plancore.unreadable": "{path} cannot be read ({error})",
+ "plancore.not_object": "{path} is not a JSON object",
+ "plancore.exit_code": "exit code {returncode}"
+}

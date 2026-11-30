@@ -17,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # the engine
 from altention import testing  # noqa: E402
+from altention import text as alt_text  # noqa: E402
 from bot import archive, ask, events, routes, slash  # noqa: E402
 from tests import tmuxguard  # noqa: F401,E402  (no test reaches a real tmux server)
 
@@ -69,7 +70,8 @@ class Slash(unittest.TestCase):
             opts = ["%s: %s%s" % (a.arg, ast.unparse(a.annotation) if a.annotation else "?", "" if d is None else " = " + ast.unparse(d))
                     for a, d in zip(args, defaults)]
             rows.append("/%s(%s)\n" % (names[0], ", ".join(opts)))
-        rows += ["/%s() → %s\n" % (n, v[1]) for n, v in list(slash.PLAIN.items()) + list(slash.CLAUDE.items())]  # made in a loop
+        rows += ["/%s() → %s\n" % (n, v) for n, v in [(n, v[0]) for n, v in slash.PLAIN.items()] + list(slash.CLAUDE.items())]
+        # (made in a loop; v0.8.0 C-117 4b: the tables hold no description, it is in the table of words)
         testing.golden("discord/slash-commands", "".join(sorted(rows)), "§15.3", folder=HERE)
 
 
@@ -94,6 +96,16 @@ class CustomIds(unittest.TestCase):
         testing.golden("discord/custom-ids", "".join(f + "\n" for f in sorted(forms)), "§15.5", folder=HERE)
 
 
+def said(node):
+    """A topic as zh-TW words: written in the code, or alt_text.t("key") (i18n 3b', its zh-TW words)."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if (isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "t" and node.args
+            and isinstance(node.args[0], ast.Constant)):
+        return alt_text.lookup(node.args[0].value, "zh-TW")
+    return None
+
+
 class Topics(unittest.TestCase):
     def test_topics_and_names_matched_later(self):
         """§15.6: what is written and matched again later (an archived channel found again by its topic)."""
@@ -103,9 +115,9 @@ class Topics(unittest.TestCase):
             no_category = archive.topic_with("", {"from": None, "at": 1793000000})
             unknown = archive.topic_with("x", {"at": 1793000000})
         posts = tree("posts.py")
-        made = sorted(set(kw.value.value for c in ast.walk(posts) if isinstance(c, ast.Call)
+        made = sorted(set(said(kw.value) for c in ast.walk(posts) if isinstance(c, ast.Call)
                           and getattr(c.func, "attr", "") == "create_text_channel"
-                          for kw in c.keywords if kw.arg == "topic" and isinstance(kw.value, ast.Constant)))
+                          for kw in c.keywords if kw.arg == "topic" and said(kw.value)))
         got = {"attached (this machine)": routes.topic("lap", pane),
                "attached (another machine)": routes.topic("box", dict(pane, cwd="/w/them/proj")),
                "archived": archived, "archived, no category": no_category, "archived, category unknown": unknown,

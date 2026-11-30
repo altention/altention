@@ -1,0 +1,10 @@
+{
+ "dcinstall.venv_failed": "✗ The bot's Python environment (dcbot/.venv) cannot be made. On Debian/Ubuntu install python3-venv first (sudo apt install python3-venv), then run the installation again",
+ "dcinstall.stopped": "⚠ The supervisor was stopped by someone (state/stop), so it was not started; to start it, delete state/stop as dcbot/SUPERVISOR-RESCUE.md says",
+ "dcinstall.no_token": "⚠ There is no bot token yet ({path}), so the bot will not start: in your own terminal run {install} discord",
+ "dcinstall.installed": "✓ dcbot's code is installed (plugins.py apply writes the cron lines and hooks)",
+ "dcinstall.no_start": "(ALT_NO_START: the supervisor is not started)",
+ "dcinstall.started": "✓ The supervisor has started",
+ "dcinstall.stop_write_failed": "✗ state/stop cannot be written, so the bot was not stopped",
+ "dcinstall.uninstalled": "✓ dcbot has stopped (state/stop; plugins.py apply removes its two cron lines next)"
+}

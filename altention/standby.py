@@ -25,7 +25,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from altention import config, secret_store  # noqa: E402
+from altention import config, secret_store, text  # noqa: E402
 
 ROLE = "dcbot-standby"
 READY = True  # the manager's switch (11-08): False until the drill (design section 7) passed; the drill passed and the
@@ -116,7 +116,7 @@ def run_there(machine, command, value):
 def send_secret(machine, plugin_name, name, value):
     ok, said = run_there(machine, secret_command(machine, plugin_name, name), value)
     if not ok:
-        raise Failed("存不到 %s 上（%s）" % (machine, said or "連不上"))
+        raise Failed(text.t("standby.store_failed", machine=machine, why=said or text.t("standby.unreachable")))
 
 
 def instance_lock(inst, wait=60):
@@ -127,7 +127,7 @@ def instance_lock(inst, wait=60):
     r = subprocess.run(["git", "-C", inst, "rev-parse", "--absolute-git-dir"], capture_output=True, universal_newlines=True,
                        timeout=60)
     if r.returncode != 0:
-        raise Failed("實例不是 git repo")
+        raise Failed(text.t("standby.instance_not_git"))
     f = open(os.path.join(r.stdout.strip(), "altention-git.lock"), "a")
     until = time.time() + wait
     while True:
@@ -137,7 +137,7 @@ def instance_lock(inst, wait=60):
         except OSError:
             if time.time() > until:
                 f.close()
-                raise Failed("實例正在同步，%d 秒內拿不到它的鎖；過一下再試" % wait)
+                raise Failed(text.t("standby.instance_locked", wait=wait))
             time.sleep(1)
 
 
@@ -165,7 +165,7 @@ def set_role(machine, on, must_push=False):
         d = json.loads(before)
         m = (d.get("machines") or {}).get(machine)
         if m is None:
-            raise Failed("機器清單裡沒有 %s" % machine)
+            raise Failed(text.t("standby.not_listed", machine=machine))
         roles = m.setdefault("roles", [])
         changed = (ROLE in roles) != on
         if changed:
@@ -177,7 +177,7 @@ def set_role(machine, on, must_push=False):
                                                  timeout=60).stdout.strip():
         r = subprocess.run(git + ["push", "-q"], capture_output=True, universal_newlines=True, timeout=120)
         if r.returncode != 0 and must_push:  # (else the sync pushes it)
-            raise NotPushed("實例沒推出去（%s）" % ((r.stderr or r.stdout).strip()[-200:] or r.returncode))
+            raise NotPushed(text.t("standby.not_pushed", why=(r.stderr or r.stdout).strip()[-200:] or r.returncode))
     return changed
 
 
@@ -197,7 +197,7 @@ def write_role(path, d, before, git, machine, on):
         with open(path, "w", encoding="utf-8") as f:  # (put back: a role said failed must not be added after all)
             f.write(before)
         subprocess.run(git + ["reset", "-q", "--", "machines.json"], capture_output=True, timeout=60)
-        raise Failed("實例 commit 失敗：%s" % (r.stderr or r.stdout).strip()[:200])
+        raise Failed(text.t("standby.commit_failed", why=(r.stderr or r.stdout).strip()[:200]))
 
 
 def discord(method, path, body=None, token=None):
@@ -221,12 +221,12 @@ def make_webhook(token):
     try:
         found = [c for c in discord("GET", "/guilds/%s/channels" % guild, token=token) or [] if c.get("name") == name]
         if not found:
-            raise Failed("找不到通知頻道 #%s" % name)
+            raise Failed(text.t("standby.no_notify_channel", name=name))
         hooks = discord("GET", "/channels/%s/webhooks" % found[0]["id"], token=token) or []
         hook = next((h for h in hooks if h.get("name") == WEBHOOK_NAME and h.get("token")), None) or \
             discord("POST", "/channels/%s/webhooks" % found[0]["id"], {"name": WEBHOOK_NAME}, token=token)
     except urllib.error.HTTPError as e:
-        raise Failed("機器人建不了 webhook（Discord 回 %s；要「管理 Webhook」權限）" % e.code)
+        raise Failed(text.t("standby.webhook_denied", code=e.code))
     return "https://discord.com/api/webhooks/%s/%s" % (hook["id"], hook["token"])
 
 
@@ -243,26 +243,42 @@ def make_lease_channel(token):
         if any(c.get("name") == name and c.get("type") == 0 for c in chans):
             return False
         me = discord("GET", "/users/@me", token=token)["id"]
-        body = {"name": name, "type": 0, "topic": "機器人自己用來確定由哪台負責的頻道，不用理它。",
+        body = {"name": name, "type": 0, "topic": text.t("standby.lease_topic"),
                 "permission_overwrites": [{"id": str(guild), "type": 0, "deny": str(VIEW)},
                                           {"id": str(me), "type": 1, "allow": str(VIEW | SEND | HISTORY)}]}
-        cat = next((c for c in chans if c.get("type") == 4 and c.get("name") == system), None)
+        cats = [c for c in chans if c.get("type") == 4]
+        kept = str(system_id() or "")  # (the id the bot kept first; else by name, as the bot reads it: manager 11-23)
+        cat = next((c for c in cats if kept and str(c.get("id")) == kept), None) or \
+            next((c for c in cats if c.get("name") in system), None)
         if cat:
             body["parent_id"] = cat["id"]
         discord("POST", "/guilds/%s/channels" % guild, body, token=token)
     except urllib.error.HTTPError as e:
-        raise Failed("機器人建不了 #%s（Discord 回 %s；要「管理頻道」權限）" % (name, e.code))
+        raise Failed(text.t("standby.channel_denied", name=name, code=e.code))
     return True
 
 
 def bot_channel_names():
-    """(#bot-lease's name, the system category's) as the bot itself reads them (dcbot/bot/config.py channel_name: the
-    instance's dcbot.channels.*, else its env file, else the default): never two answers (#code-review-2 on 3a4e6b1)."""
+    """(#bot-lease's name, [the system category's names]) as the bot itself reads them (dcbot/bot/config.py
+    channel_name: the instance's dcbot.channels.*, else its env file, else the default): never two answers
+    (#code-review-2 on 3a4e6b1). The system category by its names: its own in the settings, else the default in
+    the installation's language, not another's (v0.8.0 C-117 4c, manager 11-23); its id, kept by the bot in its
+    state, is looked at first (system_id())."""
     dcbot = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dcbot")
     if dcbot not in sys.path:
         sys.path.insert(0, dcbot)
-    from bot import config as bot_config
-    return bot_config.LEASE_CHANNEL, bot_config.SYSTEM_CATEGORY
+    from bot import categories, config as bot_config
+    return bot_config.LEASE_CHANNEL, categories.names("system")
+
+
+def system_id():
+    """The system category's id the bot kept (state/categories.json, taken over with the rest of its state), or
+    None. Only read here: the bot keeps it."""
+    dcbot = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dcbot")
+    if dcbot not in sys.path:
+        sys.path.insert(0, dcbot)
+    from bot import categories
+    return categories.kept().get("system")
 
 
 def restart_bot():
@@ -274,7 +290,6 @@ def restart_bot():
 
 
 def test_webhook(url, primary, machine):
-    from altention import text
     req = urllib.request.Request(url, method="POST", headers={"Content-Type": "application/json", "User-Agent": "altention"},
                                  data=json.dumps({"content": text.t("standby.webhook_test", primary=primary, standby=machine),
                                                   "allowed_mentions": {"parse": []}}).encode())
@@ -300,7 +315,6 @@ def setup(machine, mode, out=None, steps=None):
     order (manager on 2956b55): that machine's engine brought up to date (apply: an older one refuses --via setup);
     the secret (the token, or the webhook) handed over; only once it is there, the role; apply again; #bot-lease made
     or found; the bot here restarted so its lease starts. A secret not handed over adds no role."""
-    from altention import text
     out = out or sys.stdout
     steps = steps or {}
     if not ready():
@@ -368,7 +382,7 @@ def owner_clear(machine):
         said = json.loads(said.splitlines()[-1]).get("error") or said
     except (ValueError, IndexError, AttributeError):
         pass
-    return False, said[-200:] or "沒有回應"
+    return False, said[-200:] or text.t("standby.no_answer")
 
 
 def remove(machine, out=None, steps=None):
@@ -377,7 +391,6 @@ def remove(machine, out=None, steps=None):
     is done. The list not pushed, or that machine not applied: stops there, no record cleared, no restart (it still
     has the role and its cron: this bot keeps the lease; #code-review on 0f2b2351), said with the command to run
     again. A record not cleared afterwards is said with what to do, the restart done all the same. 0, or 1."""
-    from altention import text
     out = out or sys.stdout
     steps = steps or {}
     here, primary = config.this_machine(), config.bot_machine()[0]
@@ -402,7 +415,7 @@ def remove(machine, out=None, steps=None):
     left = [n for n, x in (config.inventory().get("machines") or {}).items()
             if n != machine and ROLE in ((x or {}).get("roles") or [])]
     if left:  # (another standby still there: owner-clear refuses, and its fencing must stay)
-        out.write(text.t("standby.clear_others", others="、".join(sorted(left))) + "\n")
+        out.write(text.t("standby.clear_others", others=text.items(sorted(left))) + "\n")
     else:
         for name in (primary, machine):
             ok, why = (steps.get("owner_clear") or owner_clear)(name)
@@ -417,7 +430,6 @@ def remove(machine, out=None, steps=None):
 
 
 def main(argv):
-    from altention import text
     if argv[:1] == ["status"]:
         if not ready():
             print(text.t("standby.not_ready"))
@@ -427,7 +439,7 @@ def main(argv):
             print(json.dumps([{"machine": n, "standby": s} for n, s in rows], ensure_ascii=False))
         else:
             for n, s in rows:
-                print("%s%s" % (n, "（備援）" if s else ""))
+                print("%s%s" % (n, text.t("standby.status_mark") if s else ""))
         return 0
     if argv[:1] == ["setup"] and len(argv) == 3 and argv[2] in ("auto", "notify"):
         try:

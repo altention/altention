@@ -1,0 +1,10 @@
+{
+ "transcripts.bad_id": "對話 id 不對（{sid!r}）",
+ "transcripts.no_record": "找不到這個對話的紀錄（{record}）",
+ "transcripts.unexpected_file": "紀錄裡有不該有的檔案：{name!r}",
+ "transcripts.not_regular": "紀錄的 {name} 不是一般檔案",
+ "transcripts.link_or_special": "紀錄裡有連結或特殊檔案：{name!r}",
+ "transcripts.unreadable": "紀錄讀不出來（{error}）",
+ "transcripts.wrong_size": "{name} 的大小不對（{got:d}，應該是 {size:d}）",
+ "transcripts.no_jsonl": "紀錄裡沒有 {sid}.jsonl"
+}

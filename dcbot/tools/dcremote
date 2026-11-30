@@ -33,10 +33,16 @@ machine's own engine (dcbot/state/). The bot reaches it over SSH:
   dcremote tmux-at ID               the {"socket", "pane"} the ID names, checked as tmux-read checks it (--attach)
   dcremote tmux-send ID             type into that pane (bot/tmuxsend.py: checked, written to #audit, checked again);
                                     what to type as JSON on stdin {"text" | "keys", "enter", "caller", "reason"}
-  dcremote move-probe PANE_PID     C-201 2c2: {"shell", "argv", "daemon"} of a pane's processes here (bot/transcripts.py)
+  dcremote move-probe PANE_PID     C-201 2c2: {"shell", "argv", "daemon", "wrapper", "env"} of a pane's processes here (bot/transcripts.py)
   dcremote transcript-out FOLDER ID the record of conversation ID opened in FOLDER, as one line of base64 (gzip tar)
   dcremote transcript-size FOLDER ID  {"bytes"}: the size of what transcript-out would carry (record and its folder)
   dcremote transcript-in FOLDER ID  write that record (stdin) as ID's in FOLDER: JSON {"files", "kept"} or {"error"}
+  dcremote transcript-send FOLDER ID  that record as a gzip tar stream on stdout (a refusal: "ALT-ERROR {json}" on
+                                    stderr, exit 3); transcript-out/-in are for a bot of an older version
+  dcremote transcript-take FOLDER ID  write the stream on stdin as ID's in FOLDER (a temporary folder, renamed when
+                                    all is there; removed when it breaks off or is told to end): as transcript-in
+  dcremote transcript-free FOLDER   {"bytes"}: free room where a record opened in FOLDER would be written ({"bytes":
+                                    null} when not known)
   dcremote claude-at PID            1 when Claude Code runs as process PID or under it in its terminal's foreground
                                     (by the command lines), 0 when not, ? when that cannot be told
   dcremote pid-under TOP PID         1 when process PID is process TOP or one under it and no shell, 0 when not
@@ -54,7 +60,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from bot import attachcore, envfile, events, filecore, routecore, termrc, tmuxio, tmuxref  # noqa: E402  (these import nothing outside the standard library)
+from bot import attachcore, envfile, events, filecore, routecore, termrc, tmuxio, tmuxref, wordscore  # noqa: E402  (these import nothing outside the standard library)
 from altention.connectors.claude_code import sessions as cc_sessions  # noqa: E402
 from altention.connectors.claude_code import transcript as cc_transcript  # noqa: E402
 from altention.connectors.claude_code import hooks as cc_hooks  # noqa: E402  (after bot: it puts the engine on the path)
@@ -242,7 +248,7 @@ def backfill(pane_id, tmux_session, socket=""):
 def refuse(why):
     """Exit code 3: asked for what this command does not give; 4: it could not be read (turn()). (1 is "no such
     command": what a dcremote of before this one answers, and the bot takes for a machine a step behind.)"""
-    sys.stderr.write("dcremote：%s\n" % why)
+    sys.stderr.write(wordscore.t("dcremote.refused", why=why) + "\n")
     sys.exit(3)
 
 
@@ -253,18 +259,18 @@ def turn(path, start, own):
     a file for whoever can run it."""
     real = cc_transcript.own(path, cc_sessions.config_dir())
     if not real:
-        refuse("不是這台 Claude Code 的對話檔，不讀")
+        refuse(wordscore.t("dcremote.not_a_transcript"))
     try:
         start = int(start)
     except ValueError:
         start = -1
     if start < 0:
-        refuse("起點不是數字")
+        refuse(wordscore.t("dcremote.start_not_number"))
     try:
         items = cc_transcript.turn(real, start, cc_transcript.turn_end(real, start, own or None))
         out = json.dumps(None if items is None else cc_transcript.slim(items), ensure_ascii=False)
     except Exception as e:  # not exit code 1 with a traceback: that is what "no such command" looks like to the bot
-        sys.stderr.write("dcremote turn：讀不出來（%s: %s）\n" % (type(e).__name__, e))
+        sys.stderr.write(wordscore.t("dcremote.unreadable", command="turn", error_type=type(e).__name__, error=e) + "\n")
         sys.exit(4)
     print(out)
 
@@ -277,7 +283,7 @@ def replies(cwd, session_id, since):
     try:
         out = cc_transcript.replies_since(real, since) if real and os.path.isfile(real) else []
     except Exception as e:  # (as turn(): never exit code 1 with a traceback)
-        sys.stderr.write("dcremote replies：讀不出來（%s: %s）\n" % (type(e).__name__, e))
+        sys.stderr.write(wordscore.t("dcremote.unreadable", command="replies", error_type=type(e).__name__, error=e) + "\n")
         sys.exit(4)
     print(json.dumps(out, ensure_ascii=False))
 
@@ -289,13 +295,13 @@ def history(path, session_id=""):
     when the file is gone. Only read, and only a transcript of Claude Code's own; the same exit codes as turn()."""
     real = cc_transcript.own(path, cc_sessions.config_dir())
     if not real:
-        refuse("不是這台 Claude Code 的對話檔，不讀")
+        refuse(wordscore.t("dcremote.not_a_transcript"))
     try:
         rows = cc_sessions.turns(real, None, None) if os.path.isfile(real) else None
         out = json.dumps(None if rows is None else {"session_id": session_id or os.path.basename(real)[:-len(".jsonl")], "turns": rows},
                          ensure_ascii=False)
     except Exception as e:  # (as turn(): never exit code 1 with a traceback)
-        sys.stderr.write("dcremote history：讀不出來（%s: %s）\n" % (type(e).__name__, e))
+        sys.stderr.write(wordscore.t("dcremote.unreadable", command="history", error_type=type(e).__name__, error=e) + "\n")
         sys.exit(4)
     print(out)
 
@@ -312,10 +318,10 @@ def sessions(folder, ref=""):
     null. Only read, and only what lies in Claude Code's own folder for that directory; a directory that is not
     there is refused (3), a read that fails is 4, as turn() and history()."""
     if not folder.strip():  # (abspath("") is wherever this was started from: nobody asked for that folder)
-        refuse("沒有這個資料夾，不列")
+        refuse(wordscore.t("dcremote.no_folder"))
     folder = os.path.abspath(os.path.expanduser(folder))
     if not os.path.isdir(folder):
-        refuse("沒有這個資料夾，不列")
+        refuse(wordscore.t("dcremote.no_folder"))
 
     def told(s):
         cut = lambda text, n: text if len(text) <= n else text[:n] + "…"  # noqa: E731
@@ -329,7 +335,7 @@ def sessions(folder, ref=""):
         else:
             out = json.dumps([told(s) for s in cc_sessions.recent(folder, SESSIONS)], ensure_ascii=False)
     except Exception as e:  # (as turn(): never exit code 1 with a traceback)
-        sys.stderr.write("dcremote sessions：讀不出來（%s: %s）\n" % (type(e).__name__, e))
+        sys.stderr.write(wordscore.t("dcremote.unreadable", command="sessions", error_type=type(e).__name__, error=e) + "\n")
         sys.exit(4)
     print(out)
 
@@ -343,18 +349,18 @@ def part(path, start, own, item, field, offset, limit="10000"):
     item or field. Only read."""
     real = cc_transcript.own(path, cc_sessions.config_dir())
     if not real:
-        refuse("不是這台 Claude Code 的對話檔，不讀")
+        refuse(wordscore.t("dcremote.not_a_transcript"))
     try:
         start, item, offset, limit = int(start), int(item), int(offset), int(limit)
     except ValueError:
         start = -1
     if start < 0 or item < 0 or offset < 0 or limit < 0:
-        refuse("起點、第幾項、位置、長度要是不小於零的數字")
+        refuse(wordscore.t("dcremote.part_numbers"))
     try:
         items = cc_transcript.turn(real, start, cc_transcript.turn_end(real, start, own or None))
         out = json.dumps(None if items is None else cc_transcript.piece(items, item, field, offset, min(limit, PART_MAX)), ensure_ascii=False)
     except Exception as e:  # (as turn(): never exit code 1 with a traceback)
-        sys.stderr.write("dcremote part：讀不出來（%s: %s）\n" % (type(e).__name__, e))
+        sys.stderr.write(wordscore.t("dcremote.unreadable", command="part", error_type=type(e).__name__, error=e) + "\n")
         sys.exit(4)
     print(out)
 
@@ -367,7 +373,7 @@ def attach(channel, message, attachment, name):
     try:
         path = attachcore.store(root, channel, message, attachment, name, base64.b64decode(sys.stdin.read(), validate=True))
     except (ValueError, OSError) as e:
-        sys.stderr.write("dcremote attach：沒有存（%s）\n" % e)
+        sys.stderr.write(wordscore.t("dcremote.attach_not_saved", error=e) + "\n")
         sys.exit(2)
     attachcore.prune(root)
     print(path)
@@ -380,8 +386,8 @@ def tmux_list(machine):
                      ensure_ascii=False))
 
 
-TMUX_COMMANDS = {"tmux-list": "機器名", "tmux-read": "識別碼", "tmux-at": "識別碼", "claude-at": "行程編號",
-                 "tmux-send": "識別碼"}
+TMUX_COMMANDS = {"tmux-list": "dcremote.arg_machine", "tmux-read": "dcremote.arg_id", "tmux-at": "dcremote.arg_id",
+                 "claude-at": "dcremote.arg_pid", "tmux-send": "dcremote.arg_id"}  # the key of what each one needs
 
 
 def tmux_ref(text):
@@ -398,7 +404,7 @@ def tmux_read(text, lines):
     try:
         lines = int(lines)
     except ValueError:
-        print(json.dumps({"error": "行數要是數字：%s" % lines, "code": 2}, ensure_ascii=False))
+        print(json.dumps({"error": wordscore.t("dcremote.lines_not_number", lines=lines), "code": 2}, ensure_ascii=False))
         sys.exit(2)
     out = tmuxref.read(ref, lines)
     print(json.dumps(out, ensure_ascii=False))
@@ -410,8 +416,8 @@ def tmux_at(text):
     ref = tmux_ref(text)
     path, now = tmuxref.at(ref)
     if now is None or (ref.get("pane_id") and ref["pane_id"] != now):
-        print(json.dumps({"error": "那個位置沒有窗格" if now is None else "那個位置現在是窗格 %s，不是 %s：請重新 list" % (now, ref["pane_id"]),
-                          "code": 3}, ensure_ascii=False))
+        print(json.dumps({"error": wordscore.t("dcremote.no_pane") if now is None else
+                          wordscore.t("dcremote.other_pane", now=now, pane_id=ref["pane_id"]), "code": 3}, ensure_ascii=False))
         sys.exit(3)
     print(json.dumps({"socket": path, "pane": now}))
 
@@ -441,7 +447,7 @@ def audit_nowait(line):
 
 def tmux_send(text):
     """C-92 b-1: type into the pane the ID names (bot/tmuxsend.py), what to type as JSON on stdin: {"text" or
-    "keys", "enter", "caller", "reason"}. Prints {"sent", "pane"} or {"error", "code"}, exits with the code."""
+    "keys", "enter", "caller", "reason", "clear"}. Prints {"sent", "pane"} or {"error", "code"}, exits with the code."""
     from bot import tmuxsend
     from altention.connectors.claude_code import process, screen, typist
     ref = tmux_ref(text)
@@ -450,13 +456,14 @@ def tmux_send(text):
         if not isinstance(asked, dict):
             raise ValueError
     except ValueError:
-        print(json.dumps({"error": "stdin 要是 JSON 物件", "code": 2}, ensure_ascii=False))
+        print(json.dumps({"error": wordscore.t("dcremote.stdin_not_object"), "code": 2}, ensure_ascii=False))
         sys.exit(2)
     out = tmuxsend.send(ref, text, asked.get("text"), asked.get("keys") or [], bool(asked.get("enter")),
                         str(asked.get("caller") or ""), str(asked.get("reason") or ""), audit=audit_here, audit_later=audit_nowait,
                         is_claude=lambda c, pid: process.Lazy()(c, pid),  # read anew at each look
                         pane_state=screen.pane_state, pace=(typist.TYPE_CHUNK, typist.TYPE_PAUSE),
-                        box_text=tmuxsend.box_check(screen))
+                        box_text=tmuxsend.box_check(screen),
+                        clear=bool(asked.get("clear")), box_read=screen.input_text)  # (--keys C-u --why: manager 11-21)
     print(json.dumps(out, ensure_ascii=False))
     if "error" in out:
         sys.exit(out["code"])
@@ -469,7 +476,7 @@ def attachdir(channel):
     try:
         print(attachcore.folder(os.path.join(STATE, "attachments"), channel))
     except (ValueError, OSError) as e:
-        sys.stderr.write("dcremote attachdir：沒有建（%s）\n" % e)
+        sys.stderr.write(wordscore.t("dcremote.attachdir_not_made", error=e) + "\n")
         sys.exit(2)
 
 
@@ -537,6 +544,29 @@ def spool_in(items):
     return n
 
 
+def transcript_stream(command, folder, sid):
+    """transcript-send, transcript-take (bot/transcripts.py, manager 11-21): a record moved as a stream, never whole in
+    memory. Taking, a hangup or a signal to end raises SystemExit, so that the temporary folder goes (`finally`)."""
+    import signal
+    from bot import transcripts
+
+    def end(signum, frame):
+        raise SystemExit(128 + signum)
+    try:
+        if command == "transcript-send":
+            transcripts.pack_stream(folder, sid, sys.stdout.buffer)
+            return
+        for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+            signal.signal(signum, end)
+        print(json.dumps(transcripts.unpack_stream(sys.stdin.buffer, folder, sid)))
+    except transcripts.Refused as e:
+        if command == "transcript-send":  # (stdout is the stream)
+            print("ALT-ERROR " + json.dumps({"error": str(e)}, ensure_ascii=False), file=sys.stderr)
+        else:
+            print(json.dumps({"error": str(e)}, ensure_ascii=False))
+        sys.exit(3)
+
+
 def main(argv):
     # this tool has no tmux server of a bot's: it reads the owner's, and leaves alone that of a bot installed here
     tmuxio.configure(socket=None, skip=(envfile.bot_server(),))
@@ -557,7 +587,7 @@ def main(argv):
     elif argv[0] == "owner-clear":  # C-163: the standby taken out of the list: no epoch to remember (doctor says when)
         from altention import config as engine_config
         if any("dcbot-standby" in ((m or {}).get("roles") or []) for m in engine_config.machines().values()):
-            print(json.dumps({"cleared": False, "error": "這邊還開著備援，不能清。要清就先在機器清單拿掉 dcbot-standby 角色。"},
+            print(json.dumps({"cleared": False, "error": wordscore.t("dcremote.standby_on")},
                              ensure_ascii=False))  # (the fencing would be
             sys.exit(2)  # gone here while a standby can still take over: #code-review-2 on f68f24b, manager)
         try:
@@ -609,6 +639,11 @@ def main(argv):
     elif argv[0] == "move-probe" and len(argv) >= 2:
         from bot import transcripts
         print(json.dumps(transcripts.probe(argv[1])))
+    elif argv[0] == "transcript-free" and len(argv) >= 2:
+        from bot import transcripts
+        print(json.dumps({"bytes": transcripts.free(os.path.abspath(os.path.expanduser(argv[1])))}))
+    elif argv[0] in ("transcript-send", "transcript-take") and len(argv) >= 3:
+        transcript_stream(argv[0], os.path.abspath(os.path.expanduser(argv[1])), argv[2])
     elif argv[0] in ("transcript-out", "transcript-in", "transcript-size") and len(argv) >= 3:
         from bot import transcripts
         folder = os.path.abspath(os.path.expanduser(argv[1]))
@@ -627,7 +662,7 @@ def main(argv):
     elif argv[0] == "attach" and len(argv) >= 5:
         attach(*argv[1:5])
     elif argv[0] in TMUX_COMMANDS and len(argv) < 2:  # a word missing: exit 2, so that 1 means only "too old"
-        print(json.dumps({"error": "%s 要給%s" % (argv[0], TMUX_COMMANDS[argv[0]]), "code": 2}, ensure_ascii=False))
+        print(json.dumps({"error": wordscore.t("dcremote.needs_arg", command=argv[0], what=wordscore.t(TMUX_COMMANDS[argv[0]])), "code": 2}, ensure_ascii=False))
         sys.exit(2)
     elif argv[0] == "tmux-list" and len(argv) >= 2:
         tmux_list(argv[1])
@@ -656,8 +691,9 @@ def main(argv):
         part(*argv[1:8])
     elif argv[0] == "backfill":
         backfill(argv[1], argv[2] if len(argv) > 2 else "", argv[3] if len(argv) > 3 else "")
-    else:
-        sys.exit("dcremote：不認得 %s" % argv[0])
+    else:  # (the last line for a program, C-117 2a: an older dcremote wrote only "dcremote：不認得 <command>")
+        print("dcremote: unknown command %s\nALT-UNKNOWN-COMMAND %s" % (argv[0], argv[0]), file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

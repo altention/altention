@@ -1,0 +1,13 @@
+{
+ "catchup.not_done": "-# ⏸️ オフラインの間に届いた{command}は実行していません。必要ならもう一度送ってください。",
+ "catchup.not_done_many.one": "-# ⏸️ オフラインの間に届いた{n:d}件は実行していません。必要ならもう一度送ってください：{listed}",
+ "catchup.not_done_many.other": "-# ⏸️ オフラインの間に届いた{n:d}件は実行していません。必要ならもう一度送ってください：{listed}",
+ "catchup.stale.one": "-# ⚠️ ボットがオフラインの間にここで送った{n:d}件のメッセージは{minutes:d}分以上たっているため、Claudeに渡していません。必要なら送り直してください：{links}",
+ "catchup.stale.other": "-# ⚠️ ボットがオフラインの間にここで送った{n:d}件のメッセージは{minutes:d}分以上たっているため、Claudeに渡していません。必要なら送り直してください：{links}",
+ "catchup.replaying.one": "-# 🔁 ボットの再起動中に送られた{n:d}件のメッセージを送ります",
+ "catchup.replaying.other": "-# 🔁 ボットの再起動中に送られた{n:d}件のメッセージを送ります",
+ "catchup.audit_not_run.one": "（うち{n:d}件はコマンドのため実行していません：{commands}）",
+ "catchup.audit_not_run.other": "（うち{n:d}件はコマンドのため実行していません：{commands}）",
+ "catchup.audit.one": "再起動後、オフラインの間のメッセージを{n:d}件見つけました{not_run}",
+ "catchup.audit.other": "再起動後、オフラインの間のメッセージを{n:d}件見つけました{not_run}"
+}

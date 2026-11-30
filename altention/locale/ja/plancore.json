@@ -1,0 +1,17 @@
+{
+ "plancore.bad_length": "長さが読めません：{text!r}",
+ "plancore.at_format": "atはHH:MMの形で書きます：{at!r}",
+ "plancore.offset_too_big": "offsetはeveryより小さくします",
+ "plancore.every_no_cron": "every {every}はcronで書けません",
+ "plancore.once_no_cron": "onceはcronで書けません",
+ "plancore.settings_only": "{settings_file}の中でat_leastが整数の設定だけを認めます",
+ "plancore.matcher": "（{matcher}）",
+ "plancore.not_used": "使いません：{detail}",
+ "plancore.instance_unusable": "設定が使えません：{unknown}。この項目の今の行はそのままにします",
+ "plancore.cannot_write": "この項目を書き出せません：{error}",
+ "plancore.crontab_no_start": "crontab -lを起動できません（{error}）",
+ "plancore.crontab_failed": "crontab -lに失敗しました（{error}）",
+ "plancore.unreadable": "{path}を読めません（{error}）",
+ "plancore.not_object": "{path}はJSONオブジェクトではありません",
+ "plancore.exit_code": "終了コード{returncode}"
+}

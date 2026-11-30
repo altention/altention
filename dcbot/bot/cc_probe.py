@@ -16,24 +16,34 @@ The session it made is removed by its own transcript path afterwards; the folder
 import asyncio
 import json
 import os
+import re
 import secrets
 import shutil
 import time
 
 from altention import background
+from altention import text as alt_text
 from altention.connectors.claude_code import launch as cc_launch
 from altention.connectors.claude_code import screen
 from altention.connectors.claude_code import sessions as cc_sessions
 
 from . import cc_health, config, tmuxio
+from .childwait import reap
 
 PROBE = "probe"            # the DCBOT_CHANNEL of its events
 SESSION = "cc-probe"       # its tmux session, on the bot's own server
 MODEL = "haiku"
 START_SECS = 90
 REPLY_SECS = 180
-STEPS = {1: "開不起來，或畫面上找不到輸入框", 2: "送出的話沒有得到回覆", 3: "回覆之後畫面上找不到輸入框",
-         4: "接回剛才的對話之後，答不出剛才說過的話"}  # (said to the owner: plain words, #release 11-07)
+# The reason of each step, when nothing more particular is known: (kind, words). A kind is the same in every language
+# (cc_watch compares the kinds of two failures); the words are looked up when said (plain words, #release 11-07).
+STEPS = {1: ("no_box", "cc_probe.step_no_box"), 2: ("no_reply", "cc_probe.step_no_reply"),
+         3: ("no_box", "cc_probe.step_no_box_after"), 4: ("forgot", "cc_probe.step_forgot")}
+WORD = re.compile(r"\bw[0-9a-f]{6}\b")  # the word step 2 asks it to remember (cc_drill's fake API looks for it)
+
+
+def new_word():
+    return "w" + secrets.token_hex(3)
 
 
 def folder():
@@ -68,19 +78,23 @@ class Probe(object):
                                    DISABLE_AUTOUPDATER="1"))  # (an older version probed must not install the new one)
 
     async def opened(self, binary, permission, resume):
+        """Open it (`resume`: the conversation to go on with) until its prompt box shows: None, or (kind, words) of
+        why not."""
         await tmuxio.kill(SESSION)
         os.makedirs(attachments(), exist_ok=True)  # a folder handed as a channel's attachments folder is (in the
         # engine's repository, as theirs: a question about trusting it fails the probe as it would stop a channel)
-        argv = cc_launch.command(binary, "這是 altention 機器人的自動檢查，不是使用者的對話。", MODEL, permission,
+        argv = cc_launch.command(binary, alt_text.t("cc_probe.launch_note"), MODEL, permission,
                                  settings=self.settings_file, resume=resume, dirs=[attachments()])
         if not await tmuxio.start(SESSION, folder(), argv, self.env()):
-            return "tmux 開不起視窗"
+            return "no_window", alt_text.t("cc_probe.no_window")
         t0 = time.time()
         while time.time() - t0 < START_SECS:
             end = await tmuxio.ended(SESSION)
             if end:
-                return "Claude Code 一開就結束了（%s）" % (("結束碼 %s" % end["status"]) if end["status"] else
-                                                       ("訊號 %s" % end["signal"]) if end["signal"] else "原因不明")
+                how = (alt_text.t("cc_probe.end_status", status=end["status"]) if end["status"] else
+                       alt_text.t("cc_probe.end_signal", signal=end["signal"]) if end["signal"] else
+                       alt_text.t("cc_probe.end_unknown"))
+                return "ended", alt_text.t("cc_probe.ended", how=how)
             view = await tmuxio.raw_screen(SESSION)
             key = screen.startup_key(view)
             if key:
@@ -88,7 +102,7 @@ class Probe(object):
             elif screen.has_prompt(view):
                 return None
             await asyncio.sleep(0.5)
-        return "等了 %d 秒，畫面上一直找不到輸入框" % START_SECS
+        return "no_box", alt_text.t("cc_probe.no_box_timeout", start_secs=START_SECS)
 
     async def ask(self, text):
         self.stopped, self.said = asyncio.Event(), ""
@@ -109,7 +123,8 @@ class Probe(object):
 
     async def run(self, binary):
         """Probe the Claude Code file `binary`: {"ok": bool, "step": 1-4 (the one that failed), "why": words,
-        "screen": what the pane showed then}; {"ok": None, "why": …} when it could not be run at all (no permission
+        "kind": the kind of reason, the same in every language (STEPS, opened()), "screen": what the pane showed
+        then}; {"ok": None, "why": …} when it could not be run at all (no permission
         mode set: nothing is opened without one, C-121)."""
         async with self.lock:
             try:
@@ -120,7 +135,7 @@ class Probe(object):
             os.makedirs(folder(), exist_ok=True)
             self.session_id = self.transcript = None
             cc_health.note_probe_session(SESSION)
-            word = "w" + secrets.token_hex(3)
+            word = new_word()
             try:
                 return await self.steps(binary, permission, word)
             finally:
@@ -129,24 +144,25 @@ class Probe(object):
                 cc_health.note_probe_session(None)
 
     async def steps(self, binary, permission, word):
-        def failed(step, why, view=""):
-            return {"ok": False, "step": step, "why": why or STEPS[step], "screen": view}
-        why = await self.opened(binary, permission, None)
-        if why:
-            return failed(1, why, await self.screen_now())
-        if not await self.ask("[altention 探測，可忽略] 請只回 ok，並記住這個字：%s" % word):
-            return failed(2, None, await self.screen_now())
+        def failed(step, reason=None, view=""):
+            kind, why = reason or (STEPS[step][0], alt_text.t(STEPS[step][1]))
+            return {"ok": False, "step": step, "kind": kind, "why": why, "screen": view}
+        reason = await self.opened(binary, permission, None)
+        if reason:
+            return failed(1, reason, await self.screen_now())
+        if not await self.ask(alt_text.t("cc_probe.ask_remember", word=word)):
+            return failed(2, view=await self.screen_now())
         await asyncio.sleep(1)
         view = await self.screen_now()
         if not screen.has_prompt(view):
-            return failed(3, None, view)
+            return failed(3, view=view)
         if not self.session_id:
-            return failed(4, "不知道剛才那個對話的編號")
-        why = await self.opened(binary, permission, self.session_id)
-        if why:
-            return failed(4, "接回剛才的對話時" + why, await self.screen_now())
-        if not await self.ask("[altention 探測，可忽略] 剛才要你記住的字是什麼？只回那個字。") or word not in self.said:
-            return failed(4, None, await self.screen_now())
+            return failed(4, ("no_session", alt_text.t("cc_probe.no_session")))
+        reason = await self.opened(binary, permission, self.session_id)
+        if reason:
+            return failed(4, (reason[0], alt_text.t("cc_probe.on_resume", why=reason[1])), await self.screen_now())
+        if not await self.ask(alt_text.t("cc_probe.ask_word")) or word not in self.said:
+            return failed(4, view=await self.screen_now())
         return {"ok": True}
 
     async def print_check(self, binary):
@@ -167,13 +183,12 @@ class Probe(object):
                 proc = await asyncio.create_subprocess_exec(
                     *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                     cwd=folder(), env=dict(os.environ, **self.env()))  # (this process's environment, and the probe's marks)
-                out, err = await asyncio.wait_for(proc.communicate("[altention 探測，可忽略] 請只回 ok".encode()), REPLY_SECS)
+                out, err = await asyncio.wait_for(proc.communicate(alt_text.t("cc_probe.ask_ok").encode()), REPLY_SECS)
             except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
-                return {"ok": False, "why": "等了 %d 秒沒有回覆" % REPLY_SECS}
+                await reap(proc)
+                return {"ok": False, "why": alt_text.t("cc_probe.reply_timeout", reply_secs=REPLY_SECS)}
             except OSError as e:
-                return {"ok": False, "why": "跑不起來（%s）" % e}
+                return {"ok": False, "why": alt_text.t("cc_probe.cannot_run", error=e)}
             finally:
                 for _ in range(20):  # its hooks' events name its conversation file (the pump hands them here)
                     if self.transcript:
@@ -187,7 +202,7 @@ class Probe(object):
                     continue
                 if isinstance(ev, dict) and ev.get("type") == "result" and not ev.get("is_error"):
                     return {"ok": True}
-            why = cc_health.tail(err.decode("utf-8", "replace"), 3) or "沒有拿到結果（結束碼 %s）" % proc.returncode
+            why = cc_health.tail(err.decode("utf-8", "replace"), 3) or alt_text.t("cc_probe.no_result", returncode=proc.returncode)
             return {"ok": False, "why": why}
 
     async def text_check(self, binary):
@@ -205,13 +220,12 @@ class Probe(object):
                 proc = await asyncio.create_subprocess_exec(
                     *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                     cwd=folder(), env=dict(os.environ, **self.env()))  # (this process's environment, and the probe's marks)
-                out, err = await asyncio.wait_for(proc.communicate("[altention 探測，可忽略] 請只回 ok".encode()), REPLY_SECS)
+                out, err = await asyncio.wait_for(proc.communicate(alt_text.t("cc_probe.ask_ok").encode()), REPLY_SECS)
             except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
-                return {"ok": False, "why": "等了 %d 秒沒有回覆" % REPLY_SECS}
+                await reap(proc)
+                return {"ok": False, "why": alt_text.t("cc_probe.reply_timeout", reply_secs=REPLY_SECS)}
             except OSError as e:
-                return {"ok": False, "why": "跑不起來（%s）" % e}
+                return {"ok": False, "why": alt_text.t("cc_probe.cannot_run", error=e)}
             finally:
                 for _ in range(20):
                     if self.transcript:
@@ -220,7 +234,7 @@ class Probe(object):
                 self.forget_session()
             if proc.returncode == 0 and out.strip():
                 return {"ok": True}
-            return {"ok": False, "why": cc_health.tail(err.decode("utf-8", "replace"), 3) or "沒有輸出（結束碼 %s）" % proc.returncode}
+            return {"ok": False, "why": cc_health.tail(err.decode("utf-8", "replace"), 3) or alt_text.t("cc_probe.no_output", returncode=proc.returncode)}
 
     def forget_session(self):
         """Remove the probe's conversation file: only the one its own events named, and only where Claude Code

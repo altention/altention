@@ -1,0 +1,5 @@
+{
+ "claude_bridge.timed_out": "{turn_timeout:d}秒を超えたため中止しました",
+ "claude_bridge.stopped": "中止されました",
+ "claude_bridge.no_reply": "Claudeから応答がありません（rc={returncode}）"
+}

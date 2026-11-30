@@ -1,0 +1,10 @@
+{
+ "sources.not_object": "不是一個物件",
+ "sources.not_text": "{field} 要是一段字",
+ "sources.too_long": "{field} 超過 {max_words:d} 字",
+ "sources.lang": "lang 只能是英數字、+、-（最多 20 字）",
+ "sources.source_not_text": "source 要是一段字",
+ "sources.source_too_big": "source 超過 {kb:d} KB",
+ "sources.unreadable": "讀不懂 {file}（{name}）",
+ "sources.in_file": "{file}：{why}"
+}

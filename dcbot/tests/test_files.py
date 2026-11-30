@@ -17,6 +17,24 @@ from bot import filecore, files
 from tests import tmuxguard  # noqa: F401,E402  (no test reaches a real tmux server)
 
 
+class LoadedByPath(unittest.TestCase):
+    def test_filecore_loads_by_its_path_on_its_own(self):
+        """files.guard (docs/plugins/interfaces.md) is filecore.blocked(), which an outside plugin loads by the file's
+        path with no package around it (#activity-manager 12-01: `from . import wordscore` broke that in d8dab70c)."""
+        path = os.path.join(os.path.dirname(os.path.abspath(filecore.__file__)), "filecore.py")
+        code = ("import importlib.util, sys\n"
+                "spec = importlib.util.spec_from_file_location('fc_alone', sys.argv[1])\n"
+                "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+                "print(m.blocked('/proc/self/environ'), m.blocked(sys.argv[2]))\n"
+                "print(m.op({'op': 'list', 'path': sys.argv[2] + '/nowhere'}).get('code'))\n")
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        out = subprocess.run([_sys.executable, "-I", "-c", code, path, home], cwd=home, capture_output=True, text=True,
+                             env={"HOME": home, "PATH": os.environ.get("PATH", "")}, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.split(), ["True", "False", "folder.not_found"])
+
+
 class Core(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -31,6 +49,24 @@ class Core(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.dir)
+
+    def test_the_errors_a_program_acts_on_have_a_code(self):
+        """C-117 2a (agreed with #activity-manager 11-20; dcremote.files 2): a program reads "code", not the words."""
+        gone, nofolder = os.path.join(self.dir, "gone.txt"), os.path.join(self.dir, "nofolder")
+        for req, code in (({"op": "read", "path": gone}, "file.not_found"), ({"op": "raw", "path": gone}, "file.not_found"),
+                          ({"op": "raw", "path": gone, "offset": 0, "length": 5}, "file.not_found"),
+                          ({"op": "list", "path": nofolder}, "folder.not_found"),
+                          ({"op": "find", "root": nofolder, "query": "x"}, "folder.not_found")):
+            r = filecore.op(req)
+            self.assertEqual((r.get("code"), r["v"]), (code, 2), req)
+            self.assertTrue(r["error"], req)
+        with mock.patch.object(filecore, "RAW_MAX", 3):
+            r = filecore.op({"op": "raw", "path": os.path.join(self.dir, "notes.md")})
+        self.assertEqual((r["code"], r["size"]), ("file.too_big", 5))
+        r = filecore.op({"op": "read", "path": os.path.join(self.dir, "sub", "deep")})
+        self.assertNotIn("code", r, "a folder read as a file: no code (the file browser opens it)")
+        os.mkfifo(os.path.join(self.dir, "pipe"))
+        self.assertNotIn("code", filecore.op({"op": "raw", "path": os.path.join(self.dir, "pipe")}), "there, not a file")
 
     def test_list_puts_folders_first_and_hides_dotfiles(self):
         r = filecore.op({"op": "list", "path": self.dir})
@@ -404,3 +440,42 @@ class Remote(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DiscordLimits(unittest.TestCase):
+    """Every language's words fit where Discord puts them: a modal's title and its text box's label at most 45
+    characters, a button's or a menu's label at most 80; Discord refuses the whole modal or message otherwise, and
+    discord.py does not check first (#code-review-2 on de45769d: the English find label was 63)."""
+
+    SRC = open(files.__file__, encoding="utf-8").read()
+
+    def label_keys(self):
+        """The locale keys inside the label part of every ("button"|"select", action, label, …) in files.py: the
+        label is read up to its first comma outside brackets, so "a if x else b" gives both."""
+        import re
+        out = set()
+        for m in re.finditer(r'\("(?:button|select)", "[a-z]+", ', self.SRC):
+            depth, i = 0, m.end()
+            while depth or self.SRC[i] != ",":
+                depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(self.SRC[i], 0)
+                i += 1
+            out.update(re.findall(r'alt_text\.t\("(files\.[a-z_]+)"', self.SRC[m.end():i]))
+        return sorted(out)
+
+    def test_modal_and_button_words_fit_in_every_language(self):
+        from altention import text as alt_text
+        import re
+        modal = self.SRC[self.SRC.index('if action in ("find", "goto")'):self.SRC.index("send_modal(modal)")]
+        modal_keys = sorted(set(re.findall(r'alt_text\.t\("(files\.[a-z_]+)"', modal)))
+        button_keys = self.label_keys()
+        self.assertEqual(modal_keys, ["files.find_label", "files.find_title", "files.goto_title", "files.line_no"])
+        self.assertGreaterEqual(len(button_keys), 16, button_keys)
+        self.assertIn("files.show_hidden", button_keys)  # (the else side of a label)
+        for lang in alt_text.LANGUAGES:
+            with mock.patch.object(alt_text, "lang", lambda lang=lang: lang):
+                for key in modal_keys:
+                    said = alt_text.t(key, name="x")
+                    self.assertLessEqual(len(said), 45, (lang, key, said))
+                for key in button_keys:
+                    said = alt_text.t(key)
+                    self.assertLessEqual(len(said), 80, (lang, key, said))

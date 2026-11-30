@@ -1,0 +1,12 @@
+{
+ "discordapp.forbidden": "Discord answered HTTP 403 (forbidden)",
+ "discordapp.redirect": "Discord answered with a redirect (HTTP {code:d}); not followed",
+ "discordapp.rate_wait": "Discord says there are too many requests; wait {minutes:d} minutes before checking again (429)",
+ "discordapp.http": "Discord answered HTTP {code:d}",
+ "discordapp.not_json": "Discord's answer is not JSON",
+ "discordapp.rate_always": "Discord keeps saying there are too many requests (429)",
+ "discordapp.message_content": "On the Bot page, Message Content Intent is not on yet (turn it on, then click Save Changes)",
+ "discordapp.public_bot": "On the Bot page, Public Bot is still on: turn it off and click Save Changes (if Discord will not let you, first go to the Installation page, set Install Link to None, save, then come back and turn it off)",
+ "discordapp.code_grant": "On the Bot page, Requires OAuth2 Code Grant is on: turn it off and click Save Changes (while it is on, the invite link fails)",
+ "discordapp.guild_install": "On the Installation page, Guild Install is not ticked under Installation Contexts: tick it and click Save Changes"
+}

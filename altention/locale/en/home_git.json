@@ -1,0 +1,8 @@
+{
+ "home_git.not_repo": "{folder} is not a git repo; nothing was committed",
+ "home_git.inside_repo": "{folder} is not a repo of its own but a folder inside {top}: not committed here, so that the whole of {top} is not committed with it",
+ "home_git.is_engine": "{folder} is the engine: -C is only for a plugin's data repo (the secretary's folder); commits to the engine need no -C",
+ "home_git.is_instance": "{folder} is the instance (your settings): -C is only for a plugin's data repo (the secretary's folder); after changing your settings, commit them in the instance as its notes say",
+ "home_git.said": "home-git: {why}",
+ "home_git.busy": "home-git: {e} (another sync or deploy is still running); try again later"
+}

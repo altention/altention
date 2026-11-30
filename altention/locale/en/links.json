@@ -1,0 +1,6 @@
+{
+ "links.foreign": "Skipped {name}: {path} is a link of another program (→ {points}); use altention",
+ "links.not_link": "Skipped {name}: {path} exists and is not a link; deal with it by hand",
+ "links.alt_taken": "Skipped alt: this machine has another alt already ({path}); use altention",
+ "links.failed": "Skipped {name}: it could not be made ({e}); the rest goes on"
+}

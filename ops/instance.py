@@ -3,9 +3,10 @@
 
   python3 ops/instance.py init            a new instance on this machine (<root>/instance), local only until it is
                                           given a remote (install.sh runs it when there is none)
-  python3 ops/instance.py init --permission auto|manual
+  python3 ops/instance.py init --permission auto|manual [--language zh-TW|en|ja]
                                           the same for a new installation (install.sh): its settings are asked in
-                                          Discord's #setup (setup.done false) and the bot's permission mode is set
+                                          Discord's #setup (setup.done false) and the bot's permission mode is set;
+                                          core.language as given (zh-TW when not)
   python3 ops/instance.py seed REPO_URL   once, on one machine: fill the empty instance repo from what the engine
                                           holds today (memory/, the machine list, ssh_config) and push it
   python3 ops/instance.py join REPO_URL   on every machine (apply.py runs it): clone the instance, point
@@ -41,7 +42,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE = os.path.dirname(HERE)
 sys.path.insert(0, ENGINE)
-from altention import config  # noqa: E402
+from altention import config, text as alt_text  # noqa: E402
 
 
 def system_timezone(fallback="UTC"):
@@ -66,13 +67,14 @@ def system_timezone(fallback="UTC"):
     return fallback
 
 
-def plugins_skeleton(permission=None):
+def plugins_skeleton(permission=None, language=None):
     """A new instance's plugins.json: this machine's time zone; zh-TW, the only language the texts are in yet; the
     usage board's subscription limits on, as when not set, written out so that it can be seen and turned off.
     permission (init, for install.sh: C-48): a new installation, whose settings are asked in Discord's #setup:
     setup.done false until then, and the bot's permission mode set (auto, or manual where Claude Code has no auto),
-    never left unset (the bot opens no conversation without one: C-121)."""
-    d = {"format": 1, "core": {"language": "zh-TW", "timezone": system_timezone()},
+    never left unset (the bot opens no conversation without one: C-121). language (init, for install.sh: v0.8.0
+    C-117 4e): the language the install guessed for this person, zh-TW when it guessed none."""
+    d = {"format": 1, "core": {"language": language or alt_text.DEFAULT, "timezone": system_timezone()},
          "sync": {"interval": "15m", "dirs": {}, "owns": ["knowledge"]},
          "usage": {"subscription_limits": True}}
     if permission:
@@ -82,19 +84,14 @@ def plugins_skeleton(permission=None):
 
 
 GITATTRIBUTES = "# appended to from several machines: merged, never a conflict\nmemory/MEMORY.md merge=union\n"
-README = """# my-altention
-
-這個使用者的 Altention 實例：私人設定和資料（記憶、機器清單、SSH 別名、插件設定）。
-引擎（程式）在另一個 repo；引擎靠 `~/.config/altention/instance` 找到這裡。
-由 `ops/instance.py` 建立，`altention/sync.py` 每 15 分鐘同步。
-"""
+def readme():
+    """The instance's README.md, in the installation's language (looked up when written, not at import)."""
+    return alt_text.t("instance.readme")
 
 
-KNOWLEDGE = """# 知識庫
-
-整理好、長期有效的說明（這套系統怎麼運作、使用者的偏好和決定、踩過的坑）。引擎的 `knowledge/` 是指到這裡的連結，
-同步會把它提交並推到其他機器。
-"""
+def knowledge_readme():
+    """The instance's knowledge/README.md, the same way."""
+    return alt_text.t("instance.knowledge_readme")
 
 
 def git(path, *args, timeout=300):
@@ -125,7 +122,7 @@ def clone(url, dest=None, need_content=False):
         settle(dest)
         return dest
     if os.path.exists(dest) and os.listdir(dest):
-        sys.exit("instance：%s 已存在而且不是 git repo，沒有動它" % dest)
+        sys.exit(alt_text.t("instance.not_a_repo", dest=dest))
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     work = dest + ".cloning"
     shutil.rmtree(work, ignore_errors=True)  # an earlier attempt cut short: start again
@@ -134,11 +131,11 @@ def clone(url, dest=None, need_content=False):
                        universal_newlines=True, timeout=600)
     if r.returncode != 0:
         shutil.rmtree(work, ignore_errors=True)
-        sys.exit("instance：clone %s 失敗：%s" % (url, r.stderr.strip()[:300]))
+        sys.exit(alt_text.t("instance.clone_failed", url=url, error=r.stderr.strip()[:300]))
     settle(work)
     if need_content and git(work, "rev-parse", "-q", "--verify", "HEAD").returncode != 0:
         shutil.rmtree(work, ignore_errors=True)  # nothing at the place that counts as an instance
-        sys.exit("instance：%s 還是空的，先在一台機器跑 `ops/instance.py seed`" % url)
+        sys.exit(alt_text.t("instance.remote_empty", url=url))
     if os.path.isdir(dest):
         os.rmdir(dest)  # an empty folder only (checked above)
     os.rename(work, dest)
@@ -173,23 +170,23 @@ def seed(url):
     pushed otherwise), and the seeded repo gets the pre-push hook before its first push."""
     final = place()
     if os.path.isdir(os.path.join(final, ".git")):
-        print("instance：%s 已經有了，不重新填（要補檔案請直接改實例）" % final)
+        print(alt_text.t("instance.seed_already", final=final))
         return 0
     sys.path.insert(0, HERE)
     import remote
     results = remote.check(url, "instance")
     for _item, st, text in results:
         if st != "ok":
-            print("instance：%s %s" % ({"no": "✗", "unsure": "?"}[st], text))
+            print(alt_text.t("instance.check_line", mark={"no": "✗", "unsure": "?"}[st], text=text))
     if not remote.passed(results):
-        sys.exit("instance：沒有 seed 到 %s（上面 ✗ 的那幾項），什麼都沒 clone、沒推" % url)
+        sys.exit(alt_text.t("instance.seed_refused", url=url))
     dest = final + ".seeding"
     if os.path.exists(dest):
         shutil.rmtree(dest)  # what an earlier, interrupted seed left: never pushed, made again from the engine
     clone(url, dest)
     if git(dest, "rev-parse", "-q", "--verify", "HEAD").returncode == 0:
         shutil.rmtree(dest)
-        sys.exit("instance：%s 已經有內容了，沒有重新填；在這台改用 `ops/instance.py join`" % url)
+        sys.exit(alt_text.t("instance.seed_has_content", url=url))
     git(dest, "checkout", "-q", "-b", "main")
     if os.path.isdir(os.path.join(ENGINE, "memory")):  # an engine from before the instance kept memory in it
         shutil.copytree(os.path.join(ENGINE, "memory"), os.path.join(dest, "memory"))
@@ -206,32 +203,32 @@ def seed(url):
     plugins = plugins_skeleton()
     write_new(os.path.join(dest, "plugins.json"), json.dumps(plugins, ensure_ascii=False, indent=2) + "\n")
     write_new(os.path.join(dest, ".gitattributes"), GITATTRIBUTES)
-    write_new(os.path.join(dest, "README.md"), README)
+    write_new(os.path.join(dest, "README.md"), readme())
     write_new(os.path.join(dest, ".gitignore"), "__pycache__/\n*.tmp\n")
     git(dest, "add", "-A")
     r = git(dest, "commit", "-q", "-m", "instance: seeded from the engine (memory, machine list, ssh aliases)")
     if r.returncode != 0:
-        sys.exit("instance：commit 失敗：%s" % r.stderr.strip()[:300])
+        sys.exit(alt_text.t("instance.commit_failed", error=r.stderr.strip()[:300]))
     hook(dest, final)  # its first push goes through it too
     r = git(dest, "push", "-q", "-u", "origin", "main")
     if r.returncode != 0:
-        sys.exit("instance：push 失敗：%s（%s 留著，重跑 seed 會重新做）" % (r.stderr.strip()[:300], dest))
+        sys.exit(alt_text.t("instance.push_failed", error=r.stderr.strip()[:300], dest=dest))
     os.rename(dest, final)  # only now is it this machine's instance
-    print("instance：已建立並推上 %s；這台接著跑 `ops/instance.py join` 指向它" % url)
+    print(alt_text.t("instance.seeded", url=url))
     return 0
 
 
-def init(permission=None):
+def init(permission=None, language=None):
     """A local instance for a machine that has none (3a.9, install.sh): memory/, the settings skeleton, a git repo
     with no remote, and the pointer. Made in a folder of its own and moved into place only when whole (an install
     cut short and run again starts that folder over). 0 made or already there; 1 refused (said why)."""
     final = place()
     if os.path.isdir(os.path.join(final, ".git")):
         private(final)
-        print("instance：%s 已經有了" % final)
+        print(alt_text.t("instance.init_already", final=final))
         return 0
     if os.path.lexists(final):  # something else is there: the owner's, never taken over
-        print("instance：%s 已經有東西，但不是實例；沒有動它" % final)
+        print(alt_text.t("instance.init_not_instance", final=final))
         return 1
     dest = final + ".initializing"
     if os.path.lexists(dest):
@@ -240,27 +237,27 @@ def init(permission=None):
     os.makedirs(os.path.join(dest, "memory"))
     write_new(os.path.join(dest, "memory", "MEMORY.md"), "")
     os.makedirs(os.path.join(dest, "knowledge"))  # the engine's knowledge/ links here (sync.owns)
-    write_new(os.path.join(dest, "knowledge", "README.md"), KNOWLEDGE)
-    write_new(os.path.join(dest, "plugins.json"), json.dumps(plugins_skeleton(permission), ensure_ascii=False, indent=2) + "\n")
+    write_new(os.path.join(dest, "knowledge", "README.md"), knowledge_readme())
+    write_new(os.path.join(dest, "plugins.json"),
+              json.dumps(plugins_skeleton(permission, language), ensure_ascii=False, indent=2) + "\n")
     write_new(os.path.join(dest, ".gitattributes"), GITATTRIBUTES)
-    write_new(os.path.join(dest, "README.md"), README)
+    write_new(os.path.join(dest, "README.md"), readme())
     write_new(os.path.join(dest, ".gitignore"), "__pycache__/\n*.tmp\n")
     for args in (["init", "-q"], ["checkout", "-q", "-b", "main"], ["add", "-A"]):
         r = git(dest, *args)
         if r.returncode != 0:
-            print("instance：git %s 失敗：%s" % (args[0], r.stderr.strip()[:200]))
+            print(alt_text.t("instance.git_failed", command=args[0], error=r.stderr.strip()[:200]))
             return 1
     who = [] if git(dest, "config", "user.email").stdout.strip() else ["-c", "user.name=altention", "-c", "user.email=altention@localhost"]
     r = git(dest, *(who + ["commit", "-q", "-m", "instance: made on this machine (no remote yet)"]))
     if r.returncode != 0:
-        print("instance：commit 失敗：%s" % r.stderr.strip()[:200])
+        print(alt_text.t("instance.commit_failed", error=r.stderr.strip()[:200]))
         return 1
     os.rename(dest, final)  # only now is it this machine's instance
     os.makedirs(config.config_dir(), exist_ok=True)
     pointer = os.path.join(config.config_dir(), "instance")
     write_atomic(pointer, final + "\n")
-    print("instance：在 %s 建了本機實例（沒有遠端：只在這台，電腦壞了救不回來；要備份見 README 的「備份與還原」，"
-          "或跑 python3 ops/remote.py set instance <private repo 網址>）" % final)
+    print(alt_text.t("instance.init_local", final=final))
     return 0
 
 
@@ -272,14 +269,14 @@ def join(url, rejoin=False):
     left = os.path.join(config.config_dir(), "left")
     current = open(pointer).read().strip() if os.path.exists(pointer) else ""
     if (os.path.exists(left) or current == "-") and not rejoin:  # left on purpose: apply must not quietly undo that
-        print("instance：這台之前用 leave 離開了實例，沒有自動接回；要接回請跑 `ops/instance.py join --rejoin %s`" % url)
+        print(alt_text.t("instance.left_before", url=url))
         return 0
     if os.path.exists(left):
         os.remove(left)
     fresh = not os.path.isdir(os.path.join(place(), ".git"))  # C-84: apply says when a machine was joined just now
     dest = clone(url, need_content=True)
     if git(dest, "rev-parse", "-q", "--verify", "HEAD").returncode != 0:
-        sys.exit("instance：%s 還是空的，先在一台機器跑 `ops/instance.py seed`" % url)
+        sys.exit(alt_text.t("instance.remote_empty", url=url))
     hook(dest)
     os.makedirs(config.config_dir(), exist_ok=True)
     if current in ("", "-"):  # none yet, or rejoining: point at it (a pointer to somewhere else is kept)
@@ -291,7 +288,7 @@ def join(url, rejoin=False):
         if not os.path.lexists(link):
             os.makedirs(os.path.dirname(link), exist_ok=True)
             os.symlink(target, link)
-    print("instance：這台已接上 %s；下一次同步（核心的 cron_sync，最多 15 分鐘）會把記憶和 SSH 的連結改過去" % dest)
+    print(alt_text.t("instance.joined", dest=dest))
     if fresh:
         print("%s %s" % (JOINED_NOW, url))
     return 0
@@ -307,13 +304,13 @@ def hook(dest, shown=None):
         import remote
         ok, text = remote.put_hook(dest)
     except Exception as e:
-        ok, text = False, "放不進 pre-push hook（%s: %s）：推送前不會檢查是不是公開的" % (type(e).__name__, e)
+        ok, text = False, alt_text.t("instance.hook_failed", kind=type(e).__name__, error=e)
     if shown:
         text = text.replace(dest, shown)  # #code-review-2 of c0d45eb: the .seeding folder is gone when they look
     if ok:
-        print("instance：%s" % text)
+        print(alt_text.t("instance.said", text=text))
     else:  # put_hook's words already say the pushes go unchecked (#code-review of bc09467: said twice)
-        print("instance：⚠ %s；要檢查：python3 ops/remote.py hook instance" % text)
+        print(alt_text.t("instance.hook_warn", text=text))
 
 
 def names(look_remote=True):
@@ -344,7 +341,7 @@ def names(look_remote=True):
         tree, _why = remote.tree_of(url.strip())
         for f in tree or []:
             if "/" in f:
-                add(f.split("/", 1)[0], "對話紀錄")
+                add(f.split("/", 1)[0], alt_text.t("instance.where_records"))
     return sorted(found.items())
 
 
@@ -375,28 +372,26 @@ def take_name(name, only_in_settings=False):
     path = os.path.join(config.config_dir(), "host")
     now = config.stated_name()
     if now == name:
-        print("instance：這台已經叫 %s" % name)
+        print(alt_text.t("instance.name_same", name=name))
         return 0
     if now:
-        print("instance：這台已經叫 %s（%s），沒有改成 %s" % (now, path, name))
+        print(alt_text.t("instance.name_other", now=now, path=path, name=name))
         return 1
     known = dict(names())
     if name not in known:
-        print("instance：實例裡沒有叫 %s 的機器（有：%s），沒有改" % (name, "、".join(known) or "沒有"))
+        print(alt_text.t("instance.name_unknown", name=name, known=alt_text.items(known) or alt_text.t("instance.none")))
         return 1
     if known[name] == ONLY_SETTINGS and not only_in_settings:  # #code-review-2 of b8b5387 (manager 2026-10-17)
-        print("instance：%s 這個名字只出現在設定裡（plugins.json），可能是打錯的，或是一台沒寫進機器清單的機器："
-              "沒有改；確定是它，加 --only-in-settings 再跑一次" % name)
+        print(alt_text.t("instance.name_only_settings", name=name))
         return 1
     machine = (config.inventory().get("machines") or {}).get(name)
     alive = answers(machine) if isinstance(machine, dict) else []
     if alive:
-        print("instance：%s 還連得上（ssh %s），沒有改：兩台用同一個名字會寫進同一個紀錄資料夾。"
-              "要換掉它，先讓那台停下來（或從機器清單拿掉）再跑一次" % (name, "、".join(alive)))
+        print(alt_text.t("instance.name_alive", name=name, aliases=alt_text.items(alive)))
         return 1
     os.makedirs(config.config_dir(), exist_ok=True)
     write_atomic(path, name + "\n")
-    print("instance：這台改叫 %s（%s）：實例裡照這個名字記的設定（%s）現在是這台的" % (name, path, "、".join(known[name])))
+    print(alt_text.t("instance.name_taken", name=name, path=path, where=alt_text.items(known[name])))
     return 0
 
 
@@ -410,12 +405,12 @@ def leave():
     if inst and os.path.isdir(os.path.join(inst, "memory")) and os.path.isdir(engine_mem) and not os.path.islink(engine_mem):
         twice = sync.merge_into(os.path.join(inst, "memory"), engine_mem, config.this_machine(), print)
         if twice:
-            print("instance：兩邊內容不同的記憶檔另存了：%s" % "、".join(twice))
+            print(alt_text.t("instance.memory_twice", files=alt_text.items(twice)))
     for link in sync.memory_links():
         if os.path.islink(link):
             os.remove(link)
             os.symlink(engine_mem, link)
-            print("instance：記憶資料夾改回指向引擎：%s" % link)
+            print(alt_text.t("instance.memory_back", link=link))
     cfg = os.path.realpath(os.path.expanduser("~/.ssh/config"))
     if inst and os.path.isfile(cfg):
         with open(cfg) as f:
@@ -427,7 +422,7 @@ def leave():
                 f.write(text.replace(line, "Include %s" % os.path.join(ENGINE, "ops", "ssh_config")))
             os.chmod(tmp, 0o600)
             os.replace(tmp, cfg)
-            print("instance：~/.ssh/config 改回引用引擎的 ssh_config")
+            print(alt_text.t("instance.ssh_back"))
     # Gone in a way an older engine understands too (a rollback of the engine may follow): no pointer, and the
     # folder moved out of the place an engine looks by default. A separate mark keeps apply from joining again.
     os.makedirs(config.config_dir(), exist_ok=True)
@@ -440,7 +435,7 @@ def leave():
         os.rename(place(), kept)
     with open(os.path.join(config.config_dir(), "left"), "w") as f:
         f.write("left the instance at %s; `ops/instance.py join --rejoin URL` to join again\n" % time.strftime("%F %T"))
-    print("instance：這台已離開實例（實例資料夾移到 %s，沒有刪）" % (kept or inst or "?"))
+    print(alt_text.t("instance.left", kept=kept or inst or "?"))
     return 0
 
 
@@ -452,27 +447,27 @@ def pull(take):
     try:
         inst = config.instance_dir()
     except config.ConfigError as e:
-        print("instance：%s" % e)
+        print(alt_text.t("instance.said", text=e))
         return 1
     if not inst or not os.path.isdir(os.path.join(inst, ".git")):
-        print("instance：這台沒有實例的 git repo，不用更新")
+        print(alt_text.t("instance.pull_no_repo"))
         return 0
     repo = sync.Repo(inst)
     try:
         with sync.locked(repo):
             code, note, held = sync.update_instance(repo, take=take)
     except sync.Busy as e:
-        print("instance：%s（同步還在跑），這次沒有更新實例" % e)
+        print(alt_text.t("instance.pull_busy", error=e))
         return 1
     if code:
-        print("instance：更新實例失敗：%s" % note)
+        print(alt_text.t("instance.pull_failed", note=note))
         return 1
     if held:
-        print("instance：%s；要越過檢查用 --take-refused" % held)
+        print(alt_text.t("instance.pull_held", held=held))
         return 1
     if note:  # took an upstream the settings check held back: said, so a run of apply for something else knows
-        print("instance：%s" % note)
-    print("instance：實例在 %s" % git(inst, "rev-parse", "--short", "HEAD").stdout.strip())
+        print(alt_text.t("instance.said", text=note))
+    print(alt_text.t("instance.pull_at", commit=git(inst, "rev-parse", "--short", "HEAD").stdout.strip()))
     return 0
 
 
@@ -481,13 +476,13 @@ def status():
         inst = config.instance_dir()
         src = config.load("machines.json")[1]
     except config.ConfigError as e:
-        print("設定讀不出來：%s" % e)
+        print(alt_text.t("instance.status_unreadable", error=e))
         return 1
-    print("實例：%s" % (inst or "（還沒有）"))
-    print("機器清單來源：%s" % src)
+    print(alt_text.t("instance.status_instance", path=inst or alt_text.t("instance.status_none")))
+    print(alt_text.t("instance.status_machines_from", src=src))
     from altention import sync
     st = config.read_json(sync.status_path()) or {}
-    print("連結：%s" % json.dumps(st.get("links") or {}, ensure_ascii=False))
+    print(alt_text.t("instance.status_links", links=json.dumps(st.get("links") or {}, ensure_ascii=False)))
     return 0
 
 
@@ -503,9 +498,13 @@ def main(argv):
             return 1
     rejoin = "--rejoin" in argv
     argv = [a for a in argv if a != "--rejoin"]
-    if argv[:1] == ["init"] and (len(argv) == 1 or (len(argv) == 3 and argv[1] == "--permission"
-                                                    and argv[2] in ("auto", "manual"))):
-        return init(argv[2] if len(argv) == 3 else None)
+    if argv[:1] == ["init"]:
+        given, rest = {}, argv[1:]
+        while len(rest) >= 2 and rest[0] in ("--permission", "--language") and rest[0] not in given:
+            given[rest[0]], rest = rest[1], rest[2:]
+        if not rest and given.get("--permission", "auto") in ("auto", "manual") and (
+                "--language" not in given or alt_text.known(given["--language"]) and given["--language"] != alt_text.FAKE):
+            return init(given.get("--permission"), given.get("--language"))
     if len(argv) >= 2 and argv[0] == "seed":
         return seed(argv[1])
     if len(argv) >= 2 and argv[0] == "join":
@@ -529,7 +528,7 @@ def main(argv):
                              ensure_ascii=False))
         else:
             for n, w in rows:
-                print("%s（%s）%s" % (n, "、".join(w), "：只出現在設定裡，可能是打錯的" if w == ONLY_SETTINGS else ""))
+                print(alt_text.t("instance.names_line", n=n, where=alt_text.items(w), note=alt_text.t("instance.names_only_settings") if w == ONLY_SETTINGS else ""))
         return 0
     if argv[:1] == ["take-name"] and len([a for a in argv[1:] if a != "--only-in-settings"]) == 1:
         return take_name([a for a in argv[1:] if a != "--only-in-settings"][0], "--only-in-settings" in argv)

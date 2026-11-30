@@ -132,11 +132,18 @@ Leave the **機器人（Bot）** page open. Ask them to open a terminal of their
 but a terminal) and run, copied as it is:
 
 ```bash
-<ENGINE>/install.sh discord
+<ENGINE>/install.sh discord --language <code>
 ```
+
+with `<code>` filled in by you before you show it: the language they write to you in, `zh-TW` (Chinese), `ja`
+(Japanese) or `en` (English, also for any other language; only Traditional Chinese is there for Chinese for now).
+It is the language the new installation starts in: the install's lines, the bot's first messages and `#setup`,
+whose first question lets them change it.
 
 Then tell them what it will do, in this order:
 
+0. On a machine with no installation yet, it first shows the language and asks them to confirm it: Enter keeps
+   it, or they type another code.
 1. It says first that it will ask for the token and that typing it shows nothing.
 2. Now, and only now, back on the **機器人（Bot）** page: **重設權杖（Reset Token）** → confirm with **是的，執行！
    （Yes, do it!，待核對）** (Discord may ask for their password or a two-factor code) → **複製（Copy，待核對）**, and
@@ -173,7 +180,7 @@ again (with a new 重設權杖（Reset Token） if the old one is gone).
 The install's lines were on their screen, not here: read them from its log (`~/.local/state/altention/install/last.log`,
 the step lines and what the scripts printed). Every step line is `<status> <id> <text>`, and the last one is
 `ok core.done …` (done, or done with things left to the user) or `fail core.done …`. One exception: when their
-last line is 「安裝沒跑完：core.lock 沒成功」 (or `core.engine`, `core.instance`), the install stopped before it
+last line is 「安裝沒跑完：core.lock 沒成功」 (or `core.engine.other`, `core.engine.unknown`, `core.instance`), the install stopped before it
 began its log, and `last.log` is another run's: do not read it; ask them to paste the line before it (`fail
 core.lock …` and so on) and go by that. Otherwise, for each step line in the log that is not `ok`, `changed` or
 `skip`:

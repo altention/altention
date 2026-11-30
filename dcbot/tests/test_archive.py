@@ -52,12 +52,23 @@ class Chan(object):
         self.category = category
 
 
+class Card(object):
+    """The message a button was pressed on (Click.message)."""
+    def __init__(self, gone=False):
+        self.content, self.view, self.gone = "🗄️ 這個頻道已經封存…", "buttons", gone
+
+    async def edit(self, content=None, view=None):
+        if self.gone:
+            raise discord.NotFound(type("R", (), {"status": 404, "reason": "gone"})(), "Unknown Message")
+        self.content, self.view = content, view
+
+
 class Click(object):
     type = discord.InteractionType.component
 
-    def __init__(self, ch, what):
+    def __init__(self, ch, what, message=None):
         self.channel, self.data = ch, {"custom_id": "arch:%d:%s" % (ch.id, what)}
-        self.user, self.response = type("U", (), {"id": 111})(), Resp()
+        self.user, self.response, self.message = type("U", (), {"id": 111})(), Resp(), message
 
 
 class FakeTmux(object):
@@ -82,8 +93,9 @@ class FakeBot(object):
     def save(self):
         pass
 
-    async def detach(self, ch, st, why="detached"):
+    async def detach(self, ch, st, why="detached", to=None):
         self.detached.append(ch.id)
+        self.taken_to = getattr(to, "id", None)
         self.channels_state[str(ch.id)] = {"archived": archive.record(st, why)}
 
 
@@ -113,8 +125,8 @@ class Back(unittest.TestCase):
     def tearDown(self):
         config.OWNER_ID, routes.bind = self.saved
 
-    def click(self, what):
-        c = Click(self.old, what)
+    def click(self, what, message=None):
+        c = Click(self.old, what, message)
         asyncio.run(self.arch.on_interaction(c))
         return c
 
@@ -132,8 +144,28 @@ class Back(unittest.TestCase):
         self.assertNotIn("pane", self.bot.channels_state["1"], "nothing taken before the owner says so")
         self.click("move")
         self.assertEqual(self.bot.detached, [2])
+        self.assertEqual(self.bot.taken_to, 1, "the channel let go is told who took it (C-213 (3))")
         self.assertEqual(self.bot.channels_state["2"]["archived"].get("why"), "channel_moved", "why the other channel was put away")
         self.assertEqual(self.bot.channels_state["1"]["pane"], P)
+
+    def test_moving_puts_the_cards_buttons_away(self):
+        """C-213 (1): 〔移到這裡〕 is answered on the ephemeral question; the card 〔接回原本的對話〕 was pressed on
+        loses its buttons too (it said 「接回中…」 no more than the ephemeral did)."""
+        self.bot.channels_state["2"] = {"pane": dict(P), "cwd": "/w"}
+        card = Card()
+        self.click("back", card)
+        self.assertEqual(card.view, "buttons", "only asked so far: the card keeps its buttons")
+        c = self.click("move", object())  # (pressed on the ephemeral question, a message of its own)
+        self.assertEqual(c.response.edited, "🗄️ 接回中…")
+        self.assertEqual((card.content, card.view), ("🗄️ 接回中…", None))
+        self.assertEqual(self.arch.asked_from, {})
+        self.assertEqual(self.bot.channels_state["1"]["pane"], P)
+
+    def test_moving_when_the_card_is_gone(self):
+        self.bot.channels_state["2"] = {"pane": dict(P), "cwd": "/w"}
+        self.click("back", Card(gone=True))
+        self.click("move")
+        self.assertEqual(self.bot.channels_state["1"]["pane"], P, "a deleted card does not stop the move")
 
     def test_gone_window_is_reopened_with_the_conversation(self):
         self.alive = False

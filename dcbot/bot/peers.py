@@ -14,6 +14,9 @@ import re
 
 from altention.connectors.claude_code import hooks as cc_hooks
 from altention.connectors.claude_code import sessions as cc_sessions
+from altention import text as alt_text
+
+from . import toclaude
 
 MENTION = re.compile(r"<#(\d+)>")
 
@@ -56,15 +59,24 @@ def spell_mentions(text, channels_state, channel_name, cmd="altention"):
         cid = int(m.group(1))
         label = channel_name(cid) or "#%d" % cid
         name = label.lstrip("#")
-        read = "讀它最近的訊息：`%s dc read %s`" % (cmd, name)
-        post = "貼東西過去或跟它說話：`%s dc post %s \"…\"`" % (cmd, name)
+        read = toclaude.MENTION_READ.format(cmd=cmd, name=name)
+        post = toclaude.MENTION_POST.format(cmd=cmd, name=name)
         if cid in names:
-            return "%s（這個頻道有一個 Claude Code 對話；%s；%s）" % (label, post, read)
-        return "%s（%s；%s）" % (label, post, read)
+            return toclaude.MENTION_CLAUDE.format(label=label, post=post, read=read)
+        return toclaude.MENTION_OTHER.format(label=label, post=post, read=read)
     return MENTION.sub(one, text)
 
 
-UNNAMED = "另一個對話"  # the sender of a message between conversations that gives no name
+def unnamed():
+    """The sender of a message between conversations that gives no name."""
+    return alt_text.t("peers.unnamed")
+
+
+def __getattr__(name):
+    """UNNAMED, as before (tmux_bridge reads it): looked up when read, in the installation's language."""
+    if name == "UNNAMED":
+        return unnamed()
+    raise AttributeError(name)
 
 
 def incoming(prompt):
@@ -72,7 +84,7 @@ def incoming(prompt):
     told is the connector's (hooks.peer_message, in one pass over the text); the words for a sender with no name
     are here."""
     got = cc_hooks.peer_message(prompt)
-    return got and (got[0] or UNNAMED, got[1])
+    return got and (got[0] or unnamed(), got[1])
 
 
 def who(name, channels_state):

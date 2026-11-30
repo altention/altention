@@ -24,6 +24,7 @@ import traceback
 import discord
 
 from . import config, messages, tmuxio, where as where_mod
+from altention import text as alt_text
 
 CHANNEL_SECS = 8  # a channel rename Discord holds back past this long: its limit of two in ten minutes (discord.py
 # would sleep till then: nothing waits, the channel's name is read once instead)
@@ -82,8 +83,12 @@ async def learn_agent(bot, st, name=None):
 def reason(text):
     """Why a rename was not typed in, for its card's row: the first sentence of what the bridge says, without its
     consequences (the row says it was not sent: "沒送進去：…"; manager 11-20, words said twice) or its bold."""
-    why = str(text or "").replace("**", "").lstrip("⚠️ ").split("。")[0]
-    for tail in ("，所以", "，訊息沒有送出", "，這則沒有送出"):
+    why = str(text or "").replace("**", "").lstrip("⚠️ ")
+    if "。" in why:  # i18n: keep (zh-TW sentence end of the not-sent words dcbot.json gives, read here: messages.py)
+        why = why.split("。")[0]  # i18n: keep (as above)
+    else:  # (words in another language: their first sentence, its end taken off)
+        why = alt_text.without_end(alt_text.first_sentence(why))
+    for tail in ("，所以", "，訊息沒有送出", "，這則沒有送出"):  # i18n: keep (zh-TW consequences in dcbot.json's not-sent words, cut off here)
         why = why.split(tail)[0]
     return why[:160]
 
@@ -256,7 +261,7 @@ class Renamer:
             lines.append(say("by", channel=getattr(by, "name", by), why=why))
 
         def items(of):
-            return "、".join(say("item_" + r[0]) + ("（%s）" % r[2] if r[1] != "done" else "") for r in of)
+            return alt_text.items(say("item_" + r[0]) + (alt_text.t("rename.why_paren", why=r[2]) if r[1] != "done" else "") for r in of)
         skipped = [r for r in rows if r[1] == "skipped"]
         parts = dict(done=say("audit_done", items=items(done) or say("audit_none")) if source is None else
                      (items(done) or say("audit_none")),
@@ -287,7 +292,7 @@ class Renamer:
         if len(parts) != 2 or parts[0] != PREFIX:
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("rename.owner_only"), ephemeral=True)
             return True
         ch = interaction.channel
         if ch is None or str(ch.id) != parts[1]:

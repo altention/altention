@@ -1,0 +1,11 @@
+{
+ "history.exit_code": "（終了コード {code:d}{v1}）",
+ "history.unreachable": "今は接続できません",
+ "history.too_old": "あちらのプログラムはまだそれを読めるバージョンに更新されていません",
+ "history.dcremote_failed": "あちらの dcremote が動きません",
+ "history.refused": "あちらが読ませないか、読めません",
+ "history.unreadable": "あちらから返ってきた内容が読めません",
+ "history.remote_not_posted": "📜 再開した会話 `{v1}` の記録は {host} にありますが、{why}。そのため投稿していません。",
+ "history.again": "📜 **会話 `{session}` を再開しました**（このチャンネルに以前その記録を投稿したか、ここで進めていた会話です）。今の最後の数ターン：\n\n{recap}",
+ "history.detail_sep": "："
+}

@@ -23,6 +23,7 @@ import discord
 from . import config, deliver, masking, remote, tmuxio
 from . import where as where_mod
 from .termrc import done_count, rc_files, shell  # noqa: F401  (shared with tools/dcremote)
+from altention import text as alt_text
 
 PREFIX = "term"
 DIR = os.path.join(config.STATE, "term")
@@ -126,7 +127,9 @@ class Terminal(object):
         pane = await tmuxio.open_window(home["socket"], home["session"], home.get("window", ""), st["cwd"], argv, env,
                                         host=home.get("host"), why=why)
         if not pane:
-            raise RuntimeError("在 tmux `%s` 開不了 shell%s" % (home["session"], "（%s）" % why[-1] if why else ""))
+            if why:
+                raise RuntimeError(alt_text.t("terminal.no_shell_why", session=home["session"], why=why[-1]))
+            raise RuntimeError(alt_text.t("terminal.no_shell", session=home["session"]))
         for _ in range(50):  # the first prompt says the shell is ready
             if len(await self.codes(st, done)) > before:
                 break
@@ -141,9 +144,9 @@ class Terminal(object):
         if running:
             v.add_item(discord.ui.Button(label="Ctrl-C", custom_id="%s:%d:ctrlc:%d" % (PREFIX, cid, seq),
                                          style=discord.ButtonStyle.danger))
-        v.add_item(discord.ui.Button(label="🔁 再跑一次", custom_id="%s:%d:rerun:%d" % (PREFIX, cid, seq),
+        v.add_item(discord.ui.Button(label=alt_text.t("terminal.rerun"), custom_id="%s:%d:rerun:%d" % (PREFIX, cid, seq),
                                      style=discord.ButtonStyle.secondary))
-        v.add_item(discord.ui.Button(label="📺 畫面", custom_id="%s:%d:screen:%d" % (PREFIX, cid, seq),
+        v.add_item(discord.ui.Button(label=alt_text.t("terminal.screen"), custom_id="%s:%d:screen:%d" % (PREFIX, cid, seq),
                                      style=discord.ButtonStyle.secondary))
         return v
 
@@ -161,7 +164,7 @@ class Terminal(object):
             try:
                 pane = await self.ensure(ch, st)
             except Exception as e:
-                return await deliver.deliver(ch, "出錯了：%s" % e, intent="status")
+                return await deliver.deliver(ch, alt_text.t("terminal.error", error=e), intent="status")
             folder, done = self.paths(ch.id)
             lines = [line for line in text.split("\n") if line.strip()]
             seq = remember(st, text.strip())
@@ -172,7 +175,7 @@ class Terminal(object):
                 await tmuxio.tmux("send-keys", "-t", pane["id"], "-l", "--", line, **tmuxio.on(pane))
                 await tmuxio.tmux("send-keys", "-t", pane["id"], "Enter", **tmuxio.on(pane))
             v = self.view(ch.id, seq, True)
-            msg = await deliver.deliver(ch, body("$ " + text.strip(), "\n-# ⏳ 執行中"), view=v, intent="card")
+            msg = await deliver.deliver(ch, body("$ " + text.strip(), alt_text.t("terminal.running")), view=v, intent="card")
             v.stop()
             self.running[ch.id] = {"msg": msg, "seq": seq}
         asyncio.ensure_future(self.watch(ch, pane, start, before, len(lines), msg, seq, text.strip()))
@@ -195,9 +198,9 @@ class Terminal(object):
                         text = text.rsplit("\n", 1)[0]  # the new prompt
                     if finished:
                         code = codes[-1] if codes else "?"
-                        status = "\n-# %s 結束碼 %s · %.0f 秒" % ("✅" if code == "0" else "❌", code, time.time() - t0)
+                        status = alt_text.t("terminal.finished", mark="✅" if code == "0" else "❌", code=code, secs=time.time() - t0)
                     else:
-                        status = "\n-# ⏳ 執行中 %.0f 秒" % (time.time() - t0)
+                        status = alt_text.t("terminal.running_for", secs=time.time() - t0)
                     if (text, status) != shown or finished:
                         shown = (text, status)
                         v = self.view(ch.id, seq, not finished)
@@ -208,7 +211,7 @@ class Terminal(object):
                         v.stop()
                     if finished:
                         if len(text) > SHOWN:  # the whole output, as a file
-                            await deliver.deliver(ch, "完整輸出：", file=full_output(text), intent="status")
+                            await deliver.deliver(ch, alt_text.t("terminal.full_output"), file=full_output(text), intent="status")
                         return
                 await asyncio.sleep(0.5)
         except Exception:
@@ -223,7 +226,7 @@ class Terminal(object):
         if len(parts) != 4 or parts[0] != PREFIX:
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("terminal.owner_only"), ephemeral=True)
             return True
         ch, what, seq = interaction.channel, parts[2], int(parts[3])
         st = self.bot.chan(ch)
@@ -233,12 +236,12 @@ class Terminal(object):
                 await tmuxio.tmux("send-keys", "-t", pane["id"], "C-c", **tmuxio.on(pane))
             await interaction.response.defer()
         elif what == "screen":
-            shown = await tmuxio.screen(pane, 40) if pane and await tmuxio.exists(pane) else "（沒有開著的 shell）"
+            shown = await tmuxio.screen(pane, 40) if pane and await tmuxio.exists(pane) else alt_text.t("terminal.no_shell_open")
             await interaction.response.send_message(body(shown, "", 1900), ephemeral=True)
         elif what == "rerun":
             command = next((c for s, c in st.get("cmds", []) if s == seq), None)
             if command is None:
-                return await interaction.response.send_message("找不到這個指令了。", ephemeral=True) or True
+                return await interaction.response.send_message(alt_text.t("terminal.command_gone"), ephemeral=True) or True
             await interaction.response.defer()
             await self.run(ch, command)
         return True

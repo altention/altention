@@ -1,0 +1,10 @@
+{
+ "rewrite.timed_out": "{timeout:d} 秒沒有結束",
+ "rewrite.exit_code_said": "結束碼 {returncode:d}：{said}",
+ "rewrite.exit_code": "結束碼 {returncode:d}",
+ "rewrite.not_json": "輸出不是 JSON",
+ "rewrite.not_a_list": "輸出不是一串訊息",
+ "rewrite.bad_message": "訊息的格式不對",
+ "rewrite.image_elsewhere": "圖片不在機器人給的地方：{path}",
+ "rewrite.empty": "沒有任何內容"
+}

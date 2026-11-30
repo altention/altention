@@ -15,21 +15,55 @@ notice of the bot's own), BOT_UNKNOWN (the bot's, a reply or a notice: not to be
 else: `sender`), UNKNOWN (who said it could not be found out: `why`)."""
 import re
 
-from . import senders
+from altention import text as alt_text
+
+from . import framewords, messages, senders
+from .framewords import Either, every, head, pattern
 
 REPLY, INTERIM, RELAYED, NOTICE, BOARD, TERMINAL, PROCESS, BOT, BOT_UNKNOWN, OWNER, OTHER, UNKNOWN = (
     "reply", "interim", "relayed", "notice", "board", "terminal", "process", "bot", "bot_unknown", "owner", "other", "unknown")
-CARD = re.compile(r"^📨 來自 (.+?)(?:（(\d+)/(\d+)）)?$")
-HEADED = re.compile(r"^📨 \*\*來自 (.+?)\*\*\n", re.S)
+# The frames, known in the words of every language and of older versions (bot/framewords.py, C-117 2a): named groups
+# sender, i, n (one card of several), name, stamp (a board's 更新於 line)
+CARD = Either(lambda w: "^📨 " + pattern(w("from"), sender="(?P<sender>.+?)")
+              + "(?:" + pattern(w("part"), i=r"(?P<i>\d+)", n=r"(?P<n>\d+)") + ")?$")
+HEADED = Either(lambda w: r"^📨 \*\*" + pattern(w("from"), sender="(?P<sender>.+?)") + r"\*\*\n", re.S)
 NOTIFIED = re.compile(r"^🔔 \*\*\[(.*?)\]\*\* ?", re.S)
-BOARDED = re.compile(r"^📌 \*\*(.+?)\*\*\n(?:-# 更新於 ([^\n]*)\n)?", re.S)
-TYPED = "⌨️ **終端機那邊輸入**\n"
-SOURCED = re.compile(r"^-# 📨 來自 ([^\n]*)(?:\n|$)")  # the line on top of a post to another's channel (dc post --json,
-# C-172a P1d: bot/payloads.py writes it); only the bot puts it there
-SOURCE_WORDS = re.compile(r"^📨 來自 ")
-PIECES = ("🧑 **你**", "💬 ", "🔧 **", "❌\n```", "-# ⤵", "…（這一輪太長")  # how the pieces of a turn's thread begin (bot/process.py)
-NOTICES = ("ℹ️", "⚠️", "❓", "📋", "🧩", "🤖", "✅", "⏳", "⌛", "處理中…", "🖥", "📂", "📝", "🔁", "⏸️", "▶️")  # how the bot's
-# own notices begin (⏸️ ▶️: the talk limit's hold, C-184's pause and resume)
+BOARDED = Either(lambda w: r"^📌 \*\*(?P<name>.+?)\*\*\n(?:-# " + pattern(w("updated"), stamp=r"(?P<stamp>[^\n]*)") + r"\n)?",
+                 re.S)
+SOURCED = Either(lambda w: "^-# 📨 " + pattern(w("from"), sender=r"(?P<sender>[^\n]*)") + r"(?:\n|$)")  # the line on top
+# of a post to another's channel (dc post --json, C-172a P1d: bot/payloads.py writes it); only the bot puts it there
+SOURCE_WORDS = Either(lambda w: "^📨 " + source_words(w("from")))
+NOTICE_SIGNS = ("ℹ️", "⚠️", "❓", "📋", "🧩", "🤖", "✅", "⏳", "⌛", "🖥", "📂", "📝", "🔁", "⏸️", "▶️")  # how the bot's own
+# notices begin (⏸️ ▶️: the talk limit's hold, C-184's pause and resume), and "working…" (notices())
+known = {}
+
+
+def source_words(words):
+    """What a text beginning "📨 " is known as the bot's by: the words before the sender ("來自 "), or, in a language
+    that puts the sender first ("{sender}から"), the whole line being them (as SOURCED): an empty head would take
+    every "📨 " for the bot's, and the words anywhere on the line every "📨 明日から…"."""
+    return re.escape(head(words)) if head(words) else pattern(words, sender=r"[^\n]*?") + r"(?:\n|$)"
+
+
+def typed():
+    """How what the owner typed at the terminal begins ("⌨️ **…**\n"), in every language."""
+    if "typed" not in known:
+        known["typed"] = tuple("⌨️ **%s**\n" % w for w in every("typed"))
+    return known["typed"]
+
+
+def pieces():
+    """How the pieces of a turn's thread begin (bot/process.py)."""
+    if "pieces" not in known:
+        known["pieces"] = (tuple("🧑 **%s**" % w for w in every("you")) + ("💬 ", "🔧 **", "❌\n```", "-# ⤵")
+                           + tuple(head(w) for w in every("too_long")))
+    return known["pieces"]
+
+
+def notices():
+    if "notices" not in known:
+        known["notices"] = NOTICE_SIGNS + tuple(head(w) for w in every("working"))
+    return known["notices"]
 ZWSP = "\u200b"
 
 
@@ -40,9 +74,10 @@ def reserved(text):
     after a "-# " at the start too. A Claude or a script writing it would be read as one of those."""
     text = text or ""
     text = text[3:] if text.startswith("-# ") else text  # (small print first is no way round it: C-172a P1d)
-    for name, hit in (("📨 **來自 …**", HEADED.match(text)), ("🔔 **[…]**", NOTIFIED.match(text)),
-                      ("📌 **…**", BOARDED.match(text)), (TYPED.strip(), text.startswith(TYPED)),
-                      ("-# 📨 來自 …", SOURCE_WORDS.match(text))):
+    sender = framewords.said("from", sender="…")  # (the names in the installation's language)
+    for name, hit in (("📨 **%s**" % sender, HEADED.match(text)), ("🔔 **[…]**", NOTIFIED.match(text)),
+                      ("📌 **…**", BOARDED.match(text)), ("⌨️ **%s**" % framewords.said("typed"), text.startswith(typed())),
+                      ("-# 📨 " + sender, SOURCE_WORDS.match(text))):
         if hit:
             return name
     return None
@@ -57,20 +92,25 @@ def defused(text):
     return text[:i] + ZWSP + text[i:] if i >= 0 else ZWSP + text
 
 
-STATUS = re.compile(r"^-# (?=.*(×\d+|\d+ 秒|context \d+%|背景工作 \d+ 個進行中|<@\d+>))")  # the line events.footer() makes
+def status():
+    """The line events.footer() makes: tools, seconds, background work, context, a mention (every language's)."""
+    if "status" not in known:
+        said = [pattern(w, n=r"\d+") for code in ("seconds", "background") for w in every(code)]
+        known["status"] = re.compile(r"^-# (?=.*(×\d+|%s|context \d+%%|<@\d+>))" % "|".join(said))
+    return known["status"]
 
 
 def footed(text):
     """Does a message end with the status line the bot puts under a reply ("-# Bash×1 · 4 秒 · context 5%": tools,
     seconds, work in the background, context, a mention of the owner)?"""
-    return bool(STATUS.match((text or "").rstrip().split("\n")[-1]))
+    return bool(status().match((text or "").rstrip().split("\n")[-1]))
 
 
 def unfooted(text):
     """A message of the bot's without that one status line at its end: the bot's frame, no part of what was said.
     Only that line: small print the agent itself wrote at the end of its reply ("-# 註：…") is the reply's."""
     lines = (text or "").rstrip().split("\n")
-    if lines and STATUS.match(lines[-1]):
+    if lines and status().match(lines[-1]):
         lines.pop()
     return "\n".join(lines).rstrip()
 
@@ -98,12 +138,12 @@ def of(content, embeds=(), by_bot=False, by_owner=False, remembered=False, autho
         return {"kind": REPLY, "text": unfooted(content) if "status" in framed else content, "registered": True}
     if intent == "board":
         m = BOARDED.match(content) if "board_head" in framed else None
-        return {"kind": BOARD, "name": entry.get("key") or board or (m.group(1) if m else "?"),
-                "updated": m.group(2) if m else None, "text": content[m.end():] if m else content, "registered": True}
+        return {"kind": BOARD, "name": entry.get("key") or board or (m.group("name") if m else "?"),
+                "updated": m.group("stamp") if m else None, "text": content[m.end():] if m else content, "registered": True}
     if intent == "post" and "source" in framed:  # (dc post --json to another's channel: its line on top comes off)
         m = SOURCED.match(content)
         return {"kind": RELAYED, "sender": senders.label(entry.get("from"), name_of) or "?",
-                "text": content[m.end():] if m else content, "registered": True}
+                "text": content[m.end():] if m else content, "registered": True}  # (m: SOURCED's)
     if intent in ("post", "notify", "talk"):
         out = of_guessed(content, embeds, by_bot, by_owner, remembered, author, board)
         if out["kind"] not in (RELAYED, NOTICE):  # (posted into its sender's own channel: no frame round it)
@@ -133,33 +173,34 @@ def of_guessed(content, embeds=(), by_bot=False, by_owner=False, remembered=Fals
         return {"kind": REPLY, "text": unfooted(content)}
     if board:  # (a plain fact too; the first part's heading is taken off as ever)
         m = BOARDED.match(content)
-        return {"kind": BOARD, "name": board, "updated": m.group(2) if m else None, "text": content[m.end():] if m else content}
+        return {"kind": BOARD, "name": board, "updated": m.group("stamp") if m else None, "text": content[m.end():] if m else content}
     for e in embeds or ():
         m = CARD.match(str((e or {}).get("author") or ""))
         if m:
-            out = {"kind": RELAYED, "sender": m.group(1), "text": str(e.get("description") or "")}
-            if m.group(2):
-                out["part"] = (int(m.group(2)), int(m.group(3)))
+            out = {"kind": RELAYED, "sender": m.group("sender"), "text": str(e.get("description") or "")}
+            if m.group("i"):
+                out["part"] = (int(m.group("i")), int(m.group("n")))
             return out
     m = HEADED.match(content)
     if m:
-        return {"kind": RELAYED, "sender": m.group(1), "text": content[m.end():]}
+        return {"kind": RELAYED, "sender": m.group("sender"), "text": content[m.end():]}
     m = SOURCED.match(content)
     if m:
-        return {"kind": RELAYED, "sender": m.group(1), "text": content[m.end():]}
+        return {"kind": RELAYED, "sender": m.group("sender"), "text": content[m.end():]}
     m = NOTIFIED.match(content)
     if m:
         return {"kind": NOTICE, "sender": m.group(1) or "?", "text": content[m.end():]}
     m = BOARDED.match(content)
     if m:
-        return {"kind": BOARD, "name": m.group(1), "updated": m.group(2), "text": content[m.end():]}
+        return {"kind": BOARD, "name": m.group("name"), "updated": m.group("stamp"), "text": content[m.end():]}
     if content.startswith(">>> "):
         return {"kind": INTERIM, "text": content[4:]}
-    if content.startswith(TYPED):
-        return {"kind": TERMINAL, "text": unquoted(content[len(TYPED):])}
-    if content.startswith(PIECES):
+    head_typed = next((t for t in typed() if content.startswith(t)), None)
+    if head_typed:
+        return {"kind": TERMINAL, "text": unquoted(content[len(head_typed):])}
+    if content.startswith(pieces()):
         return {"kind": PROCESS, "text": content}
-    if content.startswith(NOTICES) and not footed(content):
+    if content.startswith(notices()) and not footed(content):
         return {"kind": BOT, "text": content}
     # the bot's, in no frame known here, or with a reply's status line under it though it begins like a notice (a
     # reply no longer remembered: only the newest are): a reply or a notice, not to be told
@@ -170,30 +211,30 @@ def worded(what, where, connector=None):
     """Who said it, in words, for a reader of the channel `where` ("#秘書", or None when the channel is not known).
     The protocol's wording: not tied to one agent ("agent"; the channel's connector may be named), the sender of
     what was sent or notified as the sender wrote itself ("#頻道", "機器 上的 …"), a board by its name. A message
-    another conversation sent is a "訊息" until senders say which kind (交談／紀錄)."""
-    kind, place = what.get("kind"), where or "別的頻道"
-    agent = "agent（%s）" % connector if connector else "agent"
+    another conversation sent is a "訊息" until senders say which kind (交談／紀錄). The words: "dcbot.worded.*", in
+    the installation's language (C-117 2a)."""
+    kind, place = what.get("kind"), where or say("elsewhere")
+    agent = say("agent_named", connector=connector) if connector else say("agent")
     if kind == REPLY:
-        return "%s 的 %s 的回覆" % (place, agent)
+        return say("reply", place=place, agent=agent)
     if kind == INTERIM:
-        return "%s 的 %s 中途說的話" % (place, agent)
+        return say("interim", place=place, agent=agent)
     if kind == RELAYED:
-        part = "（第 %d/%d 張）" % what["part"] if what.get("part") else ""
-        return "%s 傳到 %s 的訊息%s" % (what.get("sender") or "?", place, part)
+        part = say("part", i=what["part"][0], n=what["part"][1]) if what.get("part") else ""
+        return say("relayed", sender=what.get("sender") or "?", place=place, part=part)
     if kind == NOTICE:
-        return "%s 在 %s 的通知" % (what.get("sender") or "?", place)
+        return say("notice", sender=what.get("sender") or "?", place=place)
     if kind == BOARD:
-        return "%s 的看板「%s」%s" % (place, what.get("name") or "?", "（更新於 %s）" % what["updated"] if what.get("updated") else "")
-    if kind == TERMINAL:
-        return "使用者在 %s 的終端機打的" % place
-    if kind == PROCESS:
-        return "%s 的 📋 過程（機器人整理的）" % place
-    if kind == BOT:
-        return "機器人在 %s 的通知" % place
-    if kind == BOT_UNKNOWN:
-        return "機器人在 %s 的訊息（分不出是回覆還是通知）" % place
-    if kind == OWNER:
-        return "使用者（在 %s）" % place
+        updated = say("board_updated", stamp=what["updated"]) if what.get("updated") else ""
+        return say("board", place=place, name=what.get("name") or "?", updated=updated)
+    if kind in (TERMINAL, PROCESS, BOT, BOT_UNKNOWN, OWNER):
+        return say(kind, place=place)
     if kind == OTHER:
-        return "%s 裡 %s 的訊息" % (place, what.get("sender") or "?")
-    return "%s 的訊息（查不到是誰說的：%s）" % (place, what.get("why") or "原因不明")
+        return say("other", place=place, sender=what.get("sender") or "?")
+    return say("unknown", place=place, why=what.get("why") or say("why_unknown"))
+
+
+def say(code, **fields):
+    """worded()'s words: in the language bot/messages.py read (a tool that never loads it: the setting)."""
+    language = messages.loaded["lang"] if messages.loaded["stamp"] is not False else None
+    return alt_text.fill(alt_text.lookup("dcbot.worded." + code, language) or code, fields)

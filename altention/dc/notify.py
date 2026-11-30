@@ -32,6 +32,7 @@ import sys
 HOME_REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # altention/dc/ -> the engine
 sys.path.insert(0, HOME_REPO)
 from altention.dc import botside  # noqa: E402  (which machine runs the bot, and the one way to its dcctl)
+from altention import text as alt_text  # noqa: E402
 
 quote, dcctl_on, this_engine = botside.quote, botside.dcctl_on, botside.this_engine
 
@@ -50,7 +51,7 @@ def bot_machine():
     try:
         return botside.bot_machine(CACHE, "altention dc notify")
     except botside.NoBot as e:
-        sys.exit("altention dc notify：%s" % e)
+        sys.exit(alt_text.t("notify.failed", error=e))
 
 
 def main():
@@ -60,11 +61,11 @@ def main():
     ap.add_argument("message", nargs="*")
     a = ap.parse_args()
     if a.wait is not None and not 1 <= a.wait <= botside.WAIT_MOST:
-        sys.exit("altention dc notify：--wait 要給 1 到 %d 的秒數" % botside.WAIT_MOST)
+        sys.exit(alt_text.t("notify.wait_range", wait_most=botside.WAIT_MOST))
     text = " ".join(a.message) if a.message else sys.stdin.read()
     text = text.strip()
     if not text:
-        sys.exit("altention dc notify：沒有訊息")
+        sys.exit(alt_text.t("notify.no_message"))
     me = socket.gethostname().split(".")[0]
     post = {"text": text, "from_name": me, "notify": True}
     if a.wait is not None:
@@ -81,7 +82,7 @@ def main():
     try:
         r = botside.run(["post"], data, repo=HOME_REPO, where=where, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except botside.NoBot as e:
-        sys.exit("altention dc notify：%s" % e)
+        sys.exit(alt_text.t("notify.failed", error=e))
     if r.returncode != 0:
         sys.stderr.write((r.stderr or r.stdout).decode("utf-8", "replace"))
     elif a.wait is not None:  # the message's ID, on the last line

@@ -211,6 +211,7 @@ class OnReady(unittest.TestCase):
         bot.get_guild.return_value = None
         bot.audit = mock.AsyncMock()
         bot.sync_menu = mock.AsyncMock()
+        bot.tmux.read_words = mock.AsyncMock()
         bot.loop.create_task.side_effect = lambda coro: coro.close()
         bot.catchup = mock.Mock()
         return main, bot

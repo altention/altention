@@ -5,7 +5,9 @@ import sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))))
 from altention import testing as _testing  # noqa: E402
 _testing.guard_home()  # tests never touch the real home (altention/testing.py)
+import ast
 import importlib.util
+import json
 import os
 import pwd
 import shutil
@@ -235,6 +237,12 @@ class Identity(unittest.TestCase):
         self.assertEqual(kind, "unknown")
         self.assertIn("判斷不了", why)
         self.assertIn("判斷不了", refused)
+        with mock.patch.object(config, "inventory", side_effect=config.ConfigError("壞了")):
+            self.assertEqual(engine_id.refusal(self.main, "x", with_kind=True), ("unknown", refused), "3h: the kind too")
+        second = os.path.join(self.home, "second")
+        git(self.home, "clone", "-q", self.main, second)
+        self.assertEqual(engine_id.refusal(second, "x", with_kind=True)[0], "other")
+        self.assertEqual(engine_id.refusal(self.main, "x", with_kind=True), ("official", ""))
 
     def test_the_test_switch_counts_only_outside_the_real_home(self):
         second = os.path.join(self.home, "second")
@@ -357,3 +365,82 @@ class Applied(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TextCopy(unittest.TestCase):
+    """engine_id.py reads its words by a copy of update.py's reader (text.py's lookup() and fill(); it is run before
+    the engine can be imported; manager 11-23): the same tables through both say the same, falling back and failing
+    to fill too; the words follow the installation's language and never stop the check."""
+
+    def setUp(self):
+        from altention import text
+        self.text = text
+        for patcher in (mock.patch.dict(text._tables, clear=True), mock.patch.dict(engine_id._tables, clear=True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def both(self, key, language):
+        return engine_id._lookup(key, language), self.text.lookup(key, language)
+
+    def instance(self, body):
+        """A throwaway instance named by ALT_INSTANCE whose plugins.json is `body` (a string as written)."""
+        inst = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, inst)
+        with open(os.path.join(inst, "plugins.json"), "w", encoding="utf-8") as f:
+            f.write(body)
+        return mock.patch.dict(os.environ, {"ALT_INSTANCE": inst})
+
+    def test_the_installations_language_and_never_raises(self):
+        en, zh = self.text.table("en", "engine_id"), self.text.table("zh-TW", "engine_id")
+        with self.instance(json.dumps({"core": {"language": "en"}})):
+            self.assertEqual(engine_id._language(), "en")
+            self.assertEqual(engine_id.alt_text.t("engine_id.source_default"), en["engine_id.source_default"])
+        for broken in ("{not json", json.dumps([1]), json.dumps({"core": "x"}), json.dumps({"core": {"language": 3}})):
+            with self.instance(broken):
+                self.assertEqual(engine_id._language(), "zh-TW", broken)
+                self.assertEqual(engine_id.alt_text.t("engine_id.source_default"), zh["engine_id.source_default"])
+        with mock.patch.dict(os.environ, {"ALT_INSTANCE": "-"}):
+            self.assertEqual(engine_id._language(), "zh-TW", "a machine that left its instance")
+        with mock.patch.object(engine_id, "_language", side_effect=RuntimeError("broken")):
+            self.assertEqual(engine_id.alt_text.t("engine_id.source_default"), zh["engine_id.source_default"])
+        self.assertEqual(engine_id.alt_text.t("engine_id.no_such_key", n=1), "engine_id.no_such_key")
+
+    def test_every_unknown_says_it_cannot_be_told(self):
+        """Every unknown reason goes through engine_id.cannot_tell (the same words whatever the reason; the
+        installer's code fail core.engine.unknown says the kind, tests/install/acceptance.py compares that)."""
+        for lang in self.text.LANGUAGES:
+            words = self.text.table(lang, "engine_id")["engine_id.cannot_tell"]
+            self.assertIn("{reason}", words, lang)
+            self.assertTrue(max(words.split("{reason}"), key=len).strip(), lang)
+        src = open(engine_id.__file__, encoding="utf-8").read()
+        for key in ("link_nowhere", "unreadable", "list_broken"):
+            self.assertNotIn('("unknown", "", alt_text.t("engine_id.%s"' % key, src, "said without cannot_tell")
+
+    def test_standard_library_only_and_python_3_8(self):
+        tree = ast.parse(open(engine_id.__file__, encoding="utf-8").read(), feature_version=(3, 8))
+        top = set()
+        for node in tree.body:  # module level: the script runs before the engine can be imported
+            if isinstance(node, ast.Import):
+                top |= {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                top.add((node.module or "").split(".")[0])
+        self.assertEqual(top - {"json", "os", "pwd", "sys"}, set())
+
+    def test_run_as_a_script_in_english(self):
+        """The shell scripts run it as a file, the engine not on the path; the instance says English."""
+        with self.instance(json.dumps({"core": {"language": "en"}})):
+            wt = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, wt)
+            os.makedirs(os.path.join(wt, "altention", "locale"))
+            shutil.copy(engine_id.__file__, os.path.join(wt, "altention", "engine_id.py"))
+            shutil.copytree(os.path.join(ENGINE, "altention", "locale", "en"), os.path.join(wt, "altention", "locale", "en"))
+            with open(os.path.join(wt, ".git"), "w") as f:
+                f.write("gitdir: /nowhere/main/.git/worktrees/x\n")
+            env = {k: v for k, v in os.environ.items() if k != "ALT_TEST_ANY_ENGINE"}
+            r = subprocess.run(["/usr/bin/python3", "-I", os.path.join(wt, "altention", "engine_id.py")],
+                               capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("This is not this machine's engine:", r.stdout)
+        self.assertIn("is a git worktree (of /nowhere/main)", r.stdout)
+        self.assertEqual(r.stderr, "")
+

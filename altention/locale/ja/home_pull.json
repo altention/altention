@@ -1,0 +1,15 @@
+{
+ "home_pull.said": "home-pull：{text}",
+ "home_pull.unknown_args": "home-pull：{args}は使えません（使えるのは--quiet、--take-refusedだけです。-hで説明を表示）。何もしていません",
+ "home_pull.not_repo": "home-pull：{repo}はgit repoではありません",
+ "home_pull.mode_unreadable": "home-pull：エンジンの更新モードを読めません（{problem}）。前回の{mode}のまま進めます",
+ "home_pull.notify_mode": "core.updateはnotifyです：エンジンは自動では更新されません（新しいリリースがあればdoctorが知らせます。今すぐ最新のリリースに更新するには：home-pull --take-refused）",
+ "home_pull.fetch_failed": "fetchに失敗しました。更新していません",
+ "home_pull.no_release": "まだリリース（tag vX.Y.Z）がありません。更新は不要です",
+ "home_pull.held_back_end": "更新していません。強制するには--take-refusedを使います",
+ "home_pull.links_error": "home-pull：リンクの変更中にエラーが出ました：{e}",
+ "home_pull.bot_restarts": "home-pull：ボットは自分で再起動して新しいバージョンを使います",
+ "home_pull.skill_links_error": "home-pull：skillのリンクの追加中にエラーが出ました：{error}",
+ "home_pull.busy": "home-pull：{e}（別の同期かデプロイがまだ実行中です）。今回は更新しません",
+ "home_pull.updated_to": "{head}に更新しました"
+}

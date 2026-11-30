@@ -168,13 +168,13 @@ def update_mode():
             m = None
         if m in UPDATE_MODES:
             return m, problem
-        return "notify", problem or "%s，也沒有上次讀到的模式：照 notify，不自動更新" % (unseen or "上次讀到的模式不能用")
+        return "notify", problem or alt_text.t("update.no_mode_fallback", problem=unseen or alt_text.t("update.last_mode_unusable"))
     core, problem, unseen = instance_core()
     if core is None:
         return last(problem, unseen)
     mode = core.get("update", "notify")
     if mode not in UPDATE_MODES:
-        return last("plugins.json 的 core.update 是 %s，只能是 notify、release 或 branch" % json.dumps(mode, ensure_ascii=False)[:40])
+        return last(alt_text.t("update.bad_mode", mode=json.dumps(mode, ensure_ascii=False)[:40]))
     return mode, ""
 
 
@@ -188,28 +188,28 @@ def instance_core():
             with open(pointer) as f:
                 named = f.readline().strip()
         except (OSError, UnicodeDecodeError) as e:
-            return None, "讀不了 %s（%s）" % (pointer, e), ""
+            return None, alt_text.t("update.pointer_unreadable", pointer=pointer, error=e), ""
     if named == "-":  # this machine has left its instance
-        return None, "", "這台已經離開實例"
+        return None, "", alt_text.t("update.left_instance")
     if named:
         inst = os.path.expanduser(named)
         if not os.path.isdir(inst):
-            return None, "實例資料夾不存在：%s" % inst, ""
+            return None, alt_text.t("update.instance_dir_missing", folder=inst), ""
     else:
         inst = os.path.join(os.path.expanduser(os.environ.get("ALT_ROOT") or "~/altention"), "instance")
         if not os.path.isdir(inst):
-            return None, "", "看不到實例（%s）" % inst
+            return None, "", alt_text.t("update.instance_not_seen", folder=inst)
     path = os.path.join(inst, "plugins.json")
     try:
         with open(path, encoding="utf-8") as f:
             got = json.load(f)
     except FileNotFoundError:
-        return None, "", "實例裡沒有 %s" % path
+        return None, "", alt_text.t("update.no_plugins_json", path=path)
     except (OSError, ValueError, UnicodeDecodeError) as e:
-        return None, "讀不出 %s（%s）" % (path, e), ""
+        return None, alt_text.t("update.file_unreadable", path=path, error=e), ""
     core = got.get("core", {}) if isinstance(got, dict) else None
     if not isinstance(core, dict):
-        return None, "%s 的%s不是物件" % (path, " core" if isinstance(got, dict) else "內容"), ""
+        return None, alt_text.t("update.not_object", path=path, what=" core" if isinstance(got, dict) else alt_text.t("update.not_object_content")), ""
     return core, "", ""
 
 
@@ -233,6 +233,103 @@ def notes_language():
     core = instance_core()[0]
     lang = core.get("language") if core else None
     return lang.strip() if isinstance(lang, str) and lang.strip() else LANGUAGE
+
+
+# The words people read (i18n stage 3; manager 11-23): from locale/<language>/update.json, read here by a copy of
+# altention/text.py's lookup() and fill(), because this module imports nothing of the engine (the docstring: as
+# the supervisor, a bug anywhere else must not stop the fixes from arriving). Every copy of the reader (here, engine_id.py,
+# cron_update.py, cron_sync.py, …) is the same word for word between the "words reader" marks, its own name in _NAME,
+# and reads as text.py does: altention/tests/test_words_reader.py finds them all and checks both, so changing one
+# is changing all of them (manager 11-23). It never raises: a table that cannot be read is passed over (the
+# next language, at last the key itself) and the update goes on.
+_NAME = "update"  # what the reader's stderr line starts with
+
+
+def _locale_dir():
+    return os.path.join(ENGINE, "altention", "locale")
+
+
+# --- words reader v1: the same in every copy, word for word (altention/tests/test_words_reader.py) ---
+_LANGUAGES, _FALLBACK, _DEFAULT = ("zh-TW", "en", "ja"), "en", "zh-TW"  # text.LANGUAGES, FALLBACK, DEFAULT
+_FAKE, _FAKE_ON = "xx", "ALTENTION_FAKE_LANGUAGE"  # text.FAKE, FAKE_ON (tests only)
+_tables = {}
+
+
+def _table(language, area):
+    """text.table()."""
+    got = _tables.get((language, area))
+    if got is None:
+        path = os.path.join(_locale_dir(), language, area + ".json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                got = json.load(f)
+            if not isinstance(got, dict):
+                raise ValueError("not an object")
+        except FileNotFoundError:
+            got = {}
+        except (OSError, ValueError) as e:
+            print("%s: %s cannot be read (%s); the words of other languages are used" % (_NAME, path, e), file=sys.stderr)
+            got = {}
+        _tables[(language, area)] = got
+    return got
+
+
+def _lookup(key, language):
+    """text.lookup(key, language) with a language given."""
+    if language == _FAKE and os.environ.get(_FAKE_ON) == "1":
+        said = _lookup(key, _DEFAULT)
+        return None if said is None else "\u27e6%s\u27e7" % said
+    language = language if language in _LANGUAGES else _DEFAULT
+    area = key.split(".", 1)[0]
+    for one in dict.fromkeys((language, _FALLBACK, _DEFAULT)):
+        said = _table(one, area).get(key)
+        if isinstance(said, str) and said:
+            return said
+    return None
+
+
+def _fill(words, fields):
+    """text.fill()."""
+    try:
+        return words.format(**fields) if fields else words
+    except (KeyError, IndexError, ValueError):
+        return words
+# --- end words reader ---
+
+
+_asking = []  # words said while the language itself is being read (instance_core() says why it cannot): zh-TW
+
+
+def _t(key, **fields):
+    """text.t(), in the installation's language (notes_language())."""
+    language = _DEFAULT
+    if not _asking:
+        _asking.append(key)
+        try:
+            language = notes_language()
+        except Exception:  # the words must not stop the update
+            pass
+        finally:
+            _asking.pop()
+    return _fill(_lookup(key, language) or key, fields)
+
+
+def _read_words():
+    """A round's tables read before it moves anything (#code-review-2 on 35af8545): the move puts the new version's
+    locale files on the disk under the running old code; a table first read after it would say a key renamed or
+    gone as the key itself, or a field changed as it stands. The tables of an earlier round are let go."""
+    _tables.clear()
+    language = _DEFAULT
+    try:
+        language = notes_language()
+    except Exception:  # the words must not stop the update
+        pass
+    for one in dict.fromkeys((language if language in _LANGUAGES else _DEFAULT, _FALLBACK, _DEFAULT)):
+        _table(one, "update")
+
+
+class alt_text(object):  # noqa: N801 (read as everywhere else: alt_text.t(…))
+    t = staticmethod(_t)
 
 
 def send(text, channel=None):
@@ -343,11 +440,10 @@ def tell_release(rnd, tag):
         return True  # posted as a card, or the bot's machine tells it (U5: one 🆕 for the whole installation)
     now, found = release_in(rnd)
     newer = releases_between(rnd, found[now] if now else None, tag)
-    text = "🆕 有新版本 %s 可以更新" % tag
-    text += "（這台現在是 %s）。" % now if now else "。"
+    text = alt_text.t("update.new_version", tag=tag)
+    text += alt_text.t("update.this_machine_now", now=now) if now else alt_text.t("update.sentence_end")
     text += notes_of(rnd, tag, newer)
-    text += ("\n\n要更新：跟 Claude 說「更新引擎」。更新前會先檢查新版能不能正常跑；沒通過就不換，你改過的東西也不會被蓋掉。"
-             "\n想以後有新版就自己更新：跟 Claude 說「引擎改成自動更新」。")
+    text += (alt_text.t("update.how_to_update"))
     return send(text)
 
 
@@ -363,7 +459,7 @@ def card_of(rnd, tag):
     except (OSError, subprocess.SubprocessError):
         return False
     if r.returncode not in (0, NOT_THE_BOT_MACHINE):
-        SKIPPED.append("貼不了更新卡片（%s），改用文字" % " ".join((r.stdout or "").split())[-160:])
+        SKIPPED.append(alt_text.t("update.card_failed", said=" ".join((r.stdout or "").split())[-160:]))
     return r.returncode in (0, NOT_THE_BOT_MACHINE)
 
 
@@ -534,11 +630,11 @@ def tell_updated(rnd, start=False):
             return  # the supervisor took it back (or git cannot say): not running it; told once that is gone
         between = sorted((t for t, v in found.items() if floor < v < found[now]), key=found.get)
         if os.environ.get(ON_A_CARD):  # altention update go: its card says it (C-57 U2), the record is written
-            SAID.append("引擎更新到 %s（寫在更新卡片上）" % now)
+            SAID.append(alt_text.t("update.updated_on_card", now=now))
         elif not tell_version(rnd, now, between):
             return
         else:
-            SAID.append("已推播：引擎更新到 %s" % now)
+            SAID.append(alt_text.t("update.told_updated", now=now))
     os.makedirs(state_dir(), exist_ok=True)
     write_stamped(path, {"tag": now, "at": time.time()})
 
@@ -587,7 +683,7 @@ def release_notes(rnd, tag, text=None, most=NOTES_LINES, room=NOTES_CHARS, lang=
     bullets = bullets_of(parts.get(own, []))
     # a sentence ends at "." "!" "?" before a space; in the installation's own words also at 。！？ (no space after
     # them), not in the English part, whose quoted Chinese would end its first sentence too early
-    end = r"[.!?](?=\s)|[。！？]" if bullets else r"[.!?。](?=\s)"
+    end = r"[.!?](?=\s)|[。！？]" if bullets else r"[.!?。](?=\s)"  # i18n: keep (sentence ends in any language, not words)
     bullets = bullets or bullets_of(parts.get(None, []) + parts.get("for people", []))
     lines, cut, size = [], False, 0
     for b in bullets:
@@ -611,12 +707,12 @@ def notes_of(rnd, tag, versions):
     if len(versions) <= 1:
         notes = release_notes(rnd, tag)
         if notes is None:
-            return "CHANGELOG.md 裡沒有這版的說明。"
+            return alt_text.t("update.no_notes")
         if not notes[0]:
-            return "這版改了什麼在 CHANGELOG.md 的 %s 一節。" % tag
-        text = "這版的重點：\n" + "\n".join("- " + n for n in notes[0])
+            return alt_text.t("update.notes_in_changelog", tag=tag)
+        text = alt_text.t("update.highlights") + "\n".join("- " + n for n in notes[0])
         if notes[1]:
-            text += "\n（只列每項的第一句；完整的在 CHANGELOG.md 的 %s 一節）" % tag
+            text += alt_text.t("update.first_sentences_tag", tag=tag)
         return text
     log = rnd.git("show", "%s:CHANGELOG.md" % tag).stdout
     parts, left, room, cut = [], [], ALL_CHARS, False
@@ -626,26 +722,26 @@ def notes_of(rnd, tag, versions):
             left.append(v)
             continue
         if notes is None or not notes[0]:
-            parts.append("**%s**：CHANGELOG.md 裡沒有這版的重點" % v)
+            parts.append(alt_text.t("update.no_highlights", version=v))
             continue
         parts.append("**%s**\n" % v + "\n".join("- " + n for n in notes[0]))
         room -= sum(len(n) for n in notes[0])
         cut = cut or notes[1]
-    text = "改了什麼（新的在前）：\n\n" + "\n\n".join(parts)
+    text = alt_text.t("update.changes_newest_first") + "\n\n".join(parts)
     if left:
-        text += "\n\n（還有 %s 的改動沒列出來；完整的在 CHANGELOG.md）" % "、".join(left)
+        text += alt_text.t("update.more_not_listed", versions=alt_text.t("update.list_sep").join(left))
     elif cut:
-        text += "\n\n（只列每項的第一句；完整的在 CHANGELOG.md）"
+        text += alt_text.t("update.first_sentences")
     return text
 
 
 def tell_version(rnd, tag, between):
     """The notice that this machine now runs `tag` (to update_channel()), with what it and the releases `between`
     brought. True when it went out."""
-    text = "✅ 引擎已更新到 %s" % tag
+    text = alt_text.t("update.updated_to", tag=tag)
     if between:
-        text += "（中間的 %s 也一起裝上了）" % "、".join(between)
-    return send(text + "。" + notes_of(rnd, tag, [tag] + sorted(between, key=lambda t: tuple(map(int, RELEASE_TAG.match(t).groups())), reverse=True)))
+        text += alt_text.t("update.also_installed", versions=alt_text.t("update.list_sep").join(between))
+    return send(text + alt_text.t("update.sentence_end") + notes_of(rnd, tag, [tag] + sorted(between, key=lambda t: tuple(map(int, RELEASE_TAG.match(t).groups())), reverse=True)))
 
 
 def last_alive():
@@ -670,10 +766,10 @@ def blocked_hash():
     except FileNotFoundError:
         return ""
     except (OSError, ValueError) as e:
-        alert("update", "alive-unreadable", "讀不出 %s（%s），當成沒有被擋的紀錄" % (path, e), notify=False)
+        alert("update", "alive-unreadable", alt_text.t("update.refused_unreadable", path=path, error=e), notify=False)
         return ""
     if not isinstance(got, dict):  # [] or a bare value: no record either, and said like an unreadable one
-        alert("update", "alive-unreadable", "%s 不是物件，當成沒有被擋的紀錄" % path, notify=False)
+        alert("update", "alive-unreadable", alt_text.t("update.refused_not_object", path=path), notify=False)
         return ""
     b = got.get("blocked")
     return b.get("hash", "") if isinstance(b, dict) and isinstance(b.get("hash"), str) else ""
@@ -720,6 +816,18 @@ def mark_ok(name, extra=None):
         pass
 
 
+REPEAT = " ×%d"  # an alert's count, after its words: no words of any language (i18n 2b; the launchers import nothing)
+
+
+def repeats(said):
+    """How many times an alert row's text says it came: its " ×N", or the "（共 N 次）" of rows written before; 1."""
+    head, mark, count = said.rpartition(" ×")
+    if mark and count.isdigit():
+        return int(count)
+    head, mark, count = said.rpartition("（共 ")  # i18n: keep (rows an engine before i18n 2b-d wrote)
+    return int(count[:-3]) if mark and count.endswith(" 次）") and count[:-3].isdigit() else 1  # i18n: keep (same)
+
+
 def add_alert(rows, stamp, source, kind, text, keep=200):
     """The alerts file's rows with this one added: one source and kind keeps one row, the newest, counted (an
     earlier one is taken out), so kinds repeating, even in turn, never push the others out; then the last `keep`. The same in update.py,
@@ -728,9 +836,8 @@ def add_alert(rows, stamp, source, kind, text, keep=200):
     for i in range(len(rows) - 1, -1, -1):  # an earlier row of the same source and kind: this one takes its place
         row = rows[i].rstrip("\n").split("\t", 3)
         if len(row) == 4 and row[1] == source and row[2] == kind:
-            head, mark, count = row[3].rpartition("（共 ")
-            n = int(count[:-3]) + 1 if mark and count.endswith(" 次）") and count[:-3].isdigit() else 2
-            text, rows = "%s（共 %d 次）" % (text, n), rows[:i] + rows[i + 1:]
+            n = repeats(row[3]) + 1
+            text, rows = text + REPEAT % n, rows[:i] + rows[i + 1:]
             break
     return (rows + ["%s\t%s\t%s\t%s\n" % (stamp, source, kind, text)])[-keep:]
 
@@ -778,9 +885,9 @@ def alert(source, kind, text, notify=True):
     except OSError:
         pass  # cannot write the record: then every time (better twice than never)
     if source == "update" and kind not in NOT_ABOUT_UPDATING:  # C-57: about updating, to update_channel()
-        send("⚠️ 引擎更新：%s" % text)
+        send(alt_text.t("update.alert_update", text=text))
     else:
-        send("⚠️ %s：%s" % (source, text), DEFAULT_CHANNEL)
+        send(alt_text.t("update.alert_other", source=source, text=text), DEFAULT_CHANNEL)
 
 
 ON_A_CARD = "ALT_UPDATE_CARD"  # set by altention update go: its card tells what this round did, no notice of its own
@@ -824,8 +931,7 @@ def write_restart_flag(tell=None):
         os.replace(flag + ".tmp", flag)
         return True
     except OSError as e:
-        (tell or alert)("update", "restart", "新版本已經換上，但沒辦法叫機器人自己重啟，所以機器人還在跑舊版；你的東西都沒動。"
-                         "要套用新版：在 Discord 打 !restart。（細節：寫不了機器人的重啟旗標：%s）" % e)
+        (tell or alert)("update", "restart", alt_text.t("update.restart_flag_failed", error=e))
         return False
 
 
@@ -837,10 +943,10 @@ def install_deps():
                            stderr=subprocess.STDOUT, universal_newlines=True, errors="replace", timeout=PIP_TIMEOUT,
                            stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
-        return "pip install %d 秒沒有結束" % PIP_TIMEOUT
+        return alt_text.t("update.pip_timeout", seconds=PIP_TIMEOUT)
     except OSError as e:
-        return "跑不了 pip（%s）" % e
-    return "" if r.returncode == 0 else "pip install 失敗（結束碼 %d）：%s" % (r.returncode, " ".join(r.stdout.split())[-300:])
+        return alt_text.t("update.pip_not_run", error=e)
+    return "" if r.returncode == 0 else alt_text.t("update.pip_failed", returncode=r.returncode, output=" ".join(r.stdout.split())[-300:])
 
 
 # dcbot/supervisor.py's subject for a step back while packages install (altention/sync.py has the same; a test holds them)
@@ -848,7 +954,9 @@ STEP_BACK_SUBJECT = re.compile(r"^dcbot: step back to ([0-9a-f]{7}) while packag
 # and for a rollback (put_back(); the same as altention/sync.py's, a test holds them)
 ROLLBACK_SUBJECT = re.compile(r"^dcbot: roll back( \(partial\))? to ([0-9a-f]{7}) \(.*\)$")
 RETRY_AFTER = 3600  # a pip that failed is tried again an hour later, not every round (#code-review of df95bc2)
-INSTALLING = "安裝中…"
+def installing():
+    """The deps-pending record's why before pip starts (words only: nothing compares them)."""
+    return alt_text.t("update.installing")
 
 
 def deps_pending():
@@ -892,7 +1000,7 @@ def after_move(rnd, before, after, tell=None):
     pending = deps_pending()
     if has_venv() and (pending or rnd.git("rev-parse", "-q", "--verify", "%s:%s" % (before, REQUIREMENTS)).stdout.strip()
                        != rnd.git("rev-parse", "-q", "--verify", "%s:%s" % (after, REQUIREMENTS)).stdout.strip()):
-        mark_deps(after, INSTALLING if not pending else str(pending.get("why") or INSTALLING),
+        mark_deps(after, installing() if not pending else str(pending.get("why") or installing()),
                   0 if not pending else pending.get("next") or 0, 0 if not pending else tries_of(pending))
         return False
     if bot_version(rnd, before) == bot_version(rnd, after) or not bot_running():
@@ -938,22 +1046,20 @@ def install_pending(tell=None):
         return ""  # another one is installing
     try:
         head, tries = str(pending.get("head") or ""), tries_of(pending)
-        mark_deps(head, INSTALLING, time.time() + PIP_TIMEOUT + 60, tries)
+        mark_deps(head, installing(), time.time() + PIP_TIMEOUT + 60, tries)
         why = install_deps()
         if why:
             mark_deps(head, why, time.time() + RETRY_AFTER, tries + 1)
-            (tell if not tries else lambda *a: alert(*a, notify=False))("update", "deps", "新版本已經換上，但機器人需要的套件沒裝好，所以機器人還在跑舊版，一小時後會自己再試；你的東西都沒動。"
-                 "要現在處理：跟 Claude 說「幫我裝機器人的套件」。（細節：引擎更新到 %s，套件沒裝上：%s；"
-                 "在這台的引擎跑 dcbot/install.sh，再在 Discord 打 !restart）" % (head[:12], why))
-            return "機器人要的套件沒裝上，沒有重啟（見 alerts）"
+            (tell if not tries else lambda *a: alert(*a, notify=False))("update", "deps", alt_text.t("update.deps_failed", version=head[:12], why=why))
+            return alt_text.t("update.deps_no_restart")
         now = subprocess.run(["git", "-C", ENGINE, "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              universal_newlines=True, timeout=GIT_TIMEOUT, stdin=subprocess.DEVNULL).stdout.strip()
         if now != head:  # moved on while pip ran: what it needs is the next try's
-            mark_deps(now, INSTALLING, 0, tries)
-            return "套件裝好了，但引擎又前進了，下一輪再對新的版本裝一次"
+            mark_deps(now, installing(), 0, tries)
+            return alt_text.t("update.deps_engine_moved")
         mark_deps("", "")
         restart = bot_running() and write_restart_flag(tell)
-        return "機器人要的套件裝好了%s" % ("，機器人會自己重啟套用新版" if restart else "")
+        return alt_text.t("update.deps_installed", restart_note=alt_text.t("update.deps_installed_restart") if restart else "")
     finally:
         lock.close()
 
@@ -970,11 +1076,11 @@ def verdict():
     here = os.path.realpath(ENGINE)
     dotgit = os.path.join(here, ".git")
     if os.path.isfile(dotgit):
-        return ("other", "%s 是 git worktree，不是這台的引擎" % here)
+        return ("other", alt_text.t("update.is_worktree", here=here))
     if os.path.lexists(dotgit) and not os.path.isdir(dotgit):  # a link to somewhere not there: a share not mounted yet
-        return ("wait", "%s 讀不到" % dotgit)
+        return ("wait", alt_text.t("update.unreadable", path=dotgit))
     if not os.path.lexists(dotgit) and not os.path.isfile(os.path.join(here, "altention", "engine_id.py")):
-        return ("wait", "%s 讀不到" % dotgit)  # not an engine's folder (yet)
+        return ("wait", alt_text.t("update.unreadable", path=dotgit))  # not an engine's folder (yet)
     # no .git but the engine's files: unpacked from an archive, decided by the places below like a clone
     try:
         with open(os.path.expanduser("~/.config/altention/engine")) as f:
@@ -982,20 +1088,20 @@ def verdict():
     except (OSError, UnicodeDecodeError):
         named = ""
     if named and os.path.isdir(named):
-        return ("ok", "") if os.path.realpath(named) == here else ("other", "這台的引擎在 %s" % os.path.realpath(named))
+        return ("ok", "") if os.path.realpath(named) == here else ("other", alt_text.t("update.engine_is_at", path=os.path.realpath(named)))
     root = os.path.expanduser(os.environ.get("ALT_ROOT") or "~/altention")
     for place in (os.path.join(root, "engine"),):
         if os.path.islink(place) and not os.path.exists(place):
-            return ("wait", "%s 指到讀不到的地方" % place)
+            return ("wait", alt_text.t("update.points_nowhere", link=place))
         if os.path.isdir(place):
-            return ("ok", "") if os.path.realpath(place) == here else ("other", "這台的引擎在 %s" % os.path.realpath(place))
+            return ("ok", "") if os.path.realpath(place) == here else ("other", alt_text.t("update.engine_is_at", path=os.path.realpath(place)))
     cmd = os.path.expanduser("~/.local/bin/altention")
     if os.path.islink(cmd):
         if not os.path.exists(cmd):
-            return ("wait", "%s 指到讀不到的地方" % cmd)
+            return ("wait", alt_text.t("update.points_nowhere", link=cmd))
         other = os.path.dirname(os.path.dirname(os.path.realpath(cmd)))
         if os.path.realpath(other) != here:
-            return ("other", "這台的引擎在 %s" % os.path.realpath(other))
+            return ("other", alt_text.t("update.engine_is_at", path=os.path.realpath(other)))
     return ("ok", "")
 
 
@@ -1009,7 +1115,7 @@ class Round(object):
                                   universal_newlines=True, timeout=timeout, stdin=subprocess.DEVNULL,
                                   pass_fds=(self.lock.fileno(),) if self.lock else ())
         except subprocess.TimeoutExpired:
-            return subprocess.CompletedProcess(args, 124, "", "git %s：%d 秒沒有回應" % (args[0], timeout))
+            return subprocess.CompletedProcess(args, 124, "", alt_text.t("update.git_timeout", command=args[0], seconds=timeout))
 
     def git_dir(self):
         r = self.git("rev-parse", "--git-common-dir")
@@ -1031,12 +1137,12 @@ def check_tree(rnd, upstream, files):
                 shutil.rmtree(os.path.join(parent, old), ignore_errors=True)
         base = tempfile.mkdtemp(prefix="round-", dir=parent)
     except OSError as e:
-        return "建不了檢查用的資料夾 %s（%s）" % (parent, e)
+        return alt_text.t("update.check_dir_failed", folder=parent, error=e)
     try:
         listed = rnd.git("ls-tree", "-r", "--name-only", upstream, "--", *files)
         present = [f for f in listed.stdout.splitlines() if f]
         if listed.returncode != 0:
-            return "列不出上游的檔案（%s）" % listed.stderr.strip()[:160]
+            return alt_text.t("update.list_upstream_failed", error=listed.stderr.strip()[:160])
         if not present:
             return ""
         arch = subprocess.Popen(["git", "-C", ENGINE, "archive", upstream, "--"] + present, stdout=subprocess.PIPE,
@@ -1045,7 +1151,7 @@ def check_tree(rnd, upstream, files):
                              stderr=subprocess.PIPE, timeout=CHECK_TIMEOUT)
         arch.stdout.close()
         if arch.wait(timeout=CHECK_TIMEOUT) != 0 or tar.returncode != 0:
-            return "拿不出上游的檔案來檢查（%s）" % tar.stderr.decode("utf-8", "replace").strip()[:160]
+            return alt_text.t("update.extract_upstream_failed", error=tar.stderr.decode("utf-8", "replace").strip()[:160])
         def first_line(f):
             try:
                 with open(os.path.join(base, f), "rb") as fh:
@@ -1067,15 +1173,15 @@ def check_tree(rnd, upstream, files):
             r = subprocess.run([sys.executable, "-c", code] + py, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                universal_newlines=True, timeout=CHECK_TIMEOUT, stdin=subprocess.DEVNULL)
             if r.returncode != 0:
-                return "Python 語法檢查沒過（%s）：%s" % (sys.executable, r.stdout.replace(base + "/", "").strip()[:300])
+                return alt_text.t("update.syntax_failed", executable=sys.executable, output=r.stdout.replace(base + "/", "").strip()[:300])
         for p in sh:
             r = subprocess.run(["bash", "-n", p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                universal_newlines=True, timeout=CHECK_TIMEOUT, stdin=subprocess.DEVNULL)
             if r.returncode != 0:
-                return "bash -n 沒過：%s" % r.stdout.replace(base + "/", "").strip()[:300]
+                return alt_text.t("update.bash_failed", output=r.stdout.replace(base + "/", "").strip()[:300])
         return ""
     except (OSError, subprocess.SubprocessError) as e:  # the check itself failed or took too long: not moved
-        return "檢查本身出錯（%s）" % e
+        return alt_text.t("update.check_error", error=e)
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
@@ -1098,7 +1204,7 @@ def load_check(rnd, upstream, base):
                              stderr=subprocess.PIPE, timeout=CHECK_TIMEOUT)
         arch.stdout.close()
         if arch.wait(timeout=CHECK_TIMEOUT) != 0 or tar.returncode != 0:
-            return "拿不出上游的 altention/ 來載入檢查"
+            return alt_text.t("update.no_upstream_package")
         # the modules are loaded (their top-level code runs) in an isolated throwaway place: python3 -I, HOME and
         # cwd in this round's folder, no PYTHON* or ALT_*, no stdin; anything they write lands there and goes
         # with it (#code-review-2 2026-10-06)
@@ -1113,10 +1219,10 @@ def load_check(rnd, upstream, base):
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, errors="replace",
                            timeout=60, stdin=subprocess.DEVNULL, env=env)
         if r.returncode != 0:
-            return "載入檢查沒過（%s）：%s" % (sys.executable, r.stdout.strip()[-300:])
+            return alt_text.t("update.load_failed", executable=sys.executable, output=r.stdout.strip()[-300:])
         return ""
     except (OSError, subprocess.SubprocessError) as e:
-        return "載入檢查本身出錯（%s）" % e
+        return alt_text.t("update.load_check_error", error=e)
 
 
 def rebase_in_child(rnd, to=None):
@@ -1132,7 +1238,7 @@ def rebase_in_child(rnd, to=None):
                              universal_newlines=True, stdin=subprocess.DEVNULL, start_new_session=True,
                              pass_fds=(rnd.lock.fileno(),))
     except OSError as e:
-        return "起不了更新的子行程（%s）" % e, ""
+        return alt_text.t("update.child_not_started", error=e), ""
     try:
         out, _ = p.communicate(timeout=CHILD_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -1141,10 +1247,10 @@ def rebase_in_child(rnd, to=None):
         except OSError:
             pass
         p.wait()
-        return "更新的子行程 %d 秒沒有結束，已中止" % CHILD_TIMEOUT, ""
+        return alt_text.t("update.child_timeout", seconds=CHILD_TIMEOUT), ""
     if p.returncode == 0:
         return "", " ".join((out or "").split())[:300]
-    return "更新失敗（結束碼 %s）：%s" % (p.returncode, (out or "").strip()[-300:]), ""
+    return alt_text.t("update.child_failed", returncode=p.returncode, output=(out or "").strip()[-300:]), ""
 
 
 def stale_of(part):
@@ -1165,7 +1271,7 @@ def watch_sync():
     """The sync's last_ok, once it has one: more than stale_of("sync") old → told."""
     t = last_ok("sync")
     if t is not None and time.time() - t > stale_of("sync"):
-        alert("update", "sync-stale", "引擎和實例的同步已經 %d 分鐘沒有成功" % ((time.time() - t) // 60))
+        alert("update", "sync-stale", alt_text.t("update.sync_stale", minutes=int((time.time() - t) // 60)))  # {minutes:d}: a float fails to fill
 
 
 UNTRACKED_IN_THE_WAY = re.compile(r"untracked working tree files would be (?:overwritten|removed)")
@@ -1177,17 +1283,14 @@ def ff_cause(said):
     with a name the new version adds, or edits not committed to files it changes (C-57: the words were wrong for the
     first; manager 2026-10-19: the person may not be an engineer, so no "saved" or commit); else that it did not work."""
     files = [l.strip() for l in said.splitlines() if l.startswith(("\t", "        "))][:5]
-    names = "（%s）" % "、".join(files) if files else ""
+    names = alt_text.t("update.names_paren", names=alt_text.t("update.list_sep").join(files)) if files else ""
     if UNTRACKED_IN_THE_WAY.search(said):
-        return ("沒追蹤的檔跟新版要加的檔同名",
-                "新版本要加的檔案%s，這台已經有同名的檔（不是引擎原本就有的）。為了不蓋掉它，這次沒有更新，現在照舊版跑。"
-                "要更新：把那個檔改名或移走，或到 #setup 跟 Claude 說「引擎更新卡住了，幫我處理」。" % names)
+        return (alt_text.t("update.untracked_same_name_log"),
+                alt_text.t("update.untracked_same_name", names=names))
     if CHANGES_IN_THE_WAY.search(said):
-        return ("還沒 commit 的修改跟新版改到同一個檔",
-                "你自己改過的檔%s，新版本也改了同一個檔。為了不蓋掉你的修改，這次先不更新，現在照舊版跑，你的修改都還在。"
-                "要更新：到 #setup 跟 Claude 說「引擎更新卡住了，幫我處理」。" % names)
-    return ("快轉被 git 拒絕", "換到新版本這一步沒成功，這次沒有更新，現在照舊版跑，你的東西都沒動。"
-            "要處理：到 #setup 跟 Claude 說「引擎更新卡住了，幫我處理」。")
+        return (alt_text.t("update.uncommitted_same_file_log"),
+                alt_text.t("update.uncommitted_same_file", names=names))
+    return (alt_text.t("update.ff_refused_log"), alt_text.t("update.switch_failed"))
 
 
 def tell_detached(head):
@@ -1202,8 +1305,7 @@ def tell_detached(head):
                 return
     except (OSError, ValueError, AttributeError):
         pass
-    if not send("⚠️ 引擎更新：這台的引擎現在停在一個固定的版本上，沒有跟著平常更新的那條線走，所以不會自己更新，也不會通知有新版；"
-                "你的東西都沒動。要恢復：到 #chat 跟 Claude 說「引擎停在固定版本了，幫我接回去」。（細節：detached HEAD %s）" % head[:12]):
+    if not send(alt_text.t("update.detached_alert", head=head[:12])):
         return
     try:
         os.makedirs(state_dir(), exist_ok=True)
@@ -1218,31 +1320,31 @@ def one_round(force_release=False):
     """0 fine (or skipped on purpose), 1 something to tell (told). force_release: update.py --release."""
     kind, why = verdict()
     if kind == "other":  # another checkout: not this one's business; nothing written, the reason said on stdout
-        print("不是這台的正式引擎：%s；什麼都沒做" % why)
+        print(alt_text.t("update.not_this_engine", why=why))
         return 0
     if kind != "ok":
-        SKIPPED.append("判斷不了這份是不是這台的引擎（%s）" % why)
+        SKIPPED.append(alt_text.t("update.cannot_tell_engine", why=why))
         return 0
     OURS.append(True)
     if not os.path.lexists(os.path.join(os.path.realpath(ENGINE), ".git")):  # unpacked from an archive: no upstream
         REACHED.append("not a checkout")
-        SAID.append("這份引擎不是 git checkout（解開的壓縮檔），不會自動更新：新版請重新下載")
-        mark_ok("update", {"note": "不是 git checkout，不會自動更新", "checkout": False})  # doctor shows it
+        SAID.append(alt_text.t("update.not_checkout_long"))
+        mark_ok("update", {"note": alt_text.t("update.not_checkout"), "checkout": False})  # doctor shows it
         return 0
     rnd = Round()
     gd = rnd.git_dir()
     if gd is None:
-        SKIPPED.append("讀不到 git 資料")
-        alert("update", "not-a-repo", "%s 讀不到 git 資料" % ENGINE)
+        SKIPPED.append(alt_text.t("update.no_git_data"))
+        alert("update", "not-a-repo", alt_text.t("update.engine_no_git_data", engine=ENGINE))
         return 1
     if any(os.path.exists(os.path.join(gd, n)) for n in ("rebase-merge", "rebase-apply", "index.lock")):
-        SKIPPED.append("rebase 做到一半或有 index.lock（殘局）")
+        SKIPPED.append(alt_text.t("update.half_done"))
         return 0
     try:
         rnd.lock = open(os.path.join(gd, LOCK_NAME), "a")
         fcntl.flock(rnd.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        SKIPPED.append(LOCK_BUSY)
+        SKIPPED.append(Skip(alt_text.t("update.lock_busy"), LOCK_BUSY))
         return 0  # the sync or a deploy has it: next round
     mode, start = None, False
     try:
@@ -1251,26 +1353,25 @@ def one_round(force_release=False):
         else:
             mode, problem = update_mode()
         if problem:
-            alert("update", "mode", "讀不到引擎更新的模式（%s），這一輪照 %s" % (problem, mode))
+            alert("update", "mode", alt_text.t("update.mode_unreadable", problem=problem, mode=mode))
         elif not force_release:
             remember_mode(mode)
         if rnd.git("symbolic-ref", "-q", "HEAD").returncode != 0:  # detached: never updated, so said once (C-57)
             head = rnd.git("rev-parse", "HEAD").stdout.strip()
             REACHED.append("detached")
-            SAID.append("引擎停在固定的版本上（detached HEAD %s），不會更新；要更新先切回分支（git checkout main）" % head[:12])
-            mark_ok("update", {"note": "detached HEAD，不會更新", "head": head[:12]})
+            SAID.append(alt_text.t("update.detached_log", head=head[:12]))
+            mark_ok("update", {"note": alt_text.t("update.detached_short"), "head": head[:12]})
             tell_detached(head)
             return 0
         if rnd.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").returncode != 0:
             REACHED.append("no upstream")
-            SAID.append("沒有上游，不用更新")
-            mark_ok("update", {"note": "沒有上游，不用更新"})
+            SAID.append(alt_text.t("update.no_upstream"))
+            mark_ok("update", {"note": alt_text.t("update.no_upstream")})
             return 0
         r = rnd.git("fetch", "-q", "--tags")  # branch too: the release tags tell_updated looks for
         if r.returncode != 0:
-            SKIPPED.append("fetch 失敗")
-            alert("update", "fetch", "連不上放新版本的地方，這次沒能檢查有沒有新版，下一輪會再試；你的東西都沒動。"
-                  "（細節：引擎 fetch 失敗：%s）" % (r.stderr.strip() or r.stdout.strip())[:200])
+            SKIPPED.append(alt_text.t("update.fetch_failed_log"))
+            alert("update", "fetch", alt_text.t("update.fetch_failed", error=(r.stderr.strip() or r.stdout.strip())[:200]))
             return 1
         head = rnd.git("rev-parse", "HEAD").stdout.strip()
         if force_release:
@@ -1283,23 +1384,22 @@ def one_round(force_release=False):
             if mode == "notify" or not newer:
                 told = available(newer if mode == "notify" else None, rnd, later=plugins_round_here())
                 REACHED.append(mode)
-                SAID.append("有新版 %s（core.update 是 notify：不自動更新%s）" % (newer[0], "；已推播" if told else "") if newer
-                            else "沒有比現在新的發佈版本（%s）" % (rel[0] if rel else "還沒有任何發佈版本"))
+                SAID.append(alt_text.t("update.newer_notify", tag=newer[0], told=alt_text.t("update.newer_notify_told") if told else "") if newer
+                            else alt_text.t("update.no_newer_release", latest=rel[0] if rel else alt_text.t("update.no_release_yet")))
                 mark_ok("update", {"head": head[:12], "mode": mode})
                 return 0
             up = newer[1]
         available(None)
         if not head or not up:
-            SKIPPED.append("讀不到 HEAD 或上游的版本")
-            alert("update", "rev-parse", "讀不到 HEAD 或上游的版本")
+            SKIPPED.append(alt_text.t("update.no_head_or_upstream"))
+            alert("update", "rev-parse", alt_text.t("update.no_head_or_upstream"))
             return 1
         was = blocked_hash()
         if was and rnd.git("merge-base", "--is-ancestor", was, head).returncode == 0:  # came in while not checking
-            alert("update", "took-refused", "HEAD 已經包含擋過的 %s（update 沒在檢查時被拉進來，或有人用了 --take-refused），"
-                  "這一輪重新判斷、清掉紀錄" % was[:12])
+            alert("update", "took-refused", alt_text.t("update.refused_already_in", commit=was[:12]))
         if head == up or rnd.git("merge-base", "--is-ancestor", up, head).returncode == 0:
             REACHED.append("nothing new")
-            SAID.append("沒有新的（%s）" % head[:12])
+            SAID.append(alt_text.t("update.nothing_new", head=head[:12]))
             mark_ok("update", {"head": head[:12]})
             return 0
         changed = [f for f in rnd.git("diff", "--name-only", "--diff-filter=d", head, up).stdout.splitlines() if f]
@@ -1307,18 +1407,15 @@ def one_round(force_release=False):
         if why:  # refused, and remembered: neither the sync nor a launcher pulls this hash while update.py is alive
             BLOCKED.append((up, why))
             REACHED.append("refused")
-            SAID.append("擋下 %s：%s" % (up[:12], " ".join(why.split())[:150]))  # one line: the log takes one
-            alert("update", "check", "新版本沒通過檢查，這次沒有更新，現在照舊版跑，你的東西都沒動；等修好的版本出來會再試。"
-                  "（細節：上游 %s 沒通過檢查：%s）" % (up[:12], why))
+            SAID.append(alt_text.t("update.refused_log", commit=up[:12], why=" ".join(why.split())[:150]))  # one line: the log takes one
+            alert("update", "check", alt_text.t("update.check_failed", commit=up[:12], why=why))
             return 1
         note = ""
         loose = in_the_way(rnd, head, up)
         if loose:  # one of the person's own files, not tracked, would be refused or (ignored) overwritten: not moved
-            names = "（%s）" % "、".join(loose[:5] + (["…"] if len(loose) > 5 else []))
-            SKIPPED.append("沒追蹤或被忽略的檔跟新版要加的檔同名")
-            alert("update", "in-the-way", "你自己的檔%s跟新版要加的檔同名，這次先不更新，現在照舊版跑，你的檔都還在；"
-                  "到 #setup 跟 Claude 說「引擎更新卡住了，幫我處理」。（細節：更新到 %s 前，%s 不在 git 裡（沒追蹤或被忽略），"
-                  "快轉會被拒或把它蓋掉）" % (names, up[:12], "、".join(loose[:10])))
+            names = alt_text.t("update.names_paren", names=alt_text.t("update.list_sep").join(loose[:5] + (["…"] if len(loose) > 5 else [])))
+            SKIPPED.append(alt_text.t("update.loose_same_name_log"))
+            alert("update", "in-the-way", alt_text.t("update.loose_same_name", names=names, commit=up[:12], files=alt_text.t("update.list_sep").join(loose[:10])))
             return 1
         before = mark_before(rnd, head, None if mode == "branch" else newer[0])
         if rnd.git("merge-base", "--is-ancestor", head, up).returncode == 0:
@@ -1326,24 +1423,21 @@ def one_round(force_release=False):
             if r.returncode != 0:
                 drop_before(rnd, before)
                 said = (r.stderr.strip() or r.stdout.strip())
-                SKIPPED.append("快轉失敗（%s）" % ff_cause(said)[0])
-                alert("update", "ff", "%s（細節：快轉到 %s 失敗：%s）" % (ff_cause(said)[1], up[:12], said[:200]))
+                SKIPPED.append(alt_text.t("update.ff_failed_log", cause=ff_cause(said)[0]))
+                alert("update", "ff", alt_text.t("update.ff_failed", message=ff_cause(said)[1], commit=up[:12], said=said[:200]))
                 return 1
         else:
             why, note = rebase_in_child(rnd, None if mode == "branch" else up)
             if why:
                 drop_before(rnd, before)
-                SKIPPED.append("有本機 commit，rebase 沒成功")
-                alert("update", "rebase", "這台的引擎有你自己改過的地方，新版本也改了同一段，接不起來。為了不蓋掉你的修改，這次先不更新，"
-                      "現在照舊版跑，你的修改都還在。要更新：到 #setup 跟 Claude 說「引擎更新卡住了，幫我處理」。"
-                      "（細節：有本機 commit，更新到 %s 沒成功：%s）" % (up[:12], why))
+                SKIPPED.append(alt_text.t("update.rebase_failed_log"))
+                alert("update", "rebase", alt_text.t("update.rebase_failed", commit=up[:12], why=why))
                 return 1
         REACHED.append("updated")
         now = rnd.git("rev-parse", "HEAD").stdout.strip()
         note_after(before, head, now)
         restart = after_move(rnd, head, now)
-        SAID.append("更新了 %s → %s%s%s" % (head[:12], now[:12], "；" + note if note else "",
-                                         "；機器人會自己重啟套用新版（#audit 看得到）" if restart else ""))
+        SAID.append(alt_text.t("update.updated_log", old=head[:12], new=now[:12], note=alt_text.t("update.said_sep") + note if note else "", restart_note=alt_text.t("update.updated_restart") if restart else ""))
         mark_ok("update", {"head": now[:12]})
         return 0
     finally:
@@ -1351,7 +1445,7 @@ def one_round(force_release=False):
             try:
                 tell_updated(rnd, start)
             except Exception as e:
-                alert("update", "updated-release", "告知引擎已更新到新版這一步出錯（%s: %s）" % (type(e).__name__, e), notify=False)
+                alert("update", "updated-release", alt_text.t("update.tell_error", name=type(e).__name__, error=e), notify=False)
         rnd.lock.close()
 
 
@@ -1370,7 +1464,7 @@ def plugins_round(started, tell=None):
     until = started + PLUGINS_UNTIL
     left = int(until - time.time())
     if left < PLUGINS_LEAST:
-        SAID.append("插件這一輪沒時間看，下一輪再看")
+        SAID.append(alt_text.t("update.plugins_no_time"))
         return set()
     cmd = os.path.join(ENGINE, "bin", "altention")
     if not os.path.exists(cmd):  # not a whole engine (a test's): nothing to run
@@ -1380,7 +1474,7 @@ def plugins_round(started, tell=None):
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              universal_newlines=True, errors="replace", start_new_session=True)
     except OSError as e:
-        SAID.append("插件這一輪沒跑（%s）" % e)
+        SAID.append(alt_text.t("update.plugins_not_run", error=e))
         return set()
     try:
         out, _ = p.communicate(timeout=left)
@@ -1398,7 +1492,7 @@ def plugins_round(started, tell=None):
             out, _ = p.communicate(timeout=10)
         except subprocess.TimeoutExpired:
             out = ""
-        SAID.append("插件這一輪 %d 秒沒做完，已中止，下一輪再看" % left)
+        SAID.append(alt_text.t("update.plugins_timeout", seconds=left))
         return set()
     said = [l.strip() for l in (out or "").splitlines() if l.strip()]
     told = set(l[len(TOLD):].strip() for l in said if l.startswith(TOLD))
@@ -1406,11 +1500,20 @@ def plugins_round(started, tell=None):
     if p.returncode == 0:
         SAID.extend(said)
     elif not (p.returncode == 2 and "plugins-round" not in out):  # an engine whose update_go has no plugins yet
-        SAID.append("插件這一輪出錯（結束碼 %s）：%s" % (p.returncode, " ".join(said)[-200:]))
+        SAID.append(alt_text.t("update.plugins_failed", returncode=p.returncode, output=" ".join(said)[-200:]))
     return told
 
 
-LOCK_BUSY = "git 鎖被別人拿著"
+class Skip(str):
+    """Why a round stopped, for people (the words), with a code a program compares (i18n 2b: the words may be any
+    language; what decides the exit LOCKED is the code, never the words)."""
+    def __new__(cls, words, code):
+        s = str.__new__(cls, words)
+        s.code = code
+        return s
+
+
+LOCK_BUSY = "lock-busy"  # the Skip code of a round the git lock stopped (decides the exit LOCKED)
 LOCKED = 75  # update.py --release's exit when the git lock was held and nothing was done (EX_TEMPFAIL)
 
 
@@ -1422,31 +1525,32 @@ def main(argv):
         print(__doc__)
         return 2
     del BLOCKED[:], OURS[:], LATER[:], REACHED[:], SKIPPED[:], SAID[:], ALERTED[:]  # this round's own
+    _read_words()
     started = time.time()
     try:
         code = one_round(force_release=bool(argv))
     except Exception as e:  # written down; no DONE line, so cron_update.py fast-forwards by plain git
-        alert("update", "error", "引擎更新這一輪出錯（%s: %s）" % (type(e).__name__, e))
+        alert("update", "error", alt_text.t("update.round_error", name=type(e).__name__, error=e))
         return 1
     try:  # C-08: the bot's packages, with the git lock let go (one_round's), for this move or an earlier one
         done = install_pending()
         if done:
             SAID.append(done)
     except Exception as e:
-        alert("update", "deps", "裝機器人的套件這一步出錯（%s: %s）" % (type(e).__name__, e))
+        alert("update", "deps", alt_text.t("update.deps_error", name=type(e).__name__, error=e))
     told = set()
     if OURS:
         try:
             told = plugins_round(started, LATER[0] if LATER else None)
         except Exception as e:
-            alert("update", "plugins", "插件這一步出錯（%s: %s）" % (type(e).__name__, e), notify=False)
+            alert("update", "plugins", alt_text.t("update.plugins_error", name=type(e).__name__, error=e), notify=False)
     for tag in LATER:  # plugins_round did not tell it (timed out, failed, a go running): the engine's 🆕 as before
         if tag in told:
             mark_told(tag)
-            SAID.append("已推播：有新版 %s（插件那一輪的卡片上）" % tag)
+            SAID.append(alt_text.t("update.told_new_on_card", tag=tag))
         elif tell_release(Round(), tag):
             mark_told(tag)
-            SAID.append("已推播：有新版 %s" % tag)
+            SAID.append(alt_text.t("update.told_new", tag=tag))
     if REACHED:  # only a round that compared with the upstream; a skipped one leaves the record (and its block) as it was
         mark_alive()
         try:
@@ -1460,9 +1564,15 @@ def main(argv):
     except Exception:
         pass
     # the round in one line, just before DONE: cron_update.py writes it into cron-update.log (manager 2026-10-07)
-    print(" ".join(("；".join(SAID) if SAID else "沒有更新：%s" % SKIPPED[-1] if SKIPPED else "沒有更新").split()))
+    if SAID:
+        line = alt_text.t("update.said_sep").join(SAID)
+    elif SKIPPED:
+        line = alt_text.t("update.not_updated_why", why=SKIPPED[-1])
+    else:
+        line = alt_text.t("update.not_updated")
+    print(" ".join(line.split()))
     print("ALT-UPDATE-DONE")  # cron_update.py: this round came to its end
-    if (argv or os.environ.get("ALT_UPDATE_LOCKED_EXIT")) and not REACHED and SKIPPED and SKIPPED[-1] == LOCK_BUSY:
+    if (argv or os.environ.get("ALT_UPDATE_LOCKED_EXIT")) and not REACHED and SKIPPED and getattr(SKIPPED[-1], "code", None) == LOCK_BUSY:
         return LOCKED  # asked for (--release, or ops/apply.py's plain round) and nothing done: the asker tries again
     return code
 

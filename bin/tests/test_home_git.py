@@ -48,6 +48,16 @@ class EnginePush(unittest.TestCase):
         return subprocess.run([os.path.join(self.engine, "bin", "home-git"), "push", "-q"], cwd=self.engine, env=self.env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
 
+    def test_dash_c_at_the_engine_says_its_own_how(self):
+        """-C is for a plugin's data repo; at the engine it refuses and says how the engine commits (each folder its own
+        words, nothing compared with them: i18n 2b)."""
+        r = subprocess.run([os.path.join(self.engine, "bin", "home-git"), "-C", self.engine, "commit", "-qm", "x"],
+                           cwd=self.engine, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("引擎的提交不用 -C", r.stdout + r.stderr)
+        self.assertNotIn("實例的設定改完", r.stdout + r.stderr)
+
     def test_a_step_back_is_refused_and_an_ordinary_commit_is_pushed(self):
         from altention import sync
         subject = "dcbot: step back to 1234567 while packages install (89abcde)"

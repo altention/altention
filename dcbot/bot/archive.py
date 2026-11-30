@@ -20,26 +20,27 @@ state as it was, with "archived" added (rec "kind").
 """
 import json
 import os
-import re
 import time
 import traceback
 
 import discord
 
-from . import config, deliver, kinds, layout, routes, tmuxio
+from . import categories, config, deliver, framewords, kinds, layout, messages, remote, routes, tmuxio
+from .framewords import Either, pattern
 from .util import target
 from . import where as where_mod
+from altention import text as alt_text
 
 PREFIX = "arch"
 SHELF_MAX = 50  # Discord's limit of channels in one category
 LEGACY = "archive"  # the category tools/dcctl archive moved channels into before C-63: archived as well
 KEEP = ("permission", "talk_limit", "talk_free", "agent_answers")  # a conversation's own settings, back with it
 KEPT_HISTORY = ("shown", "history")  # what a channel has shown and held: kept when it is put away (owner's report 2026-10-20)
-STAY = ("boards", "board_fails") + KEPT_HISTORY  # kept in an archived conversation's state: a board in it is still
+STAY = ("boards", "board_titles", "board_fails") + KEPT_HISTORY  # kept in an archived conversation's state: a board in it is still
 # edited in place; and the conversations it has (a !resume of one of them posts only its last turns)
-NOTE = "📦 原分類：%s · 封存於 %s"
-NONE, UNKNOWN = "（沒有分類）", "（不明）"
-NOTE_RE = re.compile(r"^📦 原分類：(.*?) · 封存於 (\d{4}-\d{2}-\d{2})(?:\n|$)")
+UNKNOWN = object()  # noted(): a note that does not know where the channel was (taken back by its folder)
+NOTE_RE = Either(lambda w: "^" + pattern(w("archived"), category="(?P<category>.*?)", day=r"(?P<day>\d{4}-\d{2}-\d{2})")
+                 + r"(?:\n|$)")  # the note /archive puts on top of the topic (any language's words)
 SYSTEM_NAMES = lambda: (config.AUDIT_CHANNEL, config.GUIDE_CHANNEL, config.UPDATE_CHANNEL, config.SETUP_CHANNEL,  # noqa: E731
                         "notifications")
 
@@ -75,6 +76,10 @@ def record(st, why=None):
            "session_id": st.get("session_id"), "cwd": st.get("cwd")}
     if st.get("tmux"):
         rec["tmux"] = st["tmux"]
+    place = (st.get("where") or {}).get("place") if isinstance(st.get("where"), dict) else None
+    if isinstance(place, dict):  # C-201's record of where it ran (what the look saw of a rename or a move-window
+        rec["place"] = dict(place)  # included): taken back there (C-164 D6; before, the window's session came from
+        # pane_session, else the channel's name)
     kept = dict((k, st[k]) for k in KEEP if k in st)
     if kept:
         rec["kept"] = kept
@@ -83,21 +88,23 @@ def record(st, why=None):
     return rec
 
 
-def shelf_number(name):
-    """1 for the archive category (and the old "archive"), N for "<archive> N", None for any other name."""
-    if name in (config.ARCHIVE_CATEGORY, LEGACY):
+def shelf_number(category, cats=None):
+    """N for archive shelf N (by its kept id, else its name: bot/categories.py, v0.8.0 C-117 4c), 1 for the old
+    "archive" too, None for any other category. `cats`: the guild's categories, when at hand."""
+    n = categories.shelf_number(category, cats)
+    if n is None and getattr(category, "name", None) == LEGACY:
         return 1
-    m = re.match(r"^%s (\d+)$" % re.escape(config.ARCHIVE_CATEGORY), name or "")
-    return int(m.group(1)) if m and int(m.group(1)) >= 2 else None
+    return n
 
 
 def is_shelf(category):
-    return category is not None and shelf_number(getattr(category, "name", None)) is not None
+    return category is not None and shelf_number(category) is not None
 
 
 def shelves(guild):
     """[(N, category)] of the archive categories new channels go into (not the old "archive"), by N."""
-    out = [(shelf_number(c.name), c) for c in guild.categories if c.name != LEGACY or LEGACY == config.ARCHIVE_CATEGORY]
+    cats = list(guild.categories)
+    out = [(shelf_number(c, cats), c) for c in cats if c.name != LEGACY or LEGACY == config.ARCHIVE_CATEGORY]
     return sorted(((n, c) for n, c in out if n is not None), key=lambda x: (x[0], x[1].position))
 
 
@@ -110,6 +117,7 @@ async def shelf(guild):
             return cat
     n = have[-1][0] + 1 if have else 1
     cat = await layout.new_category(guild, config.ARCHIVE_CATEGORY if n == 1 else "%s %d" % (config.ARCHIVE_CATEGORY, n))
+    categories.keep("archive", cat.id, n)
     if have and cat.position != have[-1][1].position + 1:
         try:
             await cat.edit(position=have[-1][1].position + 1)  # (discord.py: before the first at that position or past)
@@ -124,8 +132,9 @@ def day(at):
 
 def topic_with(topic, rec):
     """The topic of an archived channel: the note of where it was, then the one it had (cut to Discord's 1024)."""
-    name = ((rec["from"] or {}).get("name") or NONE) if "from" in rec else UNKNOWN
-    note = NOTE % (name, day(rec.get("at") or time.time()))
+    name = (((rec["from"] or {}).get("name") or framewords.said("no_category")) if "from" in rec
+            else framewords.said("unknown_category"))
+    note = framewords.said("archived", category=name, day=day(rec.get("at") or time.time()))
     return (note + ("\n" + topic if topic else ""))[:1024]
 
 
@@ -134,15 +143,18 @@ def topic_without(topic):
 
 
 def noted(topic):
-    """(category name or None for none, the day's time) from an archived channel's note, or None without one."""
+    """(category name, None for none or UNKNOWN; the day's time) from an archived channel's note, or None without
+    one."""
     m = NOTE_RE.match(topic or "")
     if not m:
         return None
     try:
-        at = time.mktime(time.strptime(m.group(2), "%Y-%m-%d"))
+        at = time.mktime(time.strptime(m.group("day"), "%Y-%m-%d"))
     except ValueError:
         at = None
-    return (None if m.group(1) == NONE else m.group(1)), at  # (UNKNOWN: matches no category, taken back by its folder)
+    name = m.group("category")  # (the words for none or for not known: any language's, as it was written)
+    return (None if name in framewords.every("no_category") else UNKNOWN if name in framewords.every("unknown_category")
+            else name), at
 
 
 def where_from(ch, guild):
@@ -157,7 +169,7 @@ def where_from(ch, guild):
     if said:
         name, at = said
         found = next((c for c in guild.categories if c.name == name and not is_shelf(c)), None) if name else None
-        if name != UNKNOWN:
+        if name is not UNKNOWN:
             out["from"] = {"id": found.id if found is not None else None, "name": name} if name else None
         out["at"] = at or now
     return out
@@ -206,13 +218,13 @@ def followed_by(channels_state, pane, besides=None):
 def view(cid, can_return=True, restore=False):
     v = discord.ui.View(timeout=None)
     if restore:  # not a conversation: put back as it was
-        v.add_item(discord.ui.Button(label="恢復這個頻道", custom_id="%s:%d:restore" % (PREFIX, cid),
+        v.add_item(discord.ui.Button(label=alt_text.t("archive.btn_restore"), custom_id="%s:%d:restore" % (PREFIX, cid),
                                      style=discord.ButtonStyle.primary))
         return v
     if can_return:
-        v.add_item(discord.ui.Button(label="接回原本的對話", custom_id="%s:%d:back" % (PREFIX, cid),
+        v.add_item(discord.ui.Button(label=alt_text.t("archive.btn_back"), custom_id="%s:%d:back" % (PREFIX, cid),
                                      style=discord.ButtonStyle.primary))
-    v.add_item(discord.ui.Button(label="在這裡開新對話", custom_id="%s:%d:new" % (PREFIX, cid),
+    v.add_item(discord.ui.Button(label=alt_text.t("archive.btn_new"), custom_id="%s:%d:new" % (PREFIX, cid),
                                  style=discord.ButtonStyle.secondary))
     return v
 
@@ -227,6 +239,7 @@ class Archive(object):
 
     def __init__(self, bot):
         self.bot, self.offered = bot, set()
+        self.asked_from = {}  # channel id → the card 〔接回原本的對話〕 was pressed on, while 〔移到這裡〕 is asked
 
     async def offer(self, ch):
         """Someone typed in an archived channel: say so, with the ways back (once per channel per run)."""
@@ -236,10 +249,10 @@ class Archive(object):
         rec = (self.bot.channels_state.get(str(ch.id)) or {}).get("archived")
         if rec and not conversation_record(rec):
             v = view(ch.id, restore=True)
-            await deliver.deliver(ch, "📦 這個頻道已經封存。要恢復嗎？", view=v, intent="card")
+            await deliver.deliver(ch, alt_text.t("archive.card_restore"), view=v, intent="card")
             return v.stop()
         v = view(ch.id, can_return=bool(rec and (rec.get("pane") or rec.get("session_id"))))
-        await deliver.deliver(ch, "🗄️ 這個頻道已經封存，剛剛的訊息沒有送給 Claude；接回或開新對話後，請再送一次。要怎麼繼續？", view=v,
+        await deliver.deliver(ch, alt_text.t("archive.card_conversation"), view=v,
                               intent="card")
         v.stop()
 
@@ -271,7 +284,7 @@ class Archive(object):
         except Exception:  # Discord refused the move (a full category, no permission): the channel goes on being set up
             traceback.print_exc()  # where it is, never left half done by the caller (#code-review); moved by hand later
             try:
-                await deliver.deliver(ch, "⚠️ 頻道沒能搬出封存，請手動移到原分類。（頻道照常可以用）", intent="status")
+                await deliver.deliver(ch, alt_text.t("archive.move_out_failed"), intent="status")
             except Exception:
                 traceback.print_exc()
             return False
@@ -279,11 +292,11 @@ class Archive(object):
     def refused(self, ch, st):
         """Why this channel cannot be archived, or None."""
         if isinstance(ch, discord.Thread):
-            return "討論串不能封存，要封存就在它的頻道裡下。"
+            return alt_text.t("archive.refuse_thread")
         if st.get("archived"):
-            return "這個頻道已經封存了。"
-        if getattr(getattr(ch, "category", None), "name", None) == config.SYSTEM_CATEGORY or ch.name in SYSTEM_NAMES():
-            return "這是機器人自己用的頻道，不能封存。"
+            return alt_text.t("archive.refuse_archived")
+        if categories.is_system(getattr(ch, "category", None)) or ch.name in SYSTEM_NAMES():
+            return alt_text.t("archive.refuse_system")
         return None
 
     async def still_working(self, st):
@@ -312,11 +325,11 @@ class Archive(object):
         conversation = kind == kinds.CONVERSATION
         if conversation and not force and await self.still_working(st):
             v = discord.ui.View(timeout=None)
-            v.add_item(discord.ui.Button(label="還是封存", custom_id="%s:%d:force" % (PREFIX, ch.id),
+            v.add_item(discord.ui.Button(label=alt_text.t("archive.btn_force"), custom_id="%s:%d:force" % (PREFIX, ch.id),
                                          style=discord.ButtonStyle.danger))
-            return "這個頻道的 Claude 正在工作（或有背景工作在跑），封存會把它中斷。要等它做完，還是現在就封存？", v
+            return alt_text.t("archive.ask_busy"), v
         if kind == kinds.TERMINAL and ch.id in getattr(self.bot.terminal, "running", {}):
-            return "這個終端機有指令在跑，封存會把 shell 關掉。等它跑完（或按 Ctrl-C 停掉）再封存。", None
+            return alt_text.t("archive.refuse_terminal_busy"), None
         place = where_from(ch, guild)
         if conversation:
             rec = dict(record(st, kinds.ADOPTED if adopt else kinds.BY_OWNER), **place)
@@ -330,8 +343,8 @@ class Archive(object):
             await routes.unbind_any(ch.id, host, gone)
             kept = dict((k, st[k]) for k in STAY if k in st)
             self.bot.channels_state[str(ch.id)] = dict(kept, archived=rec, cwd=st.get("cwd"))
-            said = ("你接上的對話還在原處繼續跑（%s），機器人不再跟著它" % where if attached
-                    else "Claude 的視窗關掉了，對話留著" if rec.get("session_id") else "這個頻道還沒有對話")
+            said = (alt_text.t("archive.said_attached", where=where) if attached
+                    else alt_text.t("archive.said_window_closed") if rec.get("session_id") else alt_text.t("archive.said_no_conversation"))
         else:
             rec = dict(place, why=kinds.ADOPTED if adopt else kinds.BY_OWNER, kind=kind)
             said = ""
@@ -340,9 +353,9 @@ class Archive(object):
                 where_mod.put(st, pane=None)
                 if await tmuxio.exists(gone):
                     await tmuxio.kill_pane(gone)
-                said = "shell 視窗關掉了（指令紀錄留著），"
+                said = alt_text.t("archive.said_shell_closed")
             elif st.get("plain"):
-                said = "插件和 altention dc post 貼來的訊息照樣會貼進來，"
+                said = alt_text.t("archive.said_plain")
             st["archived"] = rec
         self.bot.save()
         self.offered.discard(ch.id)
@@ -356,14 +369,17 @@ class Archive(object):
             else:
                 await ch.edit(category=cat, topic=topic)
         except discord.HTTPException as e:
-            await self.bot.audit("封存 #%s：沒有移到封存分類（%s）" % (ch.name, e))
-            return "已封存（%s），但頻道沒有移到封存分類：%s" % (said or "記下來了", e), None
-        await self.bot.audit("%s #%s（原分類：%s）→ 「%s」" % ("補記封存" if adopt else "封存", ch.name,
-                                                       (rec.get("from") or {}).get("name") or (NONE if "from" in rec else UNKNOWN), cat.name))
+            await self.bot.audit(alt_text.t("archive.audit_not_moved", channel=ch.name, e=e))
+            return alt_text.t("archive.put_not_moved", said=said or alt_text.t("archive.said_noted"), e=e), None
+        came = (rec.get("from") or {}).get("name") or framewords.said("no_category" if "from" in rec else "unknown_category")
+        await self.bot.audit(alt_text.t("archive.audit_adopted" if adopt else "archive.audit_put", channel=ch.name,
+                                        came=came, category=cat.name))
         if conversation:
-            back = "在這裡打字可以接回原本的對話，或開新對話" if rec.get("pane") or rec.get("session_id") else "在這裡打字可以開新對話"
-            return "📦 已封存：%s。頻道移到「%s」，%s，會搬回原本的分類。" % (said, cat.name, back), None
-        return "📦 已封存：%s頻道移到「%s」。在這裡打字可以恢復，會搬回原本的分類。" % (said, cat.name), None
+            back = alt_text.t("archive.back_either" if rec.get("pane") or rec.get("session_id") else "archive.back_new_only")
+            return alt_text.t("archive.put_conversation", said=said, category=cat.name, back=back), None
+        if said:
+            return alt_text.t("archive.put_other_said", said=said, category=cat.name), None
+        return alt_text.t("archive.put_other", category=cat.name), None
 
     async def adopt_all(self, guild):
         """At every start (C-63): a channel in an archive category without a record (moved there by hand: the owner's
@@ -397,32 +413,40 @@ class Archive(object):
                         from_legacy.append(ch.name)
                 except Exception as e:
                     traceback.print_exc()
-                    left.append((ch.id, "%s（%s）" % (ch.name, e)))
+                    left.append((ch.id, alt_text.t("archive.left_error", channel=ch.name, e=e)))
         said = left_said()
         new_left = [i for i, _ in left if str(i) not in said]
         note_left_said([i for i, _ in left])
         if not (adopted or moved or new_left):
             return
-        parts = ["整理封存分類：補記 %d 個%s" % (len(adopted), "（其中 %d 個是從「%s」搬進來的）" % (len(from_legacy), LEGACY)
-                                              if from_legacy else "")]
+        parts = [alt_text.tn("archive.adopted_legacy", len(adopted), legacy=LEGACY, m=len(from_legacy)) if from_legacy
+                 else alt_text.tn("archive.adopted", len(adopted))]
         if moved:
-            parts.append("已經有封存紀錄、從「%s」搬進「%s」的 %d 個" % (LEGACY, config.ARCHIVE_CATEGORY, len(moved)))
+            parts.append(alt_text.tn("archive.moved_from_legacy", len(moved), legacy=LEGACY, category=config.ARCHIVE_CATEGORY))
         if kept_open:
-            parts.append("視窗還開著、只是不再跟著的：%s（要關的話在 tmux 裡關，或接回後 /reset）" % "、".join("#" + n for n in kept_open))
+            parts.append(alt_text.t("archive.kept_open", channels=alt_text.items("#" + n for n in kept_open)))
         if left:
-            parts.append("還在用（%d 小時內有說話或正在跑），這次沒動：%s" % (config.IDLE_HOURS, "、".join("#" + n for _, n in left)))
+            parts.append(alt_text.tn("archive.left_in_use", int(config.IDLE_HOURS), channels=alt_text.items("#" + n for _, n in left)))
         if (moved or from_legacy) and legacy and not any(c.channels for c in legacy):
-            parts.append("「%s」分類已經空了，沒有刪；要刪的話跟 Claude 說" % LEGACY)
-        await self.bot.audit("；".join(parts))
+            parts.append(alt_text.t("archive.legacy_empty", legacy=LEGACY))
+        await self.bot.audit(alt_text.t("text.clause_sep").join(parts))
 
     async def restore(self, interaction, ch, st):
         """「恢復這個頻道」: a channel that is not a conversation, back where it was, its state as before."""
+        await interaction.response.edit_message(content=alt_text.t("archive.restoring"), view=None)
+        await self.restore_now(ch, st)
+
+    async def restore_now(self, ch, st, say=True):
+        """The button's restore, or another channel's Claude's (altention dc post --unarchive restore: bot/chanops.py).
+        What it said (in the channel too unless `say` is False: chanops says who restored it and why there, C-213 (4))."""
         rec = st.pop("archived", None) or {}
         self.bot.save()
-        await interaction.response.edit_message(content="📦 恢復中…", view=None)
         cat = await self.unarchive(ch, rec, st.get("cwd"))
         self.offered.discard(ch.id)
-        await deliver.deliver(ch, "📦 已恢復，頻道搬回「%s」。" % (cat.name if cat is not None else NONE), intent="status")
+        said = alt_text.t("archive.restored", category=cat.name if cat is not None else framewords.said("no_category"))
+        if say:
+            await deliver.deliver(ch, said, intent="status")
+        return said
 
     async def on_interaction(self, interaction):
         if interaction.type != discord.InteractionType.component:
@@ -431,64 +455,88 @@ class Archive(object):
         if len(parts) != 3 or parts[0] != PREFIX:
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("archive.owner_only"), ephemeral=True)
             return True
         ch, what = interaction.channel, parts[2]
         st = self.bot.channels_state.get(str(ch.id)) or {}
         rec = st.get("archived") or {}
         try:
             if what == "force":  # /archive of a channel at work: the owner says go
-                await interaction.response.edit_message(content="📦 封存中…", view=None)  # (closing can take longer than Discord waits)
+                await interaction.response.edit_message(content=alt_text.t("archive.archiving"), view=None)  # (closing can take longer than Discord waits)
                 text, _ = await self.put(ch, force=True)
                 await deliver.deliver(ch, text, intent="status")
                 return True
             if what == "restore":
                 if not st.get("archived") or conversation_record(rec):
-                    await interaction.response.edit_message(content="這個頻道已經不在封存了。", view=None)
+                    await interaction.response.edit_message(content=alt_text.t("archive.not_archived"), view=None)
                     return True
                 await self.restore(interaction, ch, st)
                 return True
             if st.get("pane") or st.get("tmux") or st.get("home"):
-                await interaction.response.edit_message(content="這個頻道已經在用了。", view=None)
+                await interaction.response.edit_message(content=alt_text.t("archive.in_use"), view=None)
                 return True
             if what == "new":
-                await interaction.response.edit_message(content="🗄️ 這個頻道會開新的對話。", view=None)
-                self.bot.channels_state.pop(str(ch.id), None)
-                await self.unarchive(ch, rec, rec.get("cwd"))
-                self.offered.discard(ch.id)
-                await self.bot.setup.offer(ch)
+                await interaction.response.edit_message(content=alt_text.t("archive.will_open_new"), view=None)
+                await self.new_here(ch, rec)
             elif what in ("back", "move"):
                 await self.back(interaction, ch, rec, move=what == "move")
         except Exception as e:
             traceback.print_exc()
             try:
-                await interaction.followup.send("出錯了：%s" % e, ephemeral=True)
+                await interaction.followup.send(alt_text.t("archive.error", e=e), ephemeral=True)
             except Exception:
                 pass
         return True
 
-    async def back(self, interaction, ch, rec, move=False):
+    async def new_here(self, ch, rec):
+        """「在這裡開新對話」, or another channel's Claude's (--unarchive new): out of the archive, the setup card."""
+        self.bot.channels_state.pop(str(ch.id), None)
+        await self.unarchive(ch, rec, rec.get("cwd"))
+        self.offered.discard(ch.id)
+        await self.bot.setup.offer(ch)
+
+    async def back_check(self, ch, rec):
+        """Before 「接回原本的對話」 touches anything: ("unknown", the words) when the window's machine does not answer
+        (it may be there and running: taken for gone, a new window would be opened on the same conversation), else
+        (whether the window is alive, the channel that follows it now or None)."""
         pane = rec.get("pane")
         how = await tmuxio.standing(pane) if pane else "gone"
-        if how == "unknown":  # its machine does not answer: the window may be there and running. Taken for gone, a new
-            # window was opened on the same conversation. Nothing is changed; the card stays as it is.
+        if how == "unknown":
             from . import remote
-            return await interaction.response.send_message(
-                "⚠️ %s，所以不知道原本的視窗還在不在，沒有接回。等那台連得上之後再按一次。" % remote.unreachable(pane.get("host")), ephemeral=True)
+            return "unknown", alt_text.t("archive.back_unreachable", why=remote.unreachable(pane.get("host")))
         alive = how == "alive"
         other = followed_by(self.bot.channels_state, pane, besides=ch.id) if alive else None
-        other_ch = self.bot.get_channel(other) if other else None
+        return alive, (self.bot.get_channel(other) if other else None)
+
+    async def back(self, interaction, ch, rec, move=False):
+        alive, other_ch = await self.back_check(ch, rec)
+        if alive == "unknown":  # nothing is changed; the card stays as it is
+            return await interaction.response.send_message(other_ch, ephemeral=True)
         if other_ch is not None and not move:
+            other = other_ch.id
             v = discord.ui.View(timeout=None)
-            v.add_item(discord.ui.Button(label="移到這裡", custom_id="%s:%d:move" % (PREFIX, ch.id),
+            v.add_item(discord.ui.Button(label=alt_text.t("archive.btn_move"), custom_id="%s:%d:move" % (PREFIX, ch.id),
                                          style=discord.ButtonStyle.danger))
             await interaction.response.send_message(
-                "這個對話現在接在 <#%d>。要把它移到這個頻道嗎？<#%d> 會被卸下並封存（對話本身不受影響）。" % (other, other),
+                alt_text.t("archive.ask_move", other=other),
                 view=v, ephemeral=True)
+            if getattr(interaction, "message", None) is not None:  # the card asked from: its buttons put away when 〔移到這裡〕 is pressed
+                self.asked_from[ch.id] = interaction.message
             return v.stop()
-        await interaction.response.edit_message(content="🗄️ 接回中…", view=None)
+        await interaction.response.edit_message(content=messages.note("taking_back"), view=None)
+        card = self.asked_from.pop(ch.id, None) if move else None
+        if card is not None:  # C-213 (1): the answer above went to the ephemeral question; the card said the same
+            try:
+                await deliver.deliver(ch, content=messages.note("taking_back"), view=None, intent="card", edit=card)
+            except discord.HTTPException:
+                pass  # (deleted meanwhile: nothing left to put away)
+        await self.back_now(ch, rec, alive, other_ch)
+
+    async def back_now(self, ch, rec, alive, other_ch):
+        """The rest of 「接回原本的對話」 (the button's, or --unarchive back's), once back_check() said go."""
+        pane = rec.get("pane")
         if other_ch is not None:  # move: the channel that has it now lets go first
-            await self.bot.detach(other_ch, self.bot.chan(other_ch), kinds.MOVED)
+            await self.bot.detach(other_ch, self.bot.chan(other_ch), kinds.MOVED, to=ch)
         st = self.bot.channels_state.setdefault(str(ch.id), {})
         st.clear()
         st.update({"cwd": rec.get("cwd") or self.bot.chan(ch)["cwd"], "mode": "tmux", "configured": True})
@@ -502,33 +550,40 @@ class Archive(object):
             self.bot.save()
             await self.unarchive(ch, rec, st["cwd"])
             self.offered.discard(ch.id)
-            return await deliver.deliver(ch, "🔗 已接回原本的對話（%s）。" % tmuxio.label(pane), intent="status")
+            return await deliver.deliver(ch, alt_text.t("archive.back_done", pane=tmuxio.label(pane)), intent="status")
         if not rec.get("session_id"):
             self.bot.channels_state.pop(str(ch.id), None)
             self.bot.save()
-            return await deliver.deliver(ch, "原本的對話已經結束，也沒有記下對話 ID，接不回來。可以按「在這裡開新對話」。", intent="status")
+            return await deliver.deliver(ch, alt_text.t("archive.back_ended"), intent="status")
         if rec.get("tmux") and not rec.get("home") and not pane:  # a session on the bot's own server (/archive): opened
             # again there, as after the idle reaper, resuming the conversation
             self.bot.save()
             await self.unarchive(ch, rec, st["cwd"])
             self.offered.discard(ch.id)
-            await deliver.deliver(ch, "🔗 接回原本的對話中…", intent="status")
+            await deliver.deliver(ch, alt_text.t("archive.back_going"), intent="status")
             if await self.bot.tmux.start_now(ch):
-                await deliver.deliver(ch, "🔗 已接回原本的對話，可以在這裡繼續。", intent="status")
+                await deliver.deliver(ch, alt_text.t("archive.back_here"), intent="status")
             return
         # the window is gone: open the conversation again, in a new window of the same tmux session, on the machine
         # it was on (a pane of another machine's: its tmux there, where the conversation's file is; until 2026-10-14
         # one was opened on the bot's machine, which has no such conversation)
         far = (pane or {}).get("host")
+        place = rec.get("place") if isinstance(rec.get("place"), dict) else {}
+        if place.get("machine") and place.get("machine") != (far or remote.this_machine()):
+            place = {}  # (a record of another machine than the pane's: not trusted for the session; a pane of
+            # this machine's has no host, so the record names this machine or is not taken: a takeover's)
         where_mod.put(st, getattr(ch, "name", None), home=rec.get("home") or dict(
             {"socket": pane.get("socket") if far else tmuxio.user_socket(), "window": "",
-             "session": rec.get("pane_session") or tmuxio.safe_session(ch.name)}, **({"host": far} if far else {})))
+             "session": place.get("session") or rec.get("pane_session") or tmuxio.safe_session(ch.name)},
+            **({"host": far} if far else {})))
         self.bot.save()
         await self.unarchive(ch, rec, st["cwd"])
         self.offered.discard(ch.id)
         where = st["home"].get("host")
-        await deliver.deliver(ch, "🔗 原本的視窗已經不在了，在%s tmux `%s` 開新視窗接回同一個對話…" % (" %s 的" % where if where else "", st["home"]["session"]), intent="status")
+        await deliver.deliver(ch, alt_text.t("archive.reopening_on" if where else "archive.reopening", host=where,
+                                             session=st["home"]["session"]), intent="status")
         if await self.bot.tmux.start_now(ch):  # (not opened: start_now has said why)
             # said when it is there: "opening…" alone, and the owner took a window that had opened and taken the
             # conversation back for one that had failed (manager 2026-10-14, #real-stochastic-0)
-            await deliver.deliver(ch, "🔗 已接回原本的對話（%stmux `%s` 的新視窗），可以在這裡繼續。" % ("%s 的 " % where if where else "", st["home"]["session"]), intent="status")
+            await deliver.deliver(ch, alt_text.t("archive.reopened_on" if where else "archive.reopened", host=where,
+                                                 session=st["home"]["session"]), intent="status")

@@ -93,6 +93,7 @@ class Lines(Base):
     def test_discord_written_goes_on_to_the_whole_install(self):
         for rc in (0, 2):  # the install's exit status is the one passed on
             with mock.patch.object(install, "ask_discord", return_value=0), \
+                    mock.patch.object(install, "instance_there", return_value=True), \
                     mock.patch.object(install, "install", return_value=rc) as m, redirect_stdout(io.StringIO()) as o:
                 self.assertEqual(install.main(["discord"]), rc)
             m.assert_called_once_with([], after_discord=True)
@@ -113,7 +114,7 @@ class Lines(Base):
         held = open(os.path.join(folder, "lock"), "w")
         self.addCleanup(held.close)
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with mock.patch("altention.engine_id.refusal", return_value=None), \
+        with mock.patch("altention.engine_id.refusal", return_value=("official", "")), \
                 mock.patch.object(install.config, "instance_dir", return_value=self.home), \
                 redirect_stdout(io.StringIO()) as o:
             self.assertEqual(install.install([], after_discord=True), 1)
@@ -121,12 +122,13 @@ class Lines(Base):
         self.assertTrue(lines[-2].startswith("fail core.lock "), lines)
         self.assertTrue(lines[-1].startswith("fail core.done 安裝沒跑完：core.lock 沒成功"), lines)
         self.assertIn("last.log 不是這次的", lines[-1])
-        with mock.patch("altention.engine_id.refusal", return_value="這是 worktree"), \
+        with mock.patch("altention.engine_id.refusal", return_value=("other", "這是 worktree")), \
                 mock.patch.object(install.config, "instance_dir", return_value=self.home), \
                 redirect_stdout(io.StringIO()) as o:
             self.assertEqual(install.install([], after_discord=True), 1)
+        self.assertIn("fail core.engine.other 這是 worktree", o.getvalue().splitlines(), "the code says the kind (3h)")
         self.assertEqual(o.getvalue().splitlines()[-1].split("：")[0], "fail core.done 安裝沒跑完")
-        with mock.patch("altention.engine_id.refusal", return_value=None), \
+        with mock.patch("altention.engine_id.refusal", return_value=("official", "")), \
                 mock.patch.object(install.config, "instance_dir", return_value=self.home), \
                 redirect_stdout(io.StringIO()) as o:  # ./install.sh itself: as before, the one line
             self.assertEqual(install.main([]), 1)
@@ -204,12 +206,10 @@ class Steps(Base):
     def test_the_summary_names_what_apply_changed(self):
         """C-85 (d): 「改了 N 項」 names each change (whose plugin, which item, a hook or not), the first six of them."""
         lines = ["- 拿掉（帶 usage 的標記，usage 在這台是 off）：0 * * * * /home/u/engine/usage/collect.sh  # altention:usage/collect",
-                 "- 拿掉 hook（chatlog 在這台沒在跑（刻意關掉、放在別台或還是草稿））：chatlog/Stop：/usr/bin/python3 \"/e/chatlog/chatlog.py\" hook",
-                 "- 加上：demo/practice", "     後：0 13 * * * x",
-                 "- 加上 hook：chatlog/SessionEnd",
-                 "- 改時間（實例設定的時間）：progress/run",
-                 "- 拿掉（progress/run 不在這台跑）：*/10 * * * * /a/b",
-                 "- 設定 cleanupPeriodDays：沒有 → 36500（core）",
+                 "ALT-CHANGE remove usage/collect", "ALT-CHANGE remove-hook chatlog/Stop",
+                 "- 加上：demo/practice", "     後：0 13 * * * x", "- 加上 這行像變更，但沒有代號就不算",
+                 "ALT-CHANGE add demo/practice", "ALT-CHANGE add-hook chatlog/SessionEnd", "ALT-CHANGE retime progress/run",
+                 "ALT-CHANGE remove progress/run", "ALT-CHANGE set cleanupPeriodDays", "ALT-CHANGE nonsense x",
                  "- 留著（沒有插件要的 hook；hook 沒有標記，apply 不拿掉 hook）：x",
                  "%s plugins-apply" % install.MARK]
         r, out = self.run_()
@@ -220,7 +220,28 @@ class Steps(Base):
         self.assertIn("changed core.apply 排程、hook、設定：改了 7 項：拿掉 usage/collect；拿掉 chatlog/Stop 的 hook；"
                       "加上 demo/practice；加上 chatlog/SessionEnd 的 hook；改時間 progress/run；拿掉 progress/run；還有 1 項（細節見 log）",
                       out.getvalue())
-        self.assertEqual(install.changes_said(["- 設定 cleanupPeriodDays：沒有 → 36500（core）"]), "設定 cleanupPeriodDays")
+        self.assertEqual(install.changes_said([("set", "cleanupPeriodDays")]), "設定 cleanupPeriodDays")
+        with mock.patch.object(install.text, "lang", return_value="en"):
+            self.assertEqual(install.changes_said([("add-hook", "chatlog/Stop"), ("make-file", "planner")]),
+                             "added the hook of chatlog/Stop; made planner's empty schedule file")
+
+    def test_a_made_schedule_file_is_counted_from_the_writers_code(self):
+        """#code-review on 3df2265d: apply's make-file change (applycore.create_missing's Act, through codes()) is one
+        change for the summary, whatever its words."""
+        import applycore
+        made = applycore.Act("made the empty schedule file (planner): /x/schedule.json", "make-file", "planner")
+        lines = [str(made)] + applycore.codes([made, applycore.Act("kept: something")])
+        self.assertEqual(install.changes_of(lines), [("make-file", "planner")])
+
+    def test_apply_failing_says_its_reason_by_the_machine_line(self):
+        """C-117 2b: the reason is the last ALT-WHY line (in any language), not a line found by its words; no such
+        line: the last line, as before."""
+        for said, shown in (("問題：x\nALT-WHY problem: x\nlast words", "problem: x"), ("a\nthe end", "the end")):
+            r, out = self.run_()
+            with mock.patch.object(install.shutil, "which", return_value="/usr/bin/crontab"), \
+                    mock.patch.object(r, "script", return_value=(1, said)), redirect_stdout(out):
+                install.write_schedules(r, [], [])
+            self.assertIn("fail core.apply plugins.py apply 失敗（結束碼 1）：%s" % shown, out.getvalue())
 
     def test_a_crontab_with_no_cron_daemon_running_is_a_todo(self):
         """WSL and containers: the lines go in, nothing runs them; said at install, the same words (manager 2026-10-15)."""
@@ -253,6 +274,34 @@ class Steps(Base):
         with mock.patch.object(r, "script", return_value=(1, "")), redirect_stdout(out):
             install.install_plugins(r, [("usage", "usage")])
         self.assertIn("失敗（結束碼 1）：沒有輸出；完整輸出看", out.getvalue())
+
+    def test_a_stopped_supervisor_is_read_from_its_line_not_its_words(self):
+        """i18n 2b: dcbot/install.sh's ALT-DCBOT-STOPPED decides; its words for people may be any language."""
+        for said, todo in (("⚠ the supervisor was stopped by someone\nALT-DCBOT-STOPPED\n", True),
+                           ("⚠ supervisor 被人停著（state/stop），沒有啟動\n", False)):
+            r, out = self.run_()
+            with mock.patch.object(r, "script", return_value=(0, said + "%s dcbot\n" % install.MARK)), redirect_stdout(out):
+                self.assertTrue(install.install_plugins(r, [("dcbot", "dcbot")]))
+            self.assertEqual("todo dcbot.stopped" in out.getvalue(), todo, out.getvalue())
+
+    def test_the_stopped_line_goes_to_the_log_never_to_the_screen(self):
+        """#code-review on 4377ca1f (low 5): ALT-DCBOT-STOPPED is read by install.py from the script's output, which
+        Run.script keeps in the log; what install.sh prints (and apply shows) are the say lines, never that line."""
+        eng = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, eng, True)
+        os.makedirs(os.path.join(eng, "dcbot"))
+        sh = os.path.join(eng, "dcbot", "install.sh")
+        with open(sh, "w") as f:
+            f.write("#!/bin/sh\necho 'the supervisor was stopped by someone'\necho ALT-DCBOT-STOPPED\necho '%s dcbot'\n"
+                    % install.MARK)
+        os.chmod(sh, 0o755)
+        r, out = self.run_()
+        with mock.patch.object(install, "ENGINE", eng), redirect_stdout(out):
+            self.assertTrue(install.install_plugins(r, [("dcbot", "dcbot")]))
+        self.assertIn("todo dcbot.stopped", out.getvalue())
+        self.assertNotIn("ALT-DCBOT-STOPPED", out.getvalue())
+        with open(r.log_path, encoding="utf-8") as f:
+            self.assertIn("ALT-DCBOT-STOPPED", f.read().splitlines(), "kept in the log")
 
     def test_cron_running_reads_pgrep_on_linux_only(self):
         import common
@@ -1201,6 +1250,18 @@ class Token(Base):
         self.assertIn("todo dcbot.token", out.getvalue())
         self.assertIn("~/.config/altention/secrets/core/discord-token", out.getvalue(), "the todo names the file")
 
+    def test_a_move_that_only_waits_is_ok_not_changed(self):
+        """manager 11-21: a run that writes nothing new (the old file only waits for last_good) says ok, by the
+        line's code (never its words); one that copied now says changed; one that could not move says todo."""
+        from altention import botmove
+        r, _out = self.run_()
+        for code, said, status in ((0, botmove.Said("w", "waiting"), "ok"), (0, botmove.Said("c", "copied"), "changed"),
+                                   (1, botmove.Said("k", "kept"), "todo")):
+            out = io.StringIO()
+            with mock.patch.object(botmove, "move", return_value=(code, said, False)), redirect_stdout(out):
+                install.token(r, True)
+            self.assertIn("%s dcbot.move %s" % (status, said), out.getvalue())
+
     def test_an_old_settings_file_is_moved_first(self):
         """C-110: the step moves the old file (altention/botmove.py) and says so in its own line."""
         old = os.path.join(self.home, ".config", "dcbot", "env")
@@ -1642,6 +1703,21 @@ class AskDiscord(Base):
         self.assertFalse(os.path.exists(self.old))
         self.assertEqual(len(self.told), 1, "said in #audit too")
 
+    def test_the_move_after_a_new_token_is_labelled_by_its_code(self):
+        """manager 11-21 (#code-review low 2): install.sh discord's own dcbot.move line, as install's: a move that
+        only waits says ok, one that copied now says changed, one that could not move says todo."""
+        from altention import botmove
+        for code, said, status in ((0, botmove.Said("w", "waiting"), "ok"), (0, botmove.Said("c", "copied"), "changed"),
+                                   (1, botmove.Said("k", "kept"), "todo")):
+            os.makedirs(os.path.dirname(self.old), exist_ok=True)
+            with open(self.old, "w") as f:
+                f.write("DISCORD_TOKEN=OLD.OLD.OLD\n")
+            os.chmod(self.old, 0o600)
+            with mock.patch.object(botmove, "move", return_value=(code, said, False)):
+                rc, out = self.ask(["y"])
+            self.assertEqual(rc, 0, out)
+            self.assertIn("%s dcbot.move %s" % (status, said), out)
+
     def test_an_old_file_that_cannot_move_still_gets_the_new_token(self):
         """Every spelling of a replaced key goes (export KEY=old, KEY = old, a second line): no old token stays."""
         os.makedirs(os.path.dirname(self.old))
@@ -1699,7 +1775,7 @@ class AskDiscord(Base):
         try:
             # The prompt itself, not just "token（" (the line before it says that too): getpass turns the echo off,
             # flushing what was typed, before it prints the prompt, so a token written earlier is echoed and lost.
-            self.assertTrue(read_until(install.TOKEN_PROMPT), got[0])
+            self.assertTrue(read_until(install.text.t("install.token_prompt")), got[0])
             os.write(fd, (self.TOK + "\n").encode())
             self.assertTrue(read_until("等機器人進伺服器"), got[0])
             for what in ("cmdline", "environ"):
@@ -1847,10 +1923,12 @@ class Instance(Base):
         for name in ("knowledge", "memory"):
             self.assertEqual(os.readlink(os.path.join(eng, name)), os.path.join(inst, name))
         self.assertRegex(out.getvalue(), r"(?m)^changed core.engine-links .*knowledge、memory")
+        self.assertRegex(out.getvalue(), r"(?m)^changed core.memory ", "Claude's memory folder moved: said by sync's flag")
         r, out = self.run_()
         with mock.patch.object(install.config, "ENGINE", eng), redirect_stdout(out):
             install.links(r, inst)
         self.assertRegex(out.getvalue(), r"(?m)^ok core.engine-links", "run again: nothing to change")
+        self.assertRegex(out.getvalue(), r"(?m)^ok core.memory ")
 
 
 class Setup(Base):
@@ -1887,6 +1965,142 @@ class Setup(Base):
                         redirect_stdout(out):
                     install.find_instance(r, False)
                 self.assertEqual(seen[0][-2:], ["--permission", want])
+
+    def test_a_new_instance_in_the_language_given_or_guessed(self):
+        """v0.8.0 C-117 4e (manager 11-23): --language (the install skill passes the person's), else the locale;
+        none, C or POSIX is en; always written into a new instance, and said; an instance there keeps its own."""
+        g = install.guessed_language
+        self.assertEqual(g("ja", {"LANG": "en_US.UTF-8"}), ("ja", "--language"))
+        for env, want in (({"LANG": "ja_JP.UTF-8"}, ("ja", "LANG")), ({"LANG": "zh_TW.UTF-8"}, ("zh-TW", "LANG")),
+                          ({"LANG": "zh_CN"}, ("zh-TW", "LANG")), ({"LANG": "en_GB.UTF-8"}, ("en", "LANG")),
+                          ({"LANG": "de_DE.UTF-8"}, ("en", "LANG")), ({"LANG": "C.UTF-8"}, ("en", "LANG")),
+                          ({"LANG": "POSIX"}, ("en", "LANG")), ({}, ("en", "")),
+                          ({"LANG": "zh_TW.UTF-8", "LC_ALL": "C"}, ("en", "LC_ALL")),
+                          ({"LANG": "C", "LC_MESSAGES": "ja_JP"}, ("ja", "LC_MESSAGES")),
+                          ({"LC_ALL": "", "LANG": "zh_TW"}, ("zh-TW", "LANG"))):
+            self.assertEqual(g(None, env), want, env)
+        for said, how, env, want in (("ja", None, {}, "ja"), (None, None, {"LANG": "C"}, "en"),
+                                     (None, None, {"LANG": "zh_TW.UTF-8"}, "zh-TW"), ("en", "chosen", {}, "en")):
+            r, out = self.run_()
+            seen = []
+            fake = mock.Mock()
+            fake.claude_modes.return_value = ["auto"]
+            env = dict({"LC_ALL": "", "LC_MESSAGES": ""}, **env) if env else {"LC_ALL": "", "LC_MESSAGES": "", "LANG": ""}
+            with mock.patch.object(install, "setup_cmd", return_value=fake), mock.patch.dict(os.environ, env), \
+                    mock.patch.object(r, "script", side_effect=lambda label, argv, seen=seen: seen.append(argv) or (1, "no")), \
+                    redirect_stdout(out):
+                install.find_instance(r, False, said, how)
+            self.assertEqual(seen[0][-5:], ["init", "--language", want, "--permission", "auto"], (said, env))
+        import instance as ops_instance
+        eng = os.path.join(self.home, "altention", "engine")
+        os.makedirs(os.path.join(eng, "altention"))
+        with mock.patch.object(ops_instance, "ENGINE", eng), redirect_stdout(io.StringIO()):
+            self.assertEqual(ops_instance.main(["init", "--language", "xx", "--permission", "auto"]), 2, "the fake one")
+            self.assertEqual(ops_instance.main(["init", "--language", "ja", "--permission", "auto"]), 0)
+        d = install.config.read_json(os.path.join(self.home, "altention", "instance", "plugins.json"))
+        self.assertEqual(d["core"]["language"], "ja")
+        r, out = self.run_()
+        with mock.patch.dict(os.environ, {"ALT_INSTANCE": os.path.join(self.home, "altention", "instance")}), \
+                redirect_stdout(out):
+            install.find_instance(r, False, "en")
+        self.assertNotIn("core.language", out.getvalue(), "an instance there keeps its own, nothing said")
+
+    def test_the_new_instance_says_its_language(self):
+        r, out = self.run_()
+        fake = mock.Mock()
+        fake.claude_modes.return_value = ["auto"]
+        inst = os.path.join(self.home, "altention", "instance")
+
+        def made(label, argv):
+            os.makedirs(inst)
+            with open(os.path.join(inst, "plugins.json"), "w") as f:
+                json.dump({"core": {"language": argv[argv.index("--language") + 1]}}, f)
+            return 0, ""
+
+        with mock.patch.object(install, "setup_cmd", return_value=fake), mock.patch.dict(os.environ, {"LANG": "C"}), \
+                mock.patch.object(install.config, "instance_dir", lambda: inst if os.path.isdir(inst) else None), \
+                mock.patch.object(r, "script", made), redirect_stdout(out):
+            install.find_instance(r, False)
+        self.assertIn("changed core.language language: en (guessed from LANG; altention language set changes it", out.getvalue())
+
+    def test_install_sh_discord_asks_to_confirm_it_on_a_new_machine(self):
+        asked, answers = [], ["fr", ""]
+
+        def line(prompt):
+            asked.append(prompt)
+            return answers.pop(0)
+
+        with redirect_stdout(io.StringIO()) as o:
+            self.assertEqual(install.confirm_language(None, line, {"LANG": "ja_JP.UTF-8"}), ("ja", "LANG"))
+        self.assertEqual(len(asked), 2)
+        self.assertIn("言語：ja（LANG から推測）", asked[0], "asked in the language guessed")
+        self.assertIn("fr", o.getvalue())
+        self.assertEqual(install.confirm_language("zh-TW", lambda p: "en", {}), ("en", "chosen"))
+        for stop in (EOFError, KeyboardInterrupt):  # (#code-review on 948560c7: a line, no traceback)
+            def stopped(prompt, stop=stop):
+                raise stop()
+            with redirect_stdout(io.StringIO()) as o:
+                self.assertIsNone(install.confirm_language("en", stopped, {}))
+            self.assertEqual(o.getvalue(), "\nfail core.language stopped there: the token is saved; run install.sh discord again\n")
+            with mock.patch.object(install, "ask_discord", return_value=0), \
+                    mock.patch.object(install, "instance_there", return_value=False), \
+                    mock.patch("builtins.input", stopped), \
+                    mock.patch.object(install, "install", side_effect=AssertionError("no install")), \
+                    redirect_stdout(io.StringIO()) as o:
+                self.assertEqual(install.main(["discord", "--language", "ja"]), 1)
+            self.assertIn("fail core.language 途中で止まりました", o.getvalue())
+        for there, confirmed in ((False, True), (True, False)):
+            with mock.patch.object(install, "ask_discord", return_value=0), \
+                    mock.patch.object(install, "instance_there", return_value=there), \
+                    mock.patch.object(install, "confirm_language", return_value=("en", "chosen")) as c, \
+                    mock.patch.object(install, "install", return_value=0) as m, redirect_stdout(io.StringIO()):
+                self.assertEqual(install.main(["discord", "--language", "ja"]), 0)
+            self.assertEqual(c.called, confirmed)
+            m.assert_called_once_with(["--language", "en", "--how", "chosen"] if confirmed else ["--language", "ja"],
+                                      after_discord=True)
+
+    def test_install_sh_discord_s_token_step_speaks_the_new_machine_s_language(self):
+        """v0.8.0 ja review A1: on a machine with no instance the token step came out in zh-TW (the default), its
+        language confirmed only after it; now in the one given, else guessed, and the language ends with main()."""
+        heard = []
+
+        def ask():
+            heard.append((install.text.lang(), install.text.t("install.discord_intro")))
+            return 1  # stopped: nothing after it
+
+        for argv, env, there, want in ((["discord"], {"LANG": "ja_JP.UTF-8"}, False, "ja"),
+                                       (["discord", "--language", "en"], {"LANG": "ja_JP.UTF-8"}, False, "en"),
+                                       (["discord"], {"LANG": "ja_JP.UTF-8"}, True, install.text.lang())):
+            heard.clear()
+            with mock.patch.dict(os.environ, env), mock.patch.object(install, "ask_discord", ask), \
+                    mock.patch.object(install, "instance_there", return_value=there), redirect_stdout(io.StringIO()):
+                self.assertEqual(install.main(argv), 1)
+            self.assertEqual(heard[0], (want, install.text.lookup("install.discord_intro", want)), argv)
+        self.assertNotEqual(install.text.lang(), "ja", "the language said ends with main()")
+        confirmed = []
+        with mock.patch.dict(os.environ, {"LANG": "ja_JP.UTF-8"}), mock.patch.object(install, "ask_discord", return_value=0), \
+                mock.patch.object(install, "instance_there", return_value=False), \
+                mock.patch.object(install, "confirm_language", return_value=("en", "chosen")), \
+                mock.patch.object(install, "install", lambda argv, after_discord: confirmed.append(install.text.lang()) or 0), \
+                redirect_stdout(io.StringIO()) as o:
+            self.assertEqual(install.main(["discord"]), 0)
+        self.assertEqual(confirmed, ["en"], "after the question, the one confirmed")
+        self.assertIn(install.text.lookup("install.install_all_next", "en"), o.getvalue())
+
+    def test_language_arguments(self):
+        for argv in (["discord", "--language"], ["discord", "--token"], ["discord", "--language", "fr"],
+                     ["discord", "--language", "en", "x"]):
+            with mock.patch.object(install, "ask_discord", return_value=0) as asked, \
+                    mock.patch.object(install, "install", return_value=0), redirect_stdout(io.StringIO()) as o:
+                self.assertEqual(install.main(argv), 1, argv)
+            self.assertTrue(o.getvalue().startswith("fail core.args"), argv)
+            asked.assert_not_called()
+        with redirect_stdout(io.StringIO()) as o:
+            self.assertEqual(install.install(["--how", "chosen"]), 1, "--how is main's only")
+        self.assertTrue(o.getvalue().startswith("fail core.args"))
+        with redirect_stdout(io.StringIO()) as o:
+            self.assertEqual(install.install(["--language", "fr"]), 1)
+        self.assertTrue(o.getvalue().startswith("fail core.args"))
 
     def test_progress_waits_for_setup(self):
         for setup, held in (({"done": False}, ["progress"]), ({"done": True}, []), (None, [])):
@@ -1962,7 +2176,7 @@ class Setup(Base):
         def run(st, ident, fn, *args, needs=()):
             ran.append((ident, fn, args, tuple(needs)))
             return made.get(ident)
-        with mock.patch("altention.engine_id.refusal", return_value=None), \
+        with mock.patch("altention.engine_id.refusal", return_value=("official", "")), \
                 mock.patch.object(install.config, "instance_dir", return_value=self.home), \
                 mock.patch.object(install.Steps, "run", run), mock.patch.object(install, "done"), \
                 redirect_stdout(io.StringIO()):
@@ -1996,7 +2210,8 @@ class Setup(Base):
                 allow = json.load(f)["permissions"]["allow"]
             self.assertEqual(allow[0], "Bash(python3 %s/ops/setup.py:*)" % eng)
             self.assertEqual(allow[1:], ["Bash(%s/bin/altention update %s:*)" % (eng, s)
-                                         for s in ("check", "go", "save", "apply", "aside", "undo", "plugin")])
+                                         for s in ("check", "go", "save", "apply", "aside", "undo", "plugin")]
+                             + ["Bash(%s/bin/altention language set:*)" % eng])  # (v0.8.0 C-117 4a)
             for name in ("setup", "update"):  # S4a: an update handed over is #setup's too
                 self.assertEqual(os.readlink(os.path.join(folder, ".claude", "skills", name)),
                                  os.path.join(eng, "skills", name))
@@ -2024,7 +2239,7 @@ class InstallNode(Base):
     """usage/install-node.sh: the .tar.gz of this system's node (no xz needed: minimal Ubuntu has none, support-4
     2026-10-15), macOS's own build on a Mac. uname, curl and the tarball are stand-ins; tar and gzip are the real ones."""
 
-    def node(self, system, machine, curl_ok=True):
+    def node(self, system, machine, curl_ok=True, language=None):
         bin_ = os.path.join(self.home, "stub bin")
         os.makedirs(bin_, exist_ok=True)
         tgz = os.path.join(self.home, "node.tar.gz")
@@ -2044,6 +2259,12 @@ class InstallNode(Base):
             os.chmod(os.path.join(src, name), 0o755)
         subprocess.run(["tar", "czf", tgz, "-C", os.path.join(self.home, "src"), top], check=True)
         env = dict(os.environ, HOME=self.home, PATH=bin_ + ":/usr/bin:/bin", TGZ=tgz, CURL_OK="1" if curl_ok else "")
+        if language:  # an instance that says the installation's language
+            inst = os.path.join(self.home, "inst-" + language)
+            os.makedirs(inst, exist_ok=True)
+            with open(os.path.join(inst, "plugins.json"), "w") as f:
+                json.dump({"format": 1, "core": {"language": language}}, f)
+            env["ALT_INSTANCE"] = inst
         p = subprocess.run([os.path.join(ENGINE, "usage", "install-node.sh")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            universal_newlines=True, env=env, timeout=60)
         try:
@@ -2076,6 +2297,12 @@ class InstallNode(Base):
         rc, out, args, _ = self.node("FreeBSD", "x86_64")
         self.assertEqual((rc, args), (1, ""))
         self.assertIn("不支援的系統 FreeBSD", out)
+
+    def test_it_says_so_in_the_installation_s_language(self):
+        rc, out, _, _ = self.node("FreeBSD", "x86_64", language="en")
+        self.assertEqual((rc, out), (1, "Unsupported system FreeBSD (only Linux and macOS)\n"))
+        rc, out, _, _ = self.node("Linux", "x86_64", language="en")
+        self.assertEqual((rc, out.splitlines()[-1]), (0, "node v22.12.0, ccusage 20.0.0"))
 
 
 class Backups(Base):

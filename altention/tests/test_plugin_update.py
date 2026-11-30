@@ -150,7 +150,7 @@ class Check(Rig):
         self.assertEqual(pu.check(self.p(), "v0.5.0", "v0.3.2")["kind"], "clean")
         u = pu.check(self.p(), "v0.5.1", "v0.3.2")  # C-94: its uses this engine does not offer
         self.assertEqual(u["kind"], "interface")
-        self.assertEqual(u["why"], "demo 的 v0.5.1 在這版引擎上不能用：它需要 dc.post v99，這版引擎提供的是 v1")
+        self.assertEqual(u["why"], "demo 的 v0.5.1 在這版引擎上不能用：它需要 dc.post v99，這版引擎提供的是 v2、v1")
         self.assertEqual(pu.check(self.p(), "v0.6.0", "v0.3.2")["kind"], "broken")
         self.assertEqual(pu.check(self.p(), "v9.9.9", "v0.3.2")["kind"], "unreachable")
         with open(os.path.join(self.folder(), "plugin.json"), "a") as f:
@@ -207,7 +207,7 @@ class Check(Rig):
         pu.newer(self.p())
         c = pu.check(self.p(), "v0.2.0", "v0.3.2")
         self.assertEqual(c["kind"], "perms")
-        self.assertEqual(c["added"], ["新的改寫回覆：{python} {plugin}/rw.py（每一則 Claude 的回覆貼出前都先交給它，它會看到你的對話內容）"])
+        self.assertEqual(c["added"], ["新的改寫回覆（每一則 Claude 的回覆貼出前都先交給它，它會看到你的對話內容）"])  # (its command not shown: ja review B37)
         self.assertEqual(pu.check(self.p(), "v0.3.0", "v0.3.2")["added"][-1], "所有 Claude 都會讀到它的 skill：rigskill")
         self.assertEqual(pu.added(dict(BASE, rewrite=rw, skills=sk), dict(BASE, rewrite=rw, skills=sk)), [], "nothing new")
         self.assertEqual(pu.added(dict(BASE, rewrite=rw), dict(BASE, rewrite=dict(rw, command="other")))[0][:7], "改了的改寫回覆")

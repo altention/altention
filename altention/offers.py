@@ -19,8 +19,8 @@ record() changes the settings it is given (ops/setup.py writes and commits them)
 """
 import time
 
-from . import catalog
-from .text import t
+from . import catalog, plugin
+from .text import items, t, tn
 
 MAX_LATER = 3
 ANSWERS = ("yes", "no", "later")
@@ -69,18 +69,19 @@ def cost(d):
 
 def _cost(d):
     if (d.get("offer") or {}).get("cost"):
-        return d["offer"]["cost"]
-    tools = ["%s%s" % (n["name"], "（%s）" % n["size"] if n.get("size") else "") for n in d.get("needs", []) if n.get("install")]
+        return plugin.words(d, "offer.cost") or d["offer"]["cost"]
+    tools = ["%s%s" % (n["name"], t("offer.tool_size", size=plugin.words(d, "needs.%s.size" % n.get("name")) or n["size"]) if n.get("size") else "")
+             for n in d.get("needs", []) if n.get("install")]
     steps = [g for g in d.get("guide", []) if not g.get("optional")]
-    parts = ([t("offer.cost_tools", tools="、".join(tools))] if tools else []) + \
-            ([t("offer.cost_steps", n=len(steps))] if steps else [])
-    return "；".join(parts) or t("offer.cost_none")
+    parts = ([t("offer.cost_tools", tools=items(tools))] if tools else []) + \
+            ([tn("offer.cost_steps", len(steps))] if steps else [])
+    return t("text.clause_sep").join(parts) or t("offer.cost_none")
 
 
 def question(name, d):
     """The question as #setup asks it (setup.py questions --json's shape)."""
     return {"key": "offer.%s" % name, "values": list(ANSWERS), "header": t("offer.header"), "multiSelect": False,
-            "question": t("offer.question", title=d.get("title") or name, pitch=d.get("pitch") or d.get("description", ""),
+            "question": t("offer.question", title=plugin.words(d, "title") or name, pitch=plugin.words(d, "pitch") or plugin.words(d, "description") or "",
                           cost=cost(d)),
             "options": [{"label": t("offer.yes"), "description": t("offer.yes_why")},
                         {"label": t("offer.no"), "description": t("offer.no_why", plugin=name)},

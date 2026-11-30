@@ -1,0 +1,4 @@
+{
+ "lanes.timeout_new": "[lane] #{cid}：{what} {lane_secs:d} 秒沒有回應，不重送（之後送到也照常留著）",
+ "lanes.timeout": "[lane] #{cid}：{what} {lane_secs:d} 秒沒有回應（第 {attempt:d} 次）"
+}

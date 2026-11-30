@@ -1,0 +1,17 @@
+{
+ "plancore.bad_length": "看不懂的長度：{text!r}",
+ "plancore.at_format": "at 要寫成 HH:MM：{at!r}",
+ "plancore.offset_too_big": "offset 要比 every 小",
+ "plancore.every_no_cron": "every {every} 寫不成 cron",
+ "plancore.once_no_cron": "once 寫不成 cron",
+ "plancore.settings_only": "只認 {settings_file} 裡、at_least 是整數的設定",
+ "plancore.matcher": "（{matcher}）",
+ "plancore.not_used": "這一筆不用：{detail}",
+ "plancore.instance_unusable": "實例的設定不能用：{unknown}；這一項現在的行不動",
+ "plancore.cannot_write": "寫不出這一項：{error}",
+ "plancore.crontab_no_start": "crontab -l 跑不起來（{error}）",
+ "plancore.crontab_failed": "crontab -l 失敗（{error}）",
+ "plancore.unreadable": "{path} 讀不出來（{error}）",
+ "plancore.not_object": "{path} 不是 JSON 物件",
+ "plancore.exit_code": "結束碼 {returncode}"
+}

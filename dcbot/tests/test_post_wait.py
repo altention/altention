@@ -243,6 +243,114 @@ class Send(SendBase):
         self.assertEqual(self.calls, [])
 
 
+class ExitCodes(SendBase):
+    """C-117 2a (agreed with #activity-manager 11-20): what a program reads is the exit code and a fixed last line,
+    not the words (they follow the installation's language): 5 no such channel, 6 Discord refused it with
+    "ALT-DISCORD <HTTP status>" as stderr's last line; for dcctl send and altention dc post --wait alike."""
+    def test_send_to_a_name_not_found_is_5(self):
+        code, out, err = self.send("no-such", "hi")
+        self.assertEqual(code, self.d.NO_CHANNEL)
+        self.assertIn("找不到頻道 #no-such", err)
+        self.assertEqual([m for m, _ in self.calls], ["GET"], "nothing posted")
+
+    def test_send_refused_by_discord_is_6_with_the_status_last(self):
+        import urllib.error
+        d = self.d
+
+        def refusing(req, timeout=30):
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b'{"code": 10003}'))
+        real = load("dcctl_real", os.path.join(ROOT, "tools", "dcctl")).call
+        with mock.patch.object(d, "call", lambda m, p, b=None: real.__globals__["call"](m, p, b)), \
+                mock.patch.object(real.__globals__["urllib"].request, "urlopen", refusing), \
+                mock.patch.dict(real.__globals__["refusing"], on=True):
+            code, out, err = self.send("2", "hi")
+        self.assertEqual(code, d.DISCORD_REFUSED)
+        self.assertEqual(err.splitlines()[-1], "ALT-DISCORD 404")
+        self.assertIn("Discord API 錯誤 404", err)
+
+    def test_send_from_a_channels_claude_to_an_id_of_no_channel_is_6_404(self):
+        """#activity-manager 11-20: a channel's Claude asks Discord of the channel first (is it a thread of its own?);
+        that 404 is the refusal too, not exit 1."""
+        import urllib.error
+        d = self.d
+
+        def refusing(req, timeout=30):
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b'{"code": 10003}'))
+        real = load("dcctl_real2", os.path.join(ROOT, "tools", "dcctl"))
+        with mock.patch.object(d, "call", lambda m, p, b=None: real.call(m, p, b)), \
+                mock.patch.object(real.urllib.request, "urlopen", refusing), \
+                mock.patch.object(real, "refusing", d.refusing), mock.patch.object(d, "who_says", lambda: "channel:99"), \
+                mock.patch.dict(d.refusing, on=False):  # (the process ends with it on: put back for the other tests)
+            code, out, err = self.send("12345", "hi")
+        self.assertEqual(code, d.DISCORD_REFUSED)
+        self.assertEqual(err.splitlines()[-1], "ALT-DISCORD 404")
+
+    def test_send_turns_the_refusal_on_for_its_post_only(self):
+        seen = []
+        real = self.d.call
+
+        def call(method, path, body=None):
+            seen.append((method, self.d.refusing["on"]))
+            return real(method, path, body)
+        with mock.patch.object(self.d, "call", call):
+            self.send("2", "hi")
+        self.assertEqual(seen, [("POST", True)])
+        self.assertFalse(self.d.refusing["on"], "off again: other commands exit 1 as before")
+
+    def test_wait_refused_by_discord_is_6_and_not_found_is_5(self):
+        self.heartbeat(1)
+        self.bot({"ok": False, "why": "Discord 沒收（403 50013）：Missing Permissions", "status": 403})
+        code, out, err = self.run_post({"channel": "2", "text": "x", "wait": 10})
+        self.assertEqual(code, self.d.DISCORD_REFUSED)
+        self.assertEqual(err.splitlines()[-1], "ALT-DISCORD 403")
+        self.assertIn("Missing Permissions", err)
+        self.bot({"ok": False, "why": "找不到頻道 2", "code": "channel"})
+        code, out, err = self.run_post({"channel": "2", "text": "x", "wait": 10})
+        self.assertEqual(code, self.d.NO_CHANNEL)
+        self.assertNotIn("ALT-DISCORD", err)
+
+    def test_a_name_not_found_before_queueing_is_5_and_several_of_it_1(self):
+        code, out, err = self.run_post({"channel": "no-such", "text": "x", "wait": 5})
+        self.assertEqual(code, self.d.NO_CHANNEL)
+        self.assertIn("找不到頻道 #no-such", err)
+        self.assertIn("--create", err)
+        self.assertEqual(postbox.waiting(self.spool), [], "not queued")
+        two = [{"id": "1", "name": "a", "type": 0, "parent_id": "9"}, {"id": "2", "name": "a", "type": 0, "parent_id": "8"},
+               {"id": "9", "name": "x", "type": 4}, {"id": "8", "name": "y", "type": 4}]
+        with mock.patch.object(self.d, "listing_for", lambda ref, kind=None: two):
+            code, out, err = self.run_post({"channel": "a", "text": "x", "wait": 5})
+        self.assertEqual(code, 1, "several of that name: not 5 (#code-review of a38e3d23)")
+        self.assertIn("有 2 個頻道叫 #a", err)
+
+    def test_resolve_says_which_by_its_code_not_its_words(self):
+        chans = [{"id": "1", "name": "a", "type": 0, "parent_id": "9"}, {"id": "2", "name": "a", "type": 0, "parent_id": "8"},
+                 {"id": "9", "name": "x", "type": 4}, {"id": "8", "name": "y", "type": 4}]
+        found, why = self.d.resolve("a", chans)
+        self.assertEqual((found, why.code), (None, "several"))
+        self.assertTrue(self.d.several(why) and not self.d.none_found(why))
+        found, why = self.d.resolve("b", chans)
+        self.assertEqual((found, why.code), (None, "none"))
+        self.assertTrue(self.d.none_found(why) and not self.d.none_found(None) and not self.d.several("有 2 個"))
+
+
+class ReceiptCodes(unittest.TestCase):
+    """The bot's side of 5 and 6: the receipt carries "code" (channel) or "status" (Discord's HTTP status)."""
+    def test_receipt_of(self):
+        self.assertEqual(posts.receipt_of({"messages": [], "why": "找不到頻道 x", "code": "channel"}),
+                         {"ok": False, "why": "找不到頻道 x", "code": "channel"})
+        self.assertEqual(posts.receipt_of({"messages": [], "why": "Discord 沒收", "status": 403}),
+                         {"ok": False, "why": "Discord 沒收", "status": 403})
+        self.assertEqual(posts.receipt_of({"messages": [], "why": "w"}), {"ok": False, "why": "w"}, "as before")
+
+    def test_not_sent_keeps_them(self):
+        got = {"messages": [], "why": None}
+        token = posts.SENT.set(got)
+        self.addCleanup(posts.SENT.reset, token)
+        posts.not_sent("x", status=404)
+        posts.not_sent("y", code="channel")
+        self.assertEqual(got, {"messages": [], "why": "y", "status": 404, "code": "channel"})
+
+
 class SendSourced(SendBase):
     """C-172a P1d (manager 11-17): a Claude's dcctl send to another's channel says where it comes from on top, as
     altention dc post --json does, noted framed "source" for the bot; in its own channel or a thread of it, none;

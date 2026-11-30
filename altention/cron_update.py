@@ -15,6 +15,123 @@ ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DONE = "ALT-UPDATE-DONE"  # update.py prints it when a round came to its end (told or not)
 
 
+REPEAT = " ×%d"  # an alert's count, after its words: no words of any language (i18n 2b; the launchers import nothing)
+
+# The words people read (i18n 3e'; manager 11-21): from locale/<language>/cron.json (one table for cron_update.py
+# and cron_sync.py), read here by a copy of altention/engine_id.py's reader (itself a copy of altention/update.py's
+# and of altention/text.py's lookup() and fill()), because this file must not depend on the engine loading. Every
+# copy is the same word for word between the "words reader" marks, its own name in _NAME, and reads as text.py does:
+# altention/tests/test_words_reader.py finds them all and checks both, so changing one is changing all of them. It
+# never raises: a table that cannot be read is passed over (the next language, at last the key itself). The language
+# is read without words of its own, so no guard against asking for it while it is asked for. A round's tables are read before it moves anything (_read_words()).
+_NAME = "cron_update"  # what the reader's stderr line starts with
+
+
+def _language():
+    """The instance's core.language, found the way altention/config.py finds the instance; _DEFAULT when there is
+    none or it cannot be read (never raises, says nothing)."""
+    try:
+        named = os.environ.get("ALT_INSTANCE")
+        pointer = os.path.expanduser("~/.config/altention/instance")
+        if not named and os.path.exists(pointer):
+            with open(pointer) as f:
+                named = f.readline().strip()
+        if named == "-":
+            return _DEFAULT
+        inst = os.path.expanduser(named) if named else os.path.join(
+            os.path.expanduser(os.environ.get("ALT_ROOT") or "~/altention"), "instance")
+        with open(os.path.join(inst, "plugins.json"), encoding="utf-8") as f:
+            lang = json.load(f).get("core", {}).get("language")
+        return lang.strip() if isinstance(lang, str) and lang.strip() else _DEFAULT
+    except Exception:  # the words must not stop the round
+        return _DEFAULT
+
+
+def _locale_dir():
+    return os.path.join(ENGINE, "altention", "locale")
+
+
+# --- words reader v1: the same in every copy, word for word (altention/tests/test_words_reader.py) ---
+_LANGUAGES, _FALLBACK, _DEFAULT = ("zh-TW", "en", "ja"), "en", "zh-TW"  # text.LANGUAGES, FALLBACK, DEFAULT
+_FAKE, _FAKE_ON = "xx", "ALTENTION_FAKE_LANGUAGE"  # text.FAKE, FAKE_ON (tests only)
+_tables = {}
+
+
+def _table(language, area):
+    """text.table()."""
+    got = _tables.get((language, area))
+    if got is None:
+        path = os.path.join(_locale_dir(), language, area + ".json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                got = json.load(f)
+            if not isinstance(got, dict):
+                raise ValueError("not an object")
+        except FileNotFoundError:
+            got = {}
+        except (OSError, ValueError) as e:
+            print("%s: %s cannot be read (%s); the words of other languages are used" % (_NAME, path, e), file=sys.stderr)
+            got = {}
+        _tables[(language, area)] = got
+    return got
+
+
+def _lookup(key, language):
+    """text.lookup(key, language) with a language given."""
+    if language == _FAKE and os.environ.get(_FAKE_ON) == "1":
+        said = _lookup(key, _DEFAULT)
+        return None if said is None else "\u27e6%s\u27e7" % said
+    language = language if language in _LANGUAGES else _DEFAULT
+    area = key.split(".", 1)[0]
+    for one in dict.fromkeys((language, _FALLBACK, _DEFAULT)):
+        said = _table(one, area).get(key)
+        if isinstance(said, str) and said:
+            return said
+    return None
+
+
+def _fill(words, fields):
+    """text.fill()."""
+    try:
+        return words.format(**fields) if fields else words
+    except (KeyError, IndexError, ValueError):
+        return words
+# --- end words reader ---
+
+
+def _t(key, **fields):
+    """text.t(), in the installation's language (_language())."""
+    try:
+        language = _language()
+    except Exception:  # the words must not stop the round
+        language = _DEFAULT
+    return _fill(_lookup(key, language) or key, fields)
+
+
+def _read_words():
+    """A round's tables read before it moves anything (as update.py's, #code-review-2 on 35af8545): the fallback's
+    fast-forward puts the new version's locale files on the disk under the running old code; a table first read after
+    it would say a key renamed or gone as the key itself. The tables of an earlier round are let go."""
+    _tables.clear()
+    language = _language()
+    for one in dict.fromkeys((language if language in _LANGUAGES else _DEFAULT, _FALLBACK, _DEFAULT)):
+        _table(one, "cron")
+
+
+class alt_text(object):  # noqa: N801 (read as everywhere else: alt_text.t(…))
+    t = staticmethod(_t)
+
+
+
+def repeats(said):
+    """How many times an alert row's text says it came: its " ×N", or the "（共 N 次）" of rows written before; 1."""
+    head, mark, count = said.rpartition(" ×")
+    if mark and count.isdigit():
+        return int(count)
+    head, mark, count = said.rpartition("（共 ")  # i18n: keep (rows an engine before i18n 2b-d wrote)
+    return int(count[:-3]) if mark and count.endswith(" 次）") and count[:-3].isdigit() else 1  # i18n: keep (same)
+
+
 def add_alert(rows, stamp, source, kind, text, keep=200):
     """The alerts file's rows with this one added: one source and kind keeps one row, the newest, counted (an
     earlier one is taken out), so kinds repeating, even in turn, never push the others out; then the last `keep`. The same in update.py,
@@ -23,9 +140,8 @@ def add_alert(rows, stamp, source, kind, text, keep=200):
     for i in range(len(rows) - 1, -1, -1):  # an earlier row of the same source and kind: this one takes its place
         row = rows[i].rstrip("\n").split("\t", 3)
         if len(row) == 4 and row[1] == source and row[2] == kind:
-            head, mark, count = row[3].rpartition("（共 ")
-            n = int(count[:-3]) + 1 if mark and count.endswith(" 次）") and count[:-3].isdigit() else 2
-            text, rows = "%s（共 %d 次）" % (text, n), rows[:i] + rows[i + 1:]
+            n = repeats(row[3]) + 1
+            text, rows = text + REPEAT % n, rows[:i] + rows[i + 1:]
             break
     return (rows + ["%s\t%s\t%s\t%s\n" % (stamp, source, kind, text)])[-keep:]
 
@@ -64,18 +180,17 @@ def elsewhere():
             pass
     here = os.path.realpath(ENGINE)
     if os.path.isfile(os.path.join(here, ".git")):
-        return "%s 是 git worktree，不是這台的引擎" % here
+        return alt_text.t("cron.elsewhere.worktree", here=here)
     try:
         with open(os.path.expanduser("~/.config/altention/engine")) as f:
             named = os.path.expanduser(f.readline().strip())
     except (OSError, UnicodeDecodeError):
         named = ""
     root = os.path.expanduser(os.environ.get("ALT_ROOT") or "~/altention")
-    for place, source in ([(named, "指標檔 ~/.config/altention/engine")] if named and os.path.isdir(named) else []) + [
-            (os.path.join(root, "engine"), "預設位置")]:
+    for place, source in ([(named, alt_text.t("cron.elsewhere.by_pointer"))] if named and os.path.isdir(named) else []) + [
+            (os.path.join(root, "engine"), alt_text.t("cron.elsewhere.by_default"))]:
         if os.path.isdir(place):
-            return "" if os.path.realpath(place) == here else "這台的引擎在 %s（依據：%s），這份是 %s" % (
-                os.path.realpath(place), source, here)
+            return "" if os.path.realpath(place) == here else alt_text.t("cron.elsewhere.other", engine=os.path.realpath(place), source=source, here=here)
     return ""
 
 
@@ -90,10 +205,10 @@ def refused():
     except FileNotFoundError:
         return ""
     except (OSError, ValueError) as e:
-        note("讀不出 %s（%s），當成沒有被擋的紀錄" % (path, e), "alive-unreadable")
+        note(alt_text.t("cron.blocked.unreadable", path=path, e=e), "alive-unreadable")
         return ""
     if not isinstance(got, dict):  # [] or a bare value: no record either, and said like an unreadable one
-        note("%s 不是物件，當成沒有被擋的紀錄" % path, "alive-unreadable")
+        note(alt_text.t("cron.blocked.not_object", path=path), "alive-unreadable")
         return ""
     b = got.get("blocked")
     return b.get("hash", "") if isinstance(b, dict) and isinstance(b.get("hash"), str) else ""
@@ -130,7 +245,7 @@ def after_ff(before):
         pending = None
     if os.path.exists(os.path.join(ENGINE, "dcbot", ".venv", "bin", "python")) and (
             pending or rev("%s:dcbot/requirements.txt" % before) != rev("%s:dcbot/requirements.txt" % after)):
-        why = str((pending or {}).get("why") or "保底快轉沒有裝套件（update.py 沒在跑）")
+        why = str((pending or {}).get("why") or alt_text.t("cron.deps.why"))
         record = dict(pending or {}, head=after, why=why, at=time.time())  # as update.py's after_move: kept, for HEAD
         try:
             os.makedirs(folder, exist_ok=True)
@@ -139,9 +254,8 @@ def after_ff(before):
             os.replace(os.path.join(folder, "deps-pending.tmp"), os.path.join(folder, "deps-pending"))
         except OSError:
             pass
-        note("引擎快轉到 %s，但機器人要的套件沒裝上（%s）：沒有重啟，機器人繼續跑舊版；在這台的引擎跑 dcbot/install.sh，"
-             "再在 Discord 打 !restart" % (after[:12], why), "deps")
-        return "套件沒裝，沒有重啟機器人"
+        note(alt_text.t("cron.deps.note", head=after[:12], why=why), "deps")
+        return alt_text.t("cron.deps.done")
     if all(rev("%s:%s" % (before, p)) == rev("%s:%s" % (after, p)) for p in ("dcbot", "altention")):
         return ""
     try:  # this engine's supervisor runs here (update.py bot_running)
@@ -156,7 +270,7 @@ def after_ff(before):
         with open(flag + ".tmp", "w") as f:
             f.write('{"channel": ""}\n')  # as deploy.sh writes it: #audit only
         os.replace(flag + ".tmp", flag)
-        return "機器人會自己重啟"
+        return alt_text.t("cron.restart.flagged")
     except (OSError, ValueError):
         return ""
 
@@ -183,7 +297,7 @@ def update_mode():
             m = None
         if m in UPDATE_MODES:
             return m, problem
-        return "notify", problem or "%s，也沒有上次讀到的模式：照 notify，不自動更新" % (unseen or "上次讀到的模式不能用")
+        return "notify", problem or alt_text.t("cron.mode.unknown", why=unseen or alt_text.t("cron.mode.last_unusable"))
     named = os.environ.get("ALT_INSTANCE")
     pointer = os.path.expanduser("~/.config/altention/instance")
     if not named and os.path.exists(pointer):
@@ -191,31 +305,31 @@ def update_mode():
             with open(pointer) as f:
                 named = f.readline().strip()
         except (OSError, UnicodeDecodeError) as e:
-            return last("讀不了 %s（%s）" % (pointer, e))
+            return last(alt_text.t("cron.mode.pointer_unreadable", pointer=pointer, e=e))
     if named == "-":  # this machine has left its instance
-        return last(unseen="這台已經離開實例")
+        return last(unseen=alt_text.t("cron.mode.left"))
     if named:
         inst = os.path.expanduser(named)
         if not os.path.isdir(inst):
-            return last("實例資料夾不存在：%s" % inst)
+            return last(alt_text.t("cron.mode.no_folder", inst=inst))
     else:
         inst = os.path.join(os.path.expanduser(os.environ.get("ALT_ROOT") or "~/altention"), "instance")
         if not os.path.isdir(inst):
-            return last(unseen="看不到實例（%s）" % inst)
+            return last(unseen=alt_text.t("cron.mode.unseen", inst=inst))
     path = os.path.join(inst, "plugins.json")
     try:
         with open(path, encoding="utf-8") as f:
             got = json.load(f)
     except FileNotFoundError:
-        return last(unseen="實例裡沒有 %s" % path)
+        return last(unseen=alt_text.t("cron.mode.no_file", path=path))
     except (OSError, ValueError, UnicodeDecodeError) as e:
-        return last("讀不出 %s（%s）" % (path, e))
+        return last(alt_text.t("cron.mode.unreadable", path=path, e=e))
     core = got.get("core", {}) if isinstance(got, dict) else None
     if not isinstance(core, dict):
-        return last("%s 的%s不是物件" % (path, " core" if isinstance(got, dict) else "內容"))
+        return last(alt_text.t("cron.mode.core_not_object" if isinstance(got, dict) else "cron.mode.not_object", path=path))
     mode = core.get("update", "notify")
     if mode not in UPDATE_MODES:
-        return last("%s 的 core.update 是 %s，只能是 notify、release 或 branch" % (path, json.dumps(mode, ensure_ascii=False)[:40]))
+        return last(alt_text.t("cron.mode.bad", path=path, mode=json.dumps(mode, ensure_ascii=False)[:40]))
     return mode, ""
 
 
@@ -224,35 +338,35 @@ def plain_ff():
     the instance's core.update is not "branch" (notify and release never take the branch: manager 2026-10-14)."""
     mode, _ = update_mode()
     if mode != "branch":
-        return "沒做（core.update 是 %s：保底快轉只在 branch 模式拉上游分支）" % mode
+        return alt_text.t("cron.ff.not_branch", mode=mode)
     gd = os.path.join(ENGINE, ".git")
     if not os.path.isdir(gd) or any(os.path.exists(os.path.join(gd, n)) for n in ("rebase-merge", "rebase-apply", "index.lock")):
-        return "沒做（不是 git checkout，或 rebase 進行中）"
+        return alt_text.t("cron.ff.not_checkout")
     try:
         lock = open(os.path.join(gd, "altention-git.lock"), "a")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        return "沒做（鎖被拿著）"
+        return alt_text.t("cron.ff.locked")
     with lock:
         before = rev("HEAD")
         for args in (["fetch", "-q"], ["merge", "--ff-only", "-q", "@{u}"]):
             if args[0] == "merge" and refused() and refused() == subprocess.run(
                     ["git", "-C", ENGINE, "rev-parse", "@{u}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     universal_newlines=True, timeout=60).stdout.strip():
-                return "沒做（上游 %s 被 update.py 擋下，保底也不拉）" % refused()[:12]
+                return alt_text.t("cron.ff.refused", upstream=refused()[:12])
             if args[0] == "merge" and refused() and stacked(refused()):  # nobody checking: pulled, never quietly
-                note("update 沒在檢查，拉進了疊在被擋的 %s 上面的 %s，沒有檢查" % (refused()[:12], subprocess.run(
+                note(alt_text.t("cron.ff.stacked", refused=refused()[:12], upstream=subprocess.run(
                     ["git", "-C", ENGINE, "rev-parse", "--short=12", "@{u}"], stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, universal_newlines=True, timeout=60).stdout.strip()), "stacked-on-refused")
             try:
                 r = subprocess.run(["git", "-C", ENGINE] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    universal_newlines=True, timeout=300, stdin=subprocess.DEVNULL)
             except (OSError, subprocess.SubprocessError) as e:
-                return "git %s 出錯（%s）" % (args[0], e)
+                return alt_text.t("cron.ff.git_error", command=args[0], e=e)
             if r.returncode != 0:
-                return "git %s 失敗：%s" % (args[0], r.stdout.strip()[:200])
+                return alt_text.t("cron.ff.git_failed", command=args[0], output=r.stdout.strip()[:200])
         done = after_ff(before)
-    return "快轉好了" + ("（%s）" % done if done else "")
+    return alt_text.t("cron.ff.done") + (alt_text.t("cron.ff.done_then", done=done) if done else "")
 
 
 LOG_KEPT = 500  # the cron line appends this file's output to ~/.local/state/altention/cron-update.log
@@ -273,9 +387,14 @@ def trim_log():
         pass
 
 
-def say(text):
-    """One line for the cron line's log: when, and what happened."""
-    print("%s %s" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), " ".join(str(text).split())), flush=True)
+CRON = "ALT-CRON"  # i18n 2b: the code of a line doctor reads (not-ours, fallback), before its words
+
+
+def say(text, code=None):
+    """One line for the cron line's log: when, and what happened; with `code`, "ALT-CRON <code>" before the words
+    (doctor goes by it, never by the words: they may be any language)."""
+    print("%s %s%s" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), "%s %s " % (CRON, code) if code else "",
+                        " ".join(str(text).split())), flush=True)
 
 
 def main(argv=()):
@@ -284,19 +403,23 @@ def main(argv=()):
         print(__doc__)
         return 0
     if argv:  # cron gives none: anything else is a mistake, never a reason to run a round
-        print("不認得 %s（這支平常由排程呼叫，不收參數；-h 看說明），什麼都沒做" % " ".join(argv))
+        print(alt_text.t("cron.args", args=" ".join(argv)))
         return 2
     why = elsewhere()
     if why:  # another checkout: nothing run, nothing written but this line on stdout (the cron line keeps it)
-        say("不是這台的正式引擎：%s；什麼都沒做" % why)
+        say(alt_text.t("cron.not_ours", why=why), code="not-ours")
         return 0
     trim_log()
+    try:  # (never stops the round nor the fallback: its words then read as they come; #code-review on 6500b2e0)
+        _read_words()
+    except Exception:
+        pass
     try:
         return round_or_fallback()
     except BaseException as e:  # the one thing this file must never miss: the fallback (manager 2026-10-06)
         if isinstance(e, KeyboardInterrupt):
             raise
-        note("啟動檔自己出錯（%s: %s）；改用單純的快轉：%s" % (type(e).__name__, e, plain_ff()))
+        note(alt_text.t("cron.crashed", name=type(e).__name__, e=e, result=plain_ff()))
         return 1
 
 
@@ -307,19 +430,19 @@ def round_or_fallback():
                              stdin=subprocess.DEVNULL, start_new_session=True)
         out, _ = p.communicate(timeout=900)
         if DONE in out.splitlines():
-            say("這一輪跑完（結束碼 %s）%s" % (p.returncode, "：" + out.strip().splitlines()[-2][:200]
-                                          if len(out.strip().splitlines()) > 1 else ""))
+            say(alt_text.t("cron.round_done_with", returncode=p.returncode, line=out.strip().splitlines()[-2][:200])
+                if len(out.strip().splitlines()) > 1 else alt_text.t("cron.round_done", returncode=p.returncode))
             return p.returncode
-        why = "update.py 沒跑完（結束碼 %s）：%s" % (p.returncode, out.strip()[-200:])
+        why = alt_text.t("cron.update.unfinished", returncode=p.returncode, output=out.strip()[-200:])
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
         p.wait()
-        why = "update.py 900 秒沒有結束，已中止"
+        why = alt_text.t("cron.update.timeout")
     except OSError as e:
-        why = "起不了 update.py（%s）" % e
+        why = alt_text.t("cron.update.no_start", e=e)
     result = plain_ff()
-    note("%s；改用單純的快轉：%s" % (why, result))
-    say("沒跑完，保底：%s；%s" % (result, why))
+    note(alt_text.t("cron.fallback.note", why=why, result=result))
+    say(alt_text.t("cron.fallback.said", result=result, why=why), code="fallback")
     return 1
 
 

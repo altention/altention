@@ -127,6 +127,7 @@ def refused():
 
 
 def _run(self, result=None):
+    _forget(os.environ.get("DCBOT_CATEGORIES") or "")  # (each test starts with no category ids kept: bot/categories.py)
     before = refused()[0]
     out = _real_run(self, result)
     size, lines = refused()
@@ -182,3 +183,10 @@ if "DCBOT_LEDGER" not in os.environ:  # (C-172a: never the running bot's state/l
     import atexit as _atexit
     import shutil as _shutil
     _atexit.register(_shutil.rmtree, _ledger_dir, True)
+if "DCBOT_CATEGORIES" not in os.environ:  # (v0.8.0 C-117 4c: never the running bot's state/categories.json; emptied
+    # before each test, _run())
+    _categories_dir = tempfile.mkdtemp(prefix="dcbot-tests-categories-")
+    os.environ["DCBOT_CATEGORIES"] = os.path.join(_categories_dir, "categories.json")
+    import atexit as _atexit
+    import shutil as _shutil
+    _atexit.register(_shutil.rmtree, _categories_dir, True)

@@ -106,7 +106,7 @@ class Bot(Base):
         Base.setUp(self)
         self.done = []
 
-        async def on_done(ch, ask_id, how):
+        async def on_done(ch, ask_id, how, by=None):
             self.done.append((ask_id, how))
         self.asker.on_done = on_done
 
@@ -121,7 +121,7 @@ class Bot(Base):
             self.assertIsNone(self.ch.sent[0].view)
             self.assertEqual(ask.waiting(), [])
             self.assertIsNone(self.answer_file("1-1"), "nothing handed: the hook is no more")
-            self.assertEqual(self.done, [("1-1", "已取消")], "the sending channel's ⏸️ line")
+            self.assertEqual(self.done, [("1-1", "cancelled")], "the sending channel's ⏸️ line")
             self.assertEqual(self.audits, ["#c 的提問在終端機取消了（Esc、Ctrl-C 或 !key），按鈕已關掉"])
             self.assertFalse(await self.asker.typed(self.ch, "this goes to Claude"))
             late = Click(self.ch, ask.custom_id("1-1", 0, "0"))
@@ -163,7 +163,7 @@ class Bot(Base):
             self.assertEqual(self.ch.sent[0].content, before, "nothing changed")
             self.assertEqual(self.answer_file("4-1"), {"answers": {"Which one?": "B"}}, "the answer stands")
             self.assertEqual(self.audits, ["#c 的提問在終端機取消了，但它已經回答或關掉，沒有改任何東西"])
-            self.assertEqual(self.done, [("4-1", "已回答")])
+            self.assertEqual(self.done, [("4-1", "answered")])
         asyncio.run(go())
 
     def test_closed_owed_another_channels_or_not_known_change_nothing(self):
@@ -203,7 +203,7 @@ class Bot(Base):
             self.assertIn("→ typed", msg.content)
             self.assertEqual(self.answer_file("6-1"), {"answers": {"Which one?": "typed"}})
             self.assertEqual(ask.waiting(), [])
-            self.assertEqual(self.done, [("6-1", "已回答")], "not 已取消 as well")
+            self.assertEqual(self.done, [("6-1", "answered")], "not 已取消 as well")
         asyncio.run(go())
 
     def test_whichever_comes_first_counts_a_cancel_while_a_click_is_answered(self):
@@ -218,7 +218,7 @@ class Bot(Base):
             click.response.edit_message = edit_message
             await self.asker.on_interaction(click)
             self.assertIsNone(self.answer_file("7-1"), "the cancel came first: the click's answer goes nowhere")
-            self.assertEqual(self.done, [("7-1", "已取消")])
+            self.assertEqual(self.done, [("7-1", "cancelled")])
         asyncio.run(go())
 
 

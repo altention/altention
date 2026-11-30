@@ -1,0 +1,10 @@
+{
+ "dcinstall.venv_failed": "✗ 建不了機器人的 Python 環境（dcbot/.venv）。Debian／Ubuntu 請先裝 python3-venv（sudo apt install python3-venv），再重跑安裝",
+ "dcinstall.stopped": "⚠ supervisor 被人停著（state/stop），沒有啟動；要啟動請照 dcbot/SUPERVISOR-RESCUE.md 刪掉 state/stop",
+ "dcinstall.no_token": "⚠ 還沒有機器人的 token（{path}），機器人不會啟動：在自己的終端機跑 {install} discord",
+ "dcinstall.installed": "✓ dcbot 的程式已裝好（cron 和 hook 由 plugins.py apply 寫）",
+ "dcinstall.no_start": "（ALT_NO_START：不啟動 supervisor）",
+ "dcinstall.started": "✓ supervisor 已啟動",
+ "dcinstall.stop_write_failed": "✗ 寫不了 state/stop，機器人沒有停",
+ "dcinstall.uninstalled": "✓ dcbot 已停止（state/stop；cron 的兩行接著由 plugins.py apply 拿掉）"
+}

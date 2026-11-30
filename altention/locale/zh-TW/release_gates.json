@@ -1,0 +1,4 @@
+{
+ "release_gates.lacking_in": "{word}（{file}）",
+ "release_gates.lacking_in_usage": "{word}（usage.md）"
+}

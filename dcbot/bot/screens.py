@@ -13,6 +13,7 @@ import discord
 
 from . import deliver, masking, tmuxio
 from .util import split_message
+from altention import text as alt_text
 
 EMOJI = "📝"
 KEEP = 10  # screens remembered per channel
@@ -22,7 +23,7 @@ def fenced(text, limit=1900):
     """The screen as code blocks, split between lines so each fits in a message; keys masked first (C-127), the
     small line saying so after the last block."""
     shown, said = masking.screen(text)
-    rows = [r.rstrip() for r in shown.replace("```", "'''").split("\n") if r.strip(" ─")] or ["（空白）"]
+    rows = [r.rstrip() for r in shown.replace("```", "'''").split("\n") if r.strip(" ─")] or [alt_text.t("screens.blank")]
     parts = ["```\n%s\n```" % part for part in split_message("\n".join(rows), limit - 8 - len(said))]
     parts[-1] += said
     return parts
@@ -50,7 +51,7 @@ async def post(bot, ch, t, send):
         for part in fenced(text):
             await send(part)
         return
-    msg = await send("-# 按 %s 看文字版" % EMOJI + said, file=discord.File(io.BytesIO(png), "screen.png"))
+    msg = await send(alt_text.t("screens.text_hint", emoji=EMOJI) + said, file=discord.File(io.BytesIO(png), "screen.png"))
     if msg is None:
         return
     remember(bot.chan(ch), msg.id, text)

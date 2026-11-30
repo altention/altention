@@ -7,11 +7,13 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.
 from altention import testing as _testing  # noqa: E402
 _testing.guard_home()  # tests never touch the real home (altention/testing.py)
 import asyncio
+import re
 import unittest
 from unittest import mock
 
 import bot  # noqa: F401  (first: it puts the engine's folder on the path)
 from bot import messages, posts, tmux_bridge
+from altention import text as alt_text
 from tests import tmuxguard  # noqa: F401  (no test reaches a real tmux server)
 from tests.test_safety import run
 from tests.fakepane import Screens, box
@@ -78,7 +80,7 @@ class Tell(unittest.TestCase):
         words = messages.note("post.not_entered", to="c")
         self.assertEqual([m.content for m in self.sender.sent], [words])
         self.assertTrue(self.sender.sent[0].silent)
-        self.assertEqual(self.host.told, [(9, "（機器人通知）" + words)])
+        self.assertEqual(self.host.told, [(9, "(Bot notice) " + words)])
         self.assertNotIn("對話框", words, "manager 11-18: no inner words")
         self.assertIn("要的話晚點再送一次（先用 `altention dc read c` 看它有沒有收到，免得重複）", words)
         self.assertEqual(len(self.ch.sent), 1, "said in its own channel as before")
@@ -91,8 +93,18 @@ class Tell(unittest.TestCase):
         self.assertNotIn("**", said)
         self.assertEqual(len(self.host.told), 1)
 
-    def test_one_held_up_for_now_is_kept_as_before_and_not_said_there(self):
+    def test_one_held_up_for_now_is_kept_and_said_there_once(self):
+        """Manager 11-21 (a): held (kept, handed again by itself), its sender is told so, with why."""
         self.send(self.post(), self.refused("claude_code.dialog"))
+        words = messages.note("post.held", to="c", why=tmux_bridge.gist(messages.not_sent("claude_code.dialog")))
+        self.assertEqual([m.content for m in self.sender.sent], [words])
+        self.assertEqual(self.host.told, [(9, "(Bot notice) " + words)])
+        self.assertIn("不用重送", words)
+
+    def test_held_again_after_handed_by_itself_says_nothing_more(self):
+        """Handed again by itself (unsent.Again, quiet) and held again: told the first time, not again."""
+        from bot import unsent
+        self.send(unsent.Again(self.ch, {"text": "x", "auto": True, "from": 9}, quiet=True), self.refused("claude_code.dialog"))
         self.assertEqual((self.sender.sent, self.host.told), ([], []))
 
     def test_what_is_told_to_a_claude_is_never_sent_back(self):
@@ -119,10 +131,12 @@ class Tell(unittest.TestCase):
                 for p in patches:
                     p.stop()
 
-    def test_not_opened_for_now_is_not_said_there(self):
-        """ensure() failing: every reason it has now passes (temporary: kept and handed again, C-74)."""
+    def test_not_opened_for_now_is_said_held(self):
+        """ensure() failing: every reason it has now passes (temporary: kept and handed again, C-74): held, told."""
         self.not_opened()
-        self.assertEqual((self.sender.sent, self.host.told), ([], []))
+        self.assertEqual(len(self.sender.sent), 1)
+        self.assertTrue(self.sender.sent[0].content.startswith("⏳"), self.sender.sent[0].content)
+        self.assertEqual(len(self.host.told), 1)
 
     def test_not_opened_for_good_is_said_there(self):
         """#code-review on b8fbb3fd (low): the call after ensure() had no test (no reason of its is permanent yet)."""
@@ -147,6 +161,17 @@ class Tell(unittest.TestCase):
         self.assertTrue(len(tmux_bridge.gist("⚠️ " + "字" * 300)) <= 160)
         self.assertEqual(tmux_bridge.gist("⚠️ 輸入框裡有字，所以沒有送出。再試。"), "輸入框裡有字。")
         self.assertEqual(tmux_bridge.gist("沒有標點的一句"), "沒有標點的一句。")
+        with mock.patch.object(alt_text, "lang", lambda: "en"):  # (the full stop added in the installation's language)
+            self.assertEqual(tmux_bridge.gist("no full stop here"), "no full stop here.")
+        self.assertEqual(tmux_bridge.gist("⚠️ The pane was just restarted (lap:1). The message was not sent."),
+                         "The pane was just restarted (lap:1).", "English sentences too (i18n 3b')")
+        self.assertEqual(tmux_bridge.gist("v0.8.0 is out! more"), "v0.8.0 is out!", "a dot inside a word is no end")
+        # 11-21 real test: "所以" was left behind ("…打到一半的，所以。")
+        self.assertEqual(tmux_bridge.gist(messages.not_sent("claude_code.owners_text", text="abc")),
+                         "終端機的輸入框裡已經有字（abc），可能是你在終端機打到一半的。")
+        self.assertTrue(tmux_bridge.gist(messages.not_sent("claude_code.previous_left", text="abc")).endswith("還留在那裡。"))
+        for code in messages.NOT_SENT:
+            self.assertFalse(re.search(r"(所以|這則|也)。$", tmux_bridge.gist(messages.not_sent(code, text="t"))), code)
 
 
 if __name__ == "__main__":

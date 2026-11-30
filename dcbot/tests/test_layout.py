@@ -7,6 +7,7 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.
 from altention import testing as _testing  # noqa: E402
 _testing.guard_home()  # tests never touch the real home (altention/testing.py; 11-08: one left a real dcremote-owner)
 import asyncio
+import itertools
 import os
 import unittest
 from unittest import mock
@@ -17,10 +18,14 @@ from tests import tmuxguard  # noqa: F401,E402  (no test reaches a real tmux ser
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+IDS = itertools.count()
+
+
 class Cat(object):
     def __init__(self, guild, name, position):
         self.guild, self.name, self.position, self.edits = guild, name, position, []
-        self.id = 500 + position
+        self.id = 500 + next(IDS)  # (never one a category had before: Discord's ids are not used again, and the
+        # bot keeps the system category's: bot/categories.py)
 
     @property
     def text_channels(self):
@@ -382,3 +387,47 @@ class DcpostFlag(unittest.TestCase):
             self.build(["audit", "--move-to"])
         with self.assertRaises(SystemExit):
             self.build(["audit", "--move-to", " "])
+
+
+class TopicsInTheLanguage(unittest.TestCase):
+    """v0.8.0 ja review A9: after a language change the engine's own topics follow; the owner's own are left alone."""
+    def test_topic_now(self):
+        from altention import text
+        zh, ja = text.lookup("main.chat_topic", "zh-TW"), text.lookup("main.chat_topic", "ja")
+        self.assertNotEqual(zh, ja)
+        self.assertEqual(layout.topic_now(zh, "ja"), ja)
+        self.assertEqual(layout.topic_now(ja, "zh-TW"), zh)
+        self.assertEqual(layout.topic_now(text.lookup("layout.audit_topic", "en"), "ja"), text.lookup("layout.audit_topic", "ja"))
+        self.assertIsNone(layout.topic_now(ja, "ja"), "already in it")
+        self.assertIsNone(layout.topic_now(zh + "（我的）", "ja"), "the owner changed it")
+        self.assertIsNone(layout.topic_now("我自己寫的主題", "ja"))
+        self.assertIsNone(layout.topic_now("", "ja"))
+        self.assertIsNone(layout.topic_now(None, "ja"))
+        for key in layout.TOPICS:
+            for lang in text.LANGUAGES:
+                words = text.lookup(key, lang)
+                self.assertTrue(words and "{" not in words, (key, lang))
+
+    def test_topics_in_edits_only_the_engine_s_own(self):
+        import discord
+        from altention import text
+        edits = []
+
+        class TopicCh(object):
+            def __init__(self, name, topic, refuse=False):
+                self.name, self.topic, self.refuse = name, topic, refuse
+
+            async def edit(self, topic=None):
+                if self.refuse:
+                    raise discord.HTTPException(mock.Mock(status=429, reason="slow"), "rate limited")
+                edits.append((self.name, topic))
+                self.topic = topic
+        chans = [TopicCh("chat", text.lookup("main.chat_topic", "zh-TW")),
+                 TopicCh("setup", text.lookup("main.setup_topic", "zh-TW"), refuse=True),
+                 TopicCh("audit", text.lookup("layout.audit_topic", "ja")),
+                 TopicCh("mine", "我的頻道"),
+                 TopicCh("none", None)]
+        guild = type("G", (), {"text_channels": chans})()
+        self.assertEqual(asyncio.run(layout.topics_in(guild, "ja")), 1)
+        self.assertEqual(edits, [("chat", text.lookup("main.chat_topic", "ja"))])
+        self.assertEqual(asyncio.run(layout.topics_in(guild, "ja")), 0, "a second time: nothing left to do but the refused")

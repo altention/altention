@@ -14,6 +14,9 @@ import time
 from . import sessions
 
 
+REAP_SECS = 5  # seconds ask() waits for the killed claude before it closes its pipes itself
+
+
 async def ask(claude, cwd, env, timeout=60):
     """{"slash_commands": [...], "skills": [...]} for a session started in `cwd`, or None. `claude`: the program;
     `env`: the environment it is started with (the caller's: what must not reach a helper is the caller's to know)."""
@@ -43,7 +46,12 @@ async def ask(claude, cwd, env, timeout=60):
             proc.kill()  # before it asks the model anything
         except ProcessLookupError:
             pass
-        await proc.wait()
+        try:  # never waited on for ever: Python 3.12's wait() waits for its pipes too, and a child of claude's may
+            await asyncio.wait_for(proc.wait(), REAP_SECS)  # hold them (the bot's restart of 11-20; dcbot childwait.py)
+        except asyncio.TimeoutError:
+            transport = getattr(proc, "_transport", None)
+            if transport is not None:
+                transport.close()
     return None
 
 

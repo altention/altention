@@ -23,6 +23,7 @@ import time
 import traceback
 
 from . import deliver, messages, remote, rename, routecore, tmuxio, util, where
+from altention import text as alt_text
 
 LOOK_SECS = 120  # between two looks (design: 2 minutes)
 UNKNOWN_LOOKS = 3  # C-198 (manager 11-18): a respawned pane whose record could not be read this many looks in a row
@@ -195,24 +196,24 @@ class Looks(object):
                                                  new="%s:%s" % (new.get("session"), new.get("window"))))
             elif new["state"] == "gone" and known != "gone":
                 if not known and new.get("machine") not in known_on:  # (that machine's first look: its old records)
-                    first_gone.append("%s（%s）" % (name, pane))
+                    first_gone.append(alt_text.t("reconcile.name_pane", name=name, pane=pane))
                 else:
-                    gone_by_machine.setdefault(new.get("machine"), []).append("%s（%s）" % (name, pane))
+                    gone_by_machine.setdefault(new.get("machine"), []).append(alt_text.t("reconcile.name_pane", name=name, pane=pane))
                     said.append((cid, messages.reconcile(
                         "gone", machine=new.get("machine"), pane=pane,
                         at=self.clock(old["here_at"]) if old.get("here_at") else messages.reconcile("never"),
                         what=messages.reconcile("what_window" if st.get("home") else "what_attached"))))
         for machine, rows in sorted(gone_by_machine.items()):
-            audits.append(messages.reconcile("audit_gone", machine=machine, n=len(rows), channels="、".join(rows)))
+            audits.append(messages.reconcile("audit_gone", machine=machine, n=len(rows), channels=alt_text.items(rows)))
         if first_gone:
-            audits.append(messages.reconcile("audit_first", n=len(first_gone), channels="、".join(first_gone)))
+            audits.append(messages.reconcile("audit_first", n=len(first_gone), channels=alt_text.items(first_gone)))
         if stale:
-            audits.append(messages.reconcile("audit_stale", n=len(stale), panes="、".join(stale)))
+            audits.append(messages.reconcile("audit_stale", n=len(stale), panes=alt_text.items(stale)))
         self.looked = True
         bot.save()
         for key in sorted(set(self.shared) - self.shared_said):
             names = ["#%s" % (bot.channel_name_of(c) or c) for c in self.shared[key]]
-            audits.append(messages.reconcile("audit_shared", machine=key[0], pane=key[2], channels="、".join(names)))
+            audits.append(messages.reconcile("audit_shared", machine=key[0], pane=key[2], channels=alt_text.items(names)))
         self.shared_said = set(self.shared)  # (said again only if it ends and comes back)
         return audits, said
 
@@ -525,7 +526,7 @@ class Looks(object):
                         continue
                     try:
                         if await tmuxio.untag(sock, p["id"], cid, host=None if host == here else host):
-                            out.append("%s（%s · %s）" % (self.bot.channel_name_of(cid) or cid, host, p["id"]))
+                            out.append(alt_text.t("reconcile.untagged", channel=self.bot.channel_name_of(cid) or cid, host=host, id=p["id"]))
                     except Exception:
                         traceback.print_exc()
         return out

@@ -5,6 +5,7 @@ import sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))))
 from altention import testing as _testing  # noqa: E402
 _testing.guard_home()  # tests never touch the real home (altention/testing.py; 11-08: one left a real dcremote-owner)
+from altention import text as alt_text  # noqa: E402
 import asyncio
 import time
 import unittest
@@ -23,6 +24,20 @@ from tests.test_safety import run
 from tests.test_turn_end import Ch, Host
 
 DIALOG = samples.screen("permission")
+
+
+class DiscordLimits(unittest.TestCase):
+    """The 「再送一次」 button's label fits Discord's 80 characters in every language, and the words that point at it
+    name it as it is labelled."""
+
+    def test_button_fits_in_every_language(self):
+        for lang in alt_text.LANGUAGES:
+            with mock.patch.object(alt_text, "lang", lambda lang=lang: lang):
+                async def build():
+                    return unsent.view(5, "tok")
+                v = asyncio.run(build())
+                self.assertLessEqual(len(v.children[0].label), 80, (lang, v.children[0].label))
+                self.assertIn(v.children[0].label, alt_text.t("unsent.press_resend"), lang)
 
 
 class Notice(unittest.TestCase):
@@ -56,7 +71,9 @@ class Notice(unittest.TestCase):
         entry, = self.bridge.host.chan(self.ch)["unsent"].values()
         self.assertEqual((entry["auto"], entry["from"]), (True, 1))
         self.assertNotIn("src", entry, "a post has no message of the owner's")
-        self.assertTrue(self.ch.sent[-1].content.endswith("對話框關掉後會自己補送。"), self.ch.sent[-1].content)
+        self.assertEqual(entry["code"], "claude_code.dialog", "why it was held: the words said once it goes")
+        notice, = [m.content for m in self.ch.sent if getattr(m, "view", None) is not None]
+        self.assertTrue(notice.endswith("對話框關掉後會自己補送。"), notice)
 
     def test_the_owners_message_is_remembered_for_its_eyes(self):
         class Message(object):
@@ -78,6 +95,28 @@ class Notice(unittest.TestCase):
         self.assertEqual(len(said), 1)
         self.assertNotIn("unsent", self.bridge.host.chan(self.ch))
 
+    def test_handed_by_the_button_its_sender_is_told(self):
+        """A held post sent by the owner's 「再送一次」: its sender told it went, once."""
+        b = Bridge(self.ch)
+        u = unsent.Unsent(b)
+        st = b.host.chan(self.ch)
+        st["unsent"] = {"t1": {"text": "one", "at": time.time(), "msg": 1, "auto": True, "from": 1, "code": "claude_code.dialog"}}
+
+        class R(object):
+            async def edit_message(self, **k):
+                pass
+
+        user, msg = type("U", (), {"id": config.OWNER_ID})(), type("M", (), {"content": "x"})()
+
+        class I(object):
+            type = discord.InteractionType.component
+            data = {"custom_id": "resend:5:t1"}
+            channel, response, message = self.ch, R(), msg
+        I.user = user
+        with mock.patch.object(unsent.deliver, "deliver", mock.AsyncMock()):
+            self.assertTrue(asyncio.run(u.on_interaction(I())))
+        self.assertEqual(b.informed, [(1, messages.note("post.handed", to=self.ch.name, why="擁有者按了「再送一次」"))])
+
     def test_handed_again_quietly_nothing_is_said(self):
         st = self.bridge.host.chan(self.ch)
         r = self.send(unsent.Again(self.ch, {"text": "x", "auto": True}, quiet=True), "x")
@@ -86,7 +125,8 @@ class Notice(unittest.TestCase):
 
 class Worded(unittest.TestCase):
     def test_every_way_of_saying_send_it_again(self):
-        for code, (_, lasting, words) in messages.NOT_SENT.items():
+        for code, (_, lasting) in messages.NOT_SENT.items():
+            words = alt_text.lookup("dcbot.not_sent." + code, "zh-TW")
             if lasting != messages.TEMPORARY:
                 continue
             for auto in (False, True):
@@ -117,7 +157,10 @@ class Eyes(unittest.TestCase):
 
 class Bridge(object):
     def __init__(self, ch, results=()):
-        self.host, self.given, self.results = Host(ch), [], list(results)
+        self.host, self.given, self.results, self.informed = Host(ch), [], list(results), []
+
+    async def inform_sender(self, sender, text):
+        self.informed.append((sender, text))
 
     async def submit(self, message, text):
         self.given.append((type(message).__name__, text, getattr(message, "quiet", False)))
@@ -235,8 +278,41 @@ class ByItself(unittest.TestCase):
         _, st = self.go(b, [box("❯ ")])
         self.assertEqual(b.given, [("Again", "one", True), ("Again", "two", True)])
         self.assertEqual(list(st["unsent"]), ["c"], "what the owner typed is never sent again by itself")
-        self.assertEqual(self.ch.sent, [messages.note("resend.handed")], "said once, under its notice")
+        why = messages.note("handed_why.other")  # (kept with no code: before 11-21)
+        self.assertEqual(self.ch.sent, [messages.note("resend.handed_because", why=why)], "said once, under its notice")
+        self.assertEqual(self.ch.sent, ["✅ 終端機回到了一般的輸入框，已補送"])
         self.assertEqual(self.edits, [None], "its button gone")
+        self.assertEqual(b.informed, [(1, messages.note("post.handed", to=self.ch.name, why=why))],
+                         "its sender told it went (manager 11-21); one with no sender: nobody")
+
+    def test_the_words_say_what_it_was_held_for(self):
+        """Manager 11-21 (b): "the dialog closed" only for a dialog; one parked behind it says its round's."""
+        for code, said in (("claude_code.dialog", "對話框關了"), ("claude_code.owners_text", "輸入框裡原本的字清掉了"),
+                           ("claude_code.shell_mode", "輸入框離開了 ! 模式"), ("machine_unreachable", "那台機器又連得上了")):
+            self.ch.sent.clear()
+            b = Bridge(self.ch)
+            u = unsent.Unsent(b)
+            st = b.host.chan(self.ch)
+            now = time.time()
+            st["unsent"] = {"a": {"text": "one", "at": now - 3, "msg": 1, "auto": True, "from": 1, "code": code},
+                            "b": {"text": "two", "at": now - 2, "msg": None, "auto": True, "from": 7}}
+            with fakepane.use(Screens([box("❯ ")])):
+                asyncio.run(u.hand_again(self.ch, st))
+            self.assertEqual(self.ch.sent, ["✅ %s，已補送" % said], code)
+            self.assertEqual(b.informed, [(1, "✅ 你傳給 #%s 的訊息剛才留著，現在%s，已經交給它的 Claude 了。" % (self.ch.name, said)),
+                                          (7, "✅ 你傳給 #%s 的訊息剛才留著，現在%s，已經交給它的 Claude 了。" % (self.ch.name, said))], code)
+
+    def test_every_held_code_has_its_words(self):
+        """Every temporary code (a post held for it is handed again) has "handed" words, zh-TW and en."""
+        held = [c for c, (_, how) in messages.NOT_SENT.items() if how == messages.TEMPORARY]
+        self.assertEqual(len(held), 19, "a temporary code added: give it handed_why words")
+        for code in held + ["other", "pressed"]:
+            for lang in ("zh-TW", "en"):
+                self.assertTrue(alt_text.lookup("dcbot.notes.handed_why.%s" % code, lang), (code, lang))
+            self.assertEqual(unsent.handed_why(code), messages.note("handed_why.%s" % code))
+        self.assertNotIn("對話框", "".join(unsent.handed_why(c) for c in held if c != "claude_code.dialog"))
+        self.assertEqual(unsent.handed_why("claude_code.nope"), messages.note("handed_why.other"))
+        self.assertEqual(unsent.handed_why(None), messages.note("handed_why.other"))
 
     def test_another_dialog_nothing_goes(self):
         b = Bridge(self.ch)
@@ -466,6 +542,23 @@ class PostsBehind(unittest.TestCase):
         self.assertEqual(waiting[0], "first")
         self.assertTrue(marks.plain(waiting[1]).endswith("second"))
         self.assertEqual(moved, [2])
+
+    def test_its_sender_is_told_it_waits_behind_them(self):
+        from tests.test_posts import Bot, Chan
+        b = Bot()
+        a, c = Chan(1, "st-1"), Chan(2, "st-0")
+        b.chans, b.guild.text_channels = {1: a, 2: c}, [a, c]
+        b.channels_state = {"1": {"tmux": "dc-a"}, "2": {"tmux": "dc-b", "unsent": {
+            "a": {"text": "first", "at": time.time(), "auto": True}}}}
+        b.tmux.unsent = unsent.Unsent(type("B", (), {"host": b})())
+        b.tmux.unsent.moved = lambda ch, st: None
+        informed = []
+
+        async def inform(sender, text):
+            informed.append((sender, text))
+        b.tmux.inform_sender = inform
+        asyncio.run(posts.Posts(b).handle({"channel": "st-0", "text": "second", "from_channel": "1"}))
+        self.assertEqual(informed, [(1, messages.note("post.held_behind", to="st-0"))])
 
 
 if __name__ == "__main__":

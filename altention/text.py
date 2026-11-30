@@ -1,374 +1,282 @@
-"""Interface text in one place, so another language can be added later (DESIGN.md 12.3).
+"""Interface text in one place (DESIGN.md 12.3; v0.8.0 language switching, C-117: instance docs/refactor/i18n-design.md).
 
-t("key", **fields): the text in the instance's language (setting "core.language", default zh-TW), falling back
-to zh-TW, then to the key itself. Text written or changed from stage 2 on goes here; older text moves over
-as it is touched.
+The words are in altention/locale/<language>/<area>.json, flat {key: words}; a key's area is its first part
+("steps.head" is in steps.json). t("key", **fields): the words in the installation's language (setting
+"core.language"; zh-TW when not set or not one of LANGUAGES), else in en, else in zh-TW (the language the words were
+first written in: an installation never sees a key while a translation is missing), else the key itself.
+tn(key, n, **fields): "key.one" when n is 1, else "key.other" (zh-TW and ja write only .other); n is a field too.
+items(list): the list joined as the language joins one ("、" or ", "). first_sentence(words), without_end(words): a
+sentence cut or ended in any language (words another machine or version said: C-117 2b E).
+
+A table is read the first time a key of its area is asked, and kept (the bot reads its own before the event loop
+needs it: preload()). Nothing here raises: saying a thing must not fail because a table or the settings cannot be read.
 """
+import json
+import os
+import sys
+import unicodedata
+
 from . import config
 
-DEFAULT = "zh-TW"
-TEXT = {
-    "zh-TW": {
-        # C-110: the bot's settings moved out of ~/.config/dcbot/env (altention/botmove.py; #release 10-30)
-        "botmove.moved": "機器人的 token 和兩個 ID 已搬進 altention 的祕密資料夾（~/.config/altention/secrets/core/），其他設定搬到 plugins.json 的 dcbot；舊的 ~/.config/dcbot/env 已刪除。",
-        "botmove.moved_elsewhere": "機器人的 token 和兩個 ID 已搬進 altention 的祕密資料夾（~/.config/altention/secrets/core/）；這台不是機器人那台，其他設定（{keys}）用不到，沒有留；舊的 ~/.config/dcbot/env 已刪除。",
-        "botmove.none": "沒有",
-        "botmove.kept_keys": "新位置已經有、值不一樣的，照新位置的：{items}。",
-        "botmove.kept_item": "{name}（舊檔是 {old}，留 plugins.json 的 {new}）",
-        "botmove.kept_store": "機器人的設定這次沒有搬（{why}）。機器人現在用的是祕密資料夾裡的，舊檔沒動。{todo}",
-        "botmove.why_value": "env 裡有讀不懂的值：{keys}（要是數字）",
-        "botmove.todo_value": "把舊檔裡那個值改成數字，或整行拿掉，再跑一次 install 就會搬。",
-        "botmove.kept": "機器人的設定這次沒有搬（{why}），照舊用 ~/.config/dcbot/env，機器人照常運作。{todo}",
-        "botmove.why_unknown": "env 裡有不認得的鍵：{keys}",
-        "botmove.todo_unknown": "把那個鍵拿掉後再跑一次 install 就會搬。",
-        "botmove.why_unreadable": "舊的設定檔讀不出來：{kind}",
-        "botmove.todo_unreadable": "到 #chat 跟 Claude 說「機器人的設定搬不過去」，它會帶你看。",
-        "botmove.why_list": "機器清單讀不出來",
-        "botmove.todo_list": "doctor 會說清單哪裡有問題，修好後再跑一次 install 就會搬。",
-        "botmove.why_unnamed": "機器清單上找不到這台的名字，不知道它是不是機器人那台",
-        "botmove.todo_unnamed": "doctor 會說怎麼對上名字；對上之後再跑一次 install 就會搬。",
-        "botmove.why_no_instance": "這台還沒有實例",
-        "botmove.todo_install": "install 跑完就會搬。",
-        "botmove.why_settings": "plugins.json 讀不出來或寫不進去：{kind}",
-        "botmove.todo_settings": "修好 plugins.json 後再跑一次 install 就會搬。",
-        "botmove.why_busy": "實例正被同步或別的程式用著",
-        "botmove.todo_again": "等一下再跑一次 install 就會搬。",
-        "botmove.why_store": "祕密資料夾寫不進去：{kind}",
-        "botmove.why_check": "寫進祕密資料夾的內容讀回來對不上",
-        "botmove.why_delete": "新的位置寫好了，舊檔刪不掉：{kind}",
-        "botmove.todo_delete": "機器人會用新的位置；下次 install 會再試著刪掉舊檔。",
-        "botmove.why_error": "搬的時候出錯：{kind}",
-        "botmove.copied": "機器人的 token 和兩個 ID 已複製進 altention 的祕密資料夾（~/.config/altention/secrets/core/），其他設定寫進 plugins.json 的 dcbot；舊檔 ~/.config/dcbot/env 先留著，確定不會再退回舊版才刪。",
-        "botmove.why_waiting": "新版還沒確定沒問題，舊檔先留著",
-        "botmove.todo_waiting": "不用做什麼，新版標成正常之後會自己刪。",
-        "botmove.restored": "回到舊版之前，先把機器人的設定寫回 ~/.config/dcbot/env（用現在的值），舊版才讀得到；祕密資料夾裡的照樣留著。",
-        "botmove.restore_failed": "機器人的設定寫不回 ~/.config/dcbot/env（{kind}），回去之後機器人會讀不到 token。修好那個檔的權限，再說一次「引擎回到更新前」",
-        "botmove.why_differs": "祕密資料夾已經有、值跟舊檔不一樣的：{keys}",
-        "botmove.todo_differs": "要留祕密資料夾的，把舊檔裡那一行拿掉；要用舊檔的，跑 altention secret set core <名字> 存成那個值。之後再跑一次 install 就會搬。",
-        "botmove.doctor": "這台的機器人設定還在舊位置（~/.config/dcbot/env），因為{why}",
-        "botmove.doctor_waiting": "這台的機器人設定還在舊位置（~/.config/dcbot/env），還沒搬",
-        "botmove.todo_pending": "跑一次 install 就會搬（機器人重啟時也會搬）。",
-        "botmove.audit_failed": "（#audit 沒記到這一則，搬家本身照上面說的）",
-        "post.offline": "（機器人目前離線{age}，訊息已排進佇列，上線後會送出，不用重送）",
-        "post.offline_age": "（{seconds} 秒沒有心跳）",
-        # C-77 G1: a plugin's plan here (altention/plugin_steps.py, ops/install.py, ops/doctor.py; #release 10-24)
-        "steps.head": "{plugin} 在這台的安裝計畫（第 {level} 級：{words}）",
-        "steps.level1": "安裝時自動裝好",
-        "steps.level2": "要裝系統工具",
-        "steps.level3": "要你到別的網站或 App 辦事，例如申請金鑰",
-        "steps.setup": "第 1 級，install.sh 自己跑的：{items}",
-        "steps.none": "沒有",
-        "steps.setup_lazy": "第一次用到時才自動裝：{items}",
-        "steps.needs": "系統工具：",
-        "steps.need_ok": "有了",
-        "steps.need_declined": "你說先不要",
-        "steps.need_ask": "這台檢查不了，要問你：「{ask}」",
-        "steps.need_missing": "還沒有",
-        "steps.need_optional": "選用（少了它：{what}）",
-        "steps.need_how": "裝法：{cmd}",
-        "steps.need_sudo": "（要 sudo：請你在自己的終端機跑）",
-        "steps.need_hint": "說明：{hint}",
-        "steps.need_no_how": "這個系統沒有寫裝法，看插件的 README",
-        "steps.need_unset": "這個裝法要用的東西還沒設好（{error}），給不出完整的指令；照下面的說明裝。",
-        "steps.unset_setting": "設定 {name} 還沒設",
-        "steps.unset_instance": "這台還沒有實例",
-        "steps.unset_plugin": "找不到插件的資料夾",
-        "steps.guide": "要你做的步驟（一次一步）：",
-        "steps.step_ok": "好了",
-        "steps.step_declined": "你說不用",
-        "steps.step_ask": "要問你：「{ask}」",
-        "steps.step_todo": "還沒好",
-        "steps.step_todo_why": "還沒好：{why}",
-        "steps.next_mark": "　← 下一步",
-        "steps.left": "還有 {n} 件事要做。",
-        "steps.left_next": "還有 {n} 件事要做，下一件是「{title}」（{id}）。",
-        "steps.done": "都好了。",
-        "steps.done_offers": "都好了（另有 {n} 項可選的，還沒決定要不要）。",
-        "steps.ask_step": "「{title}」做好了嗎？",
-        "steps.ask_need": "這台電腦裝好 {name} 了嗎？",
-        "steps.unchecked": "這次沒查（檢查的時間用完了），下次再查",
-        "steps.cannot_run": "檢查指令沒辦法跑：{error}",
-        "steps.timeout": "檢查 {seconds} 秒沒有結束",
-        "setup.steps_unreadable": "{plugin} 的 plugin.json 讀不出來（python3 ops/plugins.py list 會說哪裡不對）",
-        "setup.steps_not_here": "{plugin} 在這台沒有啟用（{why}）",
-        "setup.steps_no_plugin": "沒有叫 {plugin} 的插件",
-        "setup.said_yes_no": "回答只能是 yes 或 no",
-        "setup.said_no_item": "{plugin} 沒有 {item} 這一項（plugin-steps 列的是步驟的 id，系統工具寫 needs:<名字>）",
-        "setup.said_checkable_ok": "{item} 這台檢查得到，以檢查結果為準：已經好了",
-        "setup.said_checkable_todo": "{item} 這台檢查得到，以檢查結果為準：還沒好",
-        "setup.said_checkable_why": "{item} 這台檢查得到，以檢查結果為準：還沒好：{why}",
-        "setup.said_yes": "記下了：{plugin} {item} yes（做好了）",
-        "setup.said_no": "記下了：{plugin} {item} no（不用／先不要）",
-        # C-77 G2 (setup.py plugin-steps --all, plugin-run, plugin-tool)
-        "setup.steps_machine": "{machine}：",
-        "setup.steps_not_listed": "{machine}：機器清單裡沒有這台，查不到",
-        "setup.steps_unreachable": "{machine}：連不上，這次查不到（{line}）",
-        "setup.steps_old_engine": "{machine}：那台的引擎還沒有這個檢查，要先更新那台的引擎",
-        "setup.steps_failed": "{machine}：查不出來（{line}）",
-        "setup.run_none": "{plugin} 的 {item} 不是插件代做的步驟",
-        "setup.tool_none": "{plugin} 沒有寫 {item} 在這個系統上怎麼裝",
-        "setup.tool_unset": "{plugin} 的 {item} 裝法還不能跑：{error}",
-        "setup.tool_sudo": "{item} 要用 sudo 裝，請使用者在自己的終端機跑：{cmd}",
-        "setup.ran": "{item} 跑完了（結束碼 {code}）：\n{tail}",
-        "setup.ran_quiet": "{item} 跑完了（結束碼 {code}）",
-        "install.optional_tools": "{plugin} 有可選的系統工具這台沒裝：{names}（少了它：{what}）；要裝就到 #setup 跟 Claude 說「幫我裝完 {plugin}」",
-        "setup.ran_failed": "{item} 沒有成功（結束碼 {code}），上面是它最後印的",
-        "setup.ran_check_ok": "{item} 檢查過了：好了",
-        "setup.ran_check_todo": "{item} 檢查過了：還沒好",
-        "setup.ran_check_why": "{item} 檢查過了：還沒好：{why}",
-        # C-77 G3a (altention/secret_store.py, setup.py secret-send)
-        "steps.secret_stored": "（金鑰：這台已經存了）",
-        "steps.secret_missing": "（金鑰：這台還沒存；在自己的終端機跑 altention secret set {plugin} {name}）",
-        "secret.prompt": "{plugin} 的 {name}（貼上後按 Enter，不會顯示）：",
-        "secret.saved": "存好了：{plugin} 的 {name}（{size} 個字元，只存在這台；Claude 要讀會被擋下）",
-        "secret.audit": "🔑 {machine} 存了 {plugin} 的 {name}（從{via}）",
-        "secret.via_terminal": "終端機",
-        "secret.via_discord": " Discord 的輸入框",
-        "secret.via_setup": "設備援時從機器人那台傳過來",
-        "standby.not_candidate": "{machine} 不能當備援：不在機器清單上、是機器人那台，或沒有 ssh 別名",
-        "standby.no_token": "這台沒有機器人的 token：要在機器人那台設備援",
-        "standby.role": "✓ {machine} 加上了 dcbot-standby 角色（實例的 machines.json 已經提交）",
-        "standby.role_had": "✓ {machine} 本來就有 dcbot-standby 角色，機器清單沒有改",
-        "standby.token_sent": "✓ 機器人的 token 放到了 {machine}（經 ssh 從標準輸入傳，沒有出現在任何指令裡）",
-        "standby.webhook_set": "✓ {machine} 存好了通知頻道的 webhook，也用它送了一則測試訊息",
-        "standby.webhook_test": "這是測試：{standby} 之後會在 {primary} 上的機器人停了時，用這個 webhook 在這裡通知你。",
-        "standby.applied": "✓ {machine} 照新設定裝好了",
-        "standby.applied_todo": "✓ {machine} 照新設定裝好了，但那台還有幾件要你手動做的事；請在那台的 ~/altention/engine 跑 python3 ops/doctor.py 看是哪些",
-        "standby.apply_failed": "✗ {machine} 照新設定安裝時出錯：{last}；請跑 python3 ops/apply.py {machine} 看細節",
-        "standby.audit_auto": "設備援：{machine} 會在 {primary} 上的機器人停了時自動接手（機器人的 token 放到了那台）",
-        "standby.audit_notify": "設備援：{machine} 會在 {primary} 上的機器人停了時用 webhook 通知（沒有放 token）",
-        "standby.failed": "設備援沒有做完：{why}",
-        "standby.health_sent": "✓ healthchecks 的網址也放到了 {machine}：它接手時，外部通知照常運作",  # (#release)
-        "health.none": "沒有設 healthchecks 的網址：外部通知沒開",
-        "health.ok": "healthchecks 的網址設好了：機器人在跑時每 5 分鐘連一次",
-        "health.refused": "healthchecks 的網址不是 https，不會連；請到 healthchecks.io 複製 https://hc-ping.com/ 開頭的網址重新存",
-        "standby.no_id": "這台沒有存機器人的{name}，沒辦法交給備援；先在這台跑 python3 ops/doctor.py，照它說的補上",
-        "standby.ids_sent": "✓ 伺服器 ID 和擁有者 ID 也放到了 {machine}",  # (#release 11-11)
-        "standby.id_name.guild-id": "伺服器 ID（guild-id）",
-        "standby.id_name.owner-id": "擁有者 ID（owner-id）",
-        "standby.not_ready": "備援功能還在測試，這一版還不能設。",  # (#release 11-08)
-        "standby.not_updated": "{machine} 的引擎沒能先更新（{last}），什麼都還沒動；請跑 python3 ops/apply.py {machine} 看細節",
-        "standby.lease_made": "✓ 建好了 #bot-lease（機器人自己用的隱藏頻道）",
-        # C-179: altention standby remove
-        "standby.remove_not_here": "要在正在當機器人的那台跑：這台是 {here}，機器人現在在 {primary}。備援接手中時，等它切回再拿掉",
-        "standby.remove_not_one": "{machine} 不在機器清單上，或就是機器人那台",
-        "standby.remove_failed": "拿掉備援沒有做：{why}",
-        "standby.remove_not_applied": "✗ {machine} 還沒照新設定裝好（{last}），所以備援還在：這台照舊當機器人，紀錄不清、也不重啟。修好連線後再跑一次 altention standby remove {machine}",
-        "standby.remove_not_pushed": "✗ {machine} 的 dcbot-standby 角色在這台拿掉了，但{why}，所以備援還在：這台照舊當機器人，不 apply、不清紀錄、也不重啟。修好之後再跑一次 altention standby remove {machine}",
-        "standby.role_removed": "✓ {machine} 拿掉了 dcbot-standby 角色（實例的 machines.json 已經提交）",
-        "standby.role_none": "✓ {machine} 本來就沒有 dcbot-standby 角色，機器清單沒有改",
-        "standby.clear_others": "還有別台是備援（{others}），所以兩台換機器的紀錄都留著，不清",
-        "standby.cleared": "✓ {machine} 清掉了之前有備援時留下的紀錄",
-        "standby.clear_failed": "✗ {machine} 的紀錄沒清掉（{why}）；之後在 {machine} 跑 python3 {engine}/dcbot/tools/dcremote owner-clear",
-        "standby.audit_removed": "拿掉備援：{machine} 不再是 {primary} 的備援",
-        "standby.removed": "拿掉了；機器人正在重啟，之後不再把狀態傳給 {machine}。{machine} 上存的金鑰（token 或 webhook）還留著，要刪再跟 Claude 說；#bot-lease 留著也沒關係。",
-        "standby.restarting": "設好了；機器人正在重啟，重啟後就開始把狀態傳給 {machine}。",  # (#release's words: setup
-        # restarts it itself, so not "next time it restarts")
-        "secret.via_sent": " {machine} 送過去",
-        "secret.others": "{plugin} 在 {machines} 也有用：要把這把金鑰也放過去，到 #setup 跟 Claude 說「把 {plugin} 的 {name} 也放到 <機器>」",
-        "secret.audit_failed": "（#audit 沒記到這一筆，金鑰本身已經存好了）",
-        "secret.refused": "沒有存：{why}",
-        "secret.bad_name": "插件和金鑰的名字只能用小寫英文、數字和 -",
-        "secret.no_plugin": "這台找不到 {plugin} 這個插件",
-        "secret.not_declared": "{plugin} 沒有宣告叫 {name} 的金鑰（plugin.json 的 secrets）",
-        "secret.empty": "是空的",
-        "secret.too_long": "太長了（最多 {most} 個字元）",
-        "secret.no_terminal": "要在你自己的終端機跑（這裡沒有可以打字的終端機）",
-        "secret.stored": "這台有（{size} 個字元）",
-        "secret.fixed_mode": "改了 {n} 個檔案或資料夾的權限（祕密 600、資料夾 700）",
-        "secret.missing": "這台還沒有",
-        "setup.secret_sent": "{name} 送到 {machine} 了",
-        "setup.secret_not_here": "這台還沒有 {plugin} 的 {name}，沒有東西可以送",
-        "setup.secret_not_user": "{machine} 不用 {plugin}，不送",
-        "setup.secret_send_failed": "{name} 沒有送到 {machine}（{line}）",
-        # C-64, C-77 G4 (altention/offers.py, setup.py)
-        "offer.header": "可選功能",
-        "offer.question": "{title}：{pitch}\n需要：{cost}。要開嗎？",
-        "offer.cost_tools": "要裝 {tools}",
-        "offer.cost_steps": "要你到別的網站或 App 辦 {n} 件事",
-        "offer.cost_none": "不用另外裝東西",
-        "offer.yes": "好，開",
-        "offer.yes_why": "接著帶你裝好",
-        "offer.no": "先不要",
-        "offer.no_why": "之後不會再主動問；要開時到 #setup 說「裝 {plugin}」",
-        "offer.later": "之後再說",
-        "offer.later_why": "下次有機會再問一次（最多 {most} 次）",
-        "offer.answer_values": "只能是 yes（好，開）、no（先不要）或 later（之後再說）",
-        "offer.said_yes": "好，接著裝 {plugin}",
-        "offer.said_no": "{plugin} 之後不會再主動問；要開時到 #setup 說「裝 {plugin}」",
-        "offer.said_later": "{plugin} 下次有機會再問",
-        "offer.reconcile": "可選的插件 {plugin}（要不要開，到 #setup 問）",
-        "offer.not_listed": "{plugin} 不是官方清單上、等著被問的可選插件",
-        "offer.closed": "{plugin} 已經問過了（先不要，或之後再說了 {most} 次），不再主動問",
-        "offer.in_setup": "#setup 還在問設定：{plugin} 等設定做完再問",
-        "offer.offered": "{plugin} 會在 #setup 問",
-        "plugin.gated": "等「{step}」做完",
-        "doctor.draft_left": "{plugin} 是草稿（實例沒寫它從哪來），這台不跑它，但它的資料夾 {folder} 和安裝紀錄還在。要用就在實例 plugins.json 寫回它的來源再跑 install；不用了就刪掉那個資料夾和 {state}。",
-        "plugins.notify_on": "{title} 在 {machine} 打開了。",
-        "plugins.notify_off": "{title} 在 {machine} {turned}。",
-        "plugins.notify_off_others": "{title} 在 {machine} {turned}；{others} 照常。",
-        "install.skills_removed": "這台不再跑的插件，已拿掉它們的 skill 連結：{names}",
-        "install.steps_gated": "{plugin} 的 {items} 要等「{steps}」做好才開始",
-        "plugin_update.more_tool": "要你裝新的工具 {name}{size}",
-        "plugin_update.more_step": "要你到別處多做一步：{title}",
-        "plugin_update.more_run": "改了插件代做的步驟「{title}」：{run}",
-        "plugin_update.more_secret": "要你多交一把金鑰：{name}",
-        "setup.finish_left": "{plugin} 還有 {n} 件事沒做完，先照 plugin-steps 做完",
-        "setup.finish_failed": "install.sh 沒跑完（log：~/.local/state/altention/install/last.log）",
-        "setup.finished": "{plugin} 要等的都開始了",
-        "install.steps_left": "{plugin} 還有 {n} 件事要你做：到 #setup 跟 Claude 說「幫我裝完 {plugin}」",
-        "doctor.steps_left": "{plugin} 還有 {n} 件事要你做，下一件：{title}",
-        "doctor.steps_fix": "到 #setup 跟 Claude 說「幫我裝完 {plugin}」",
-        # C-28: the bot's channel settings backed up (words: #release 11-20) into the instance (dcctl backup, each sync round)
-        "doctor.channel_backup_none": "機器人的頻道設定還沒備份過：機器人那台壞了的話，每個頻道接哪個資料夾、哪個對話都要重設",
-        "doctor.channel_backup_none_fix": "同步每一輪會在機器人那台自己備份。要馬上備份：在 {machine} 跑 python3 ~/altention/engine/dcbot/tools/dcctl backup，看它說什麼",
-        "doctor.channel_backup_stale": "機器人的頻道設定超過一天沒備份了（上次：{when}）",
-        "doctor.channel_backup_stale_fix": "看 {machine} 的 ~/.local/state/altention/cron-sync.log 裡 dcctl backup 那一行。備援接手時，由正在當機器人的那台備份",
-        "doctor.channel_backup_unclassified": "頻道設定裡有新的項目還沒決定要不要備份，所以沒有存進去：{keys}",
-        "doctor.channel_backup_unclassified_fix": "這是引擎漏掉的，請回報給 Altention 的開發者（要在 dcbot/bot/backup.py 把它們分到 KEEP 或 DROP）",
-        "doctor.channel_backup_ok": "機器人的頻道設定有備份：{n} 個頻道，上次確認 {when}",
-        "doctor.steps_done": "{plugin} 要你做的事都做好了",
-        "bot.not_found": "找不到負責 Discord 機器人的機器：這台沒有機器人的 token（~/.config/altention/secrets/core/discord-token），機器清單裡也沒有 dcbot 角色",
-        # C-94: a plugin whose "uses" this engine does not offer
-        "plugin.blocked": "這版引擎沒有它需要的介面（{problem}）：更新引擎，或把插件換成這版引擎能用的版本",
-        "plugin.uses_missing": "它需要的介面 {name}，這版引擎沒有",
-        "plugin.uses_shape": "uses.{name} 要是 1 以上的整數，或 {{\"v\": 版本, \"optional\": true}}",
-        "plugin.optional_off": "選用的 {name} 不能用：{why}",
-        "plugins.uses_optional": "（選用）",
-        # manager 2026-11-03: a plugin.json written for a newer engine (v0.6.0's optional uses), not "unreadable"
-        "plugin.newer_engine": "這個插件要比較新的引擎（uses.{name} 是 v0.6.0 起的寫法），先更新引擎",
-        "catalog.newer_engine": "{tag} 要比較新的引擎（plugin.json 用了 v0.6.0 起的寫法），先更新引擎",
-        "plugin_update.newer_engine": "{plugin} 的 {tag} 要比較新的引擎（plugin.json 用了 v0.6.0 起的寫法），先更新引擎",
-        "plugin.uses_version": "它需要 {name} v{want}，這版引擎提供的是 v{have}",
-        "plugin.blocked_provider": "它需要的介面要由別的插件提供（{problem}）：在這台打開那個插件，或把這個也關掉",
-        "plugin.blocked_provider_version": "它需要的介面跟提供它的插件對不上（{problem}）：把 {provider} 更新到有提供這個介面 v{want} 的版本，或把這個也關掉",
-        "plugin.uses_provider_off": "{name} 由插件 {provider} 提供，但 {provider} 在這台沒開",
-        "plugin.uses_provider_unknown": "它需要的介面 {name} 由插件 {provider} 提供，但不知道 {provider} 在這台開不開（{why}）：這個插件先照原樣不動",
-        "plugin.uses_maybe_broken": "它需要的介面 {name} 可能是 plugin.json 讀不出來的插件（{plugins}）提供的：這個插件先照原樣不動，修好那份 plugin.json 再看",
-        "plugin.uses_version_plugin": "它需要 {name} v{want}，{provider} 提供的是 v{have}",
-        "plugin.interface_clash_engine": "{plugin} 的 plugin.json 宣告的介面 {name} 跟引擎的重名：這個宣告不算，請 {plugin} 改名",
-        "plugin.interface_clash_plugin": "{plugin} 的 plugin.json 宣告的介面 {name}，{other} 已經宣告了：{plugin} 的不算，請其中一個改名",
-        "plugin.interfaces_unreadable": "引擎的介面清單讀不出來（{error}），沒辦法確認插件能不能用",
-        "plugins.list_blocked": "{plugin} 沒有啟用：{why}",
-        "plugins.list_no_uses": "提醒：{plugin} 的 plugin.json 沒寫 uses（它用到引擎的哪些介面，見 altention/interfaces.json）。"
-                                "寫了以後，引擎改了它用的介面時，會先停住它並說明原因",
-        "plugin_update.interface": "{plugin} 的 {tag} 在這版引擎上不能用：{problem}",
-        "doctor.needs_blocked": "{plugin} 開著，但它需要的 {needed} 在這台沒有啟用（這版引擎沒有 {needed} 需要的介面），{plugin} 可能沒辦法正常運作",
-        "doctor.needs_blocked_fix": "先讓 {needed} 能啟用：更新這台的引擎，或把 {needed} 換成這版引擎能用的版本（見 doctor 的 plugins.blocked）；"
-                                    "不要的話把 {plugin} 也關掉",
-        "doctor.plugin_blocked": "{plugin} 在 {machine} 不啟用：{why}",
-        "doctor.plugin_blocked_fix": "更新 {machine} 的引擎（在那台的引擎跑 python3 altention/update.py --release），或在實例 "
-                                     "plugins.json 把 plugins.{plugin}.version 換成這版引擎能用的版本，再跑 {apply}",
-        # C-94: release.py check-plugin, for a plugin's author ({at}: file:line)
-        "release.interface_clash": "plugin.json 宣告的介面 {name} 跟引擎的重名，請改名",
-        "release.interfaces_unreadable": "引擎的介面清單讀不出來：{error}",
-        "release.path_private": "{at} 用到 {path}：不是公開的介面（altention/interfaces.json 的 paths 沒有它）",
-        "release.module_private": "{at} import 了 {module}：altention 裡沒標公開的模組（altention/interfaces.json 的 modules 沒有它）",
-        "release.install_tokens_v1": "needs[] 的 install 用了 {token}，引擎要 v0.6.0 以上才會展開；plugin.json 的 uses 要寫 \"tokens\": 2",
-        "release.optional_format": "uses 裡有 optional 的寫法，要加 \"plugin.format\": 2；v0.6.0 以前的引擎讀不懂這種寫法",
-        "release.standby_format": "有步驟的 on 寫了 \"standby\"，uses 要加 \"plugin.format\": 3；更早的引擎會把 standby 當成機器名，那一步永遠不跑",
-        "release.standby_key_format": "plugin.json 寫了 \"standby\": true，uses 要加 \"plugin.format\": 4；更早的引擎不認得這個欄位，插件只在機器人那台跑",
-        "release.folder_format": "用到 channels[].folder，uses 要寫 \"plugin.format\": 5",
-        "release.optional_unknown": "選用的 {name} 這版引擎和官方插件都沒有提供，那一項會一直不能用",
-        "release.uses_needed": "{at} 用到介面 {name}，plugin.json 的 uses 要寫 \"{name}\": {version}",
-        "release.uses_mismatch": "plugin.json 的 uses 在這版引擎對不上（裝了也不會啟用）：{problem}",
-        "release.path_built": "{at} 組了一個 dcbot 下的路徑（{path}），看不出是哪個檔：要是公開介面以外的檔，引擎改了就會壞",
-        "release.path_folder": "{at} 用到資料夾 {path}：只有裡面列在 altention/interfaces.json 的檔是公開的",
-        "release.function_private": "{at} 用到 {function}：{words}",
-        "release.function_private_default": "不是公開的函式",
-        "release.opens_files_v1": "plugin.json 有頁面寫了 opens_files，但 uses 的 \"activity.pages\" 還是 1：照常能用，只是貼檔案時不會有它的按鈕；要按鈕就改成 2。",
-        "release.transitional": "{at} 用到 {name}：{words}",
-        "release.skill_runs": "{at} 叫 Claude 跑 {path}：skill 也要走公開的介面（altention dc 指令、altention/interfaces.json 列的檔），"
-                              "引擎內部的檔之後可能改名或拿掉",
-        # release.py check/publish: tools/lint on the tree (worded by #release 10-24)
-        "release.golden_changed": "從 {tag} 到這版改了的 golden（固定介面）：{cases}；CHANGELOG 的 For agents 要說到",
-        "release.lint_new": "lint 找到新的問題（上面那幾行），這次不發佈：修好再跑；確定是誤判的，在那一行加 # noqa: <規則>"
-                            "（沒寫 timeout 的那種加 # no-timeout: 原因）",
-        "release.lint_no_ruff": "沒有 ruff，lint 沒跑，這次不發佈（上面那行是裝法）",
-        "release.lint_failed": "lint 沒做完（結束碼 {code}），這次不發佈",
-        # release.py: the checks of the release checklist, part A (instance docs/refactor/release-checklist.md)
-        "release.no_version": "不知道要檢查哪一版：CHANGELOG 裡沒有還沒公開的「## vX.Y.Z」，請加 --version X.Y.Z",
-        "release.checklist_missing": "沒有這一版的勾選紀錄 {path}（從檢查單 F 段的範本複製）",
-        "release.checklist_no_hash": "勾選紀錄 {path} 的第一行不是「hash: <候選 hash>」",
-        "release.checklist_other_hash": "勾選紀錄 {path} 寫的候選是 {hash}，不是要發的 {commit}：換了候選，B 段要整份重勾",
-        "release.checklist_open": "勾選紀錄還沒做完（沒勾或證明欄空白）：{items}（{path}）",
-        "release.changelog_parts": "CHANGELOG 的 v{version} 少了這幾段：{parts}",
-        "release.changelog_zh_many": "CHANGELOG 的 v{version}「For people (zh-TW)」有 {n} 點，最多 {most} 點",
-        "release.changelog_zh_wrapped": "CHANGELOG 的 v{version}「For people (zh-TW)」有 {n} 行是上一點換行接下來的：每點寫成一行（更新卡會把換行變成空格）",
-        "release.changelog_no_date": "CHANGELOG 的「## v{version}」標題沒有日期（要寫成「## v{version} — YYYY-MM-DD」）",
-        "release.changelog_date": "CHANGELOG 的 v{version} 標題日期是 {date}，今天是 {today}：發佈當天的日期才對",
-        "release.changelog_unreleased_below": "CHANGELOG 的「## Unreleased」在 v{version} 下面：要在它上面",
-        "release.changelog_old_changed": "從 {tag} 以來，CHANGELOG 裡已經發佈的這幾節被改過：{versions}（點寫錯節了？）",
-        "release.golden_unmeant": "從 {tag} 到這版改了這幾個 golden（固定介面），勾選紀錄的 golden_intended 沒寫：{cases}",
-        "release.line_no_previous": "v{version} 是修正版，但找不到同一條線（{line}）上一版的私有 tag",
-        "release.line_previous_missing": "v{version} 是修正版，候選版要包含同一條線上一版的 tag {tag}，現在沒有",
-        "release.line_no_branch": "勾選紀錄 {path} 沒有「branch: <分支>」那一行（這一版從哪條分支出）",
-        "release.line_branch_missing": "{remote} 上沒有分支 {branch}（勾選紀錄的 branch）",
-        "release.line_not_on_branch": "候選 {commit} 不在 {remote} 的 {branch} 上（那裡的 tip 是 {tip}）：是不是拿錯分支了？",
-        "release.unreviewed": "從 {tag} 以來有 {n} 個 commit 不是經由 L3 的「release: merge」進來的，要在勾選紀錄的 reviewed_exceptions 寫明：{commits}",
-        "release.markers_failed": "找衝突標記時 git grep 失敗：{error}",
-        "release.markers": "樹裡有 {n} 行像合併衝突標記：{where}",
-        "release.front": "{path} 的開頭（frontmatter）有問題：{why}",
-        "release.front_none": "第一行不是 ---",
-        "release.front_unclosed": "沒有收尾的 ---",
-        "release.front_line": "這一行讀不懂：{line}",
-        "release.front_quote": "{field} 的引號沒有收尾",
-        "release.front_after_quote": "{field} 的引號收尾後面還有字",
-        "release.front_cut": "{field} 沒加引號，裡面的「 #」會把後面切掉（只剩「…{kept}」）：整段用雙引號包起來",
-        "release.front_colon": "{field} 沒加引號，裡面有「: 」，YAML 讀不懂：整段用雙引號包起來",
-        "release.front_no_description": "沒有 description（或是空的）",
-        "release.front_unreadable": "讀不出來",
-        "release.guide_unreadable": "讀不出指令清單（{what}）",
-        "release.guide_doc_missing": "樹裡沒有 {path}",
-        "release.guide_exempt_bad": "{path} 讀不懂：{error}",
-        "release.guide_lacking": "有 {n} 個指令說明裡找不到：{items}。補進說明，或在 {exempt} 寫明為什麼不寫",
-        "release.plugins_unreached": "讀不到官方插件清單（沒有網路？）：{error}。A16 要看各插件最新的公開版，這次不發佈",
-        "release.plugin_no_json": "官方插件 {name} 最新的公開版讀不到 plugin.json",
-        "release.plugins_probe_failed": "在候選版引擎上讀官方插件失敗：{error}",
-        "release.plugin_not_loaded": "官方插件 {name} 的 {tag} 在候選版引擎上不能用：{why}",
-        "release.tests_recorded": "測試：tree {tree} 在 {at} 跑過全套、全部通過，不重跑（紀錄：{path}）",
-        "release.tests_reran": "測試 {name} 第一次失敗、重跑才過：預演的證明（B11）要註明",
-        "release.tests_none": "候選版的樹裡找不到要跑的測試",
-        "release.tests_no_venv": "沒有機器人的 Python（{path}），dcbot 的測試跑不了",
-        "release.tests_running": "測試：在暫存 HOME 裡跑 {names}（每組最多 {limit} 分鐘）…",
-        "release.tests_cut": "（超過 {limit} 分鐘，停掉了）",
-        "release.tests_again": "重跑 {result} {summary}",
-        "release.tests_failed": "測試沒過（重跑一次也沒過）：{names}。完整輸出留在 {kept}",
-        "release.export_failed": "匯出候選版的樹失敗：{error}",
-        "release.tests_skipped": "測試全套（A9）這次沒跑：先處理下面跟樹有關的拒絕原因（改了樹就要重跑；勾選紀錄沒勾完不影響測試）",
-        "release.version_found": "檢查的版本：v{version}（CHANGELOG 裡第一個還沒公開的；別的版本用 --version）",
-        "release.made_not_pushed": "做好了 {made}（v{version}，parent {parent}），沒有推。要推：加 --push 重跑，會用這個 commit 的作者和時間重做，hash 跟 {made} 一樣才推；看內容：git show {ref}",
-        "release.not_the_dry_run": "這次做出來的 {made} 跟預演的 {dry} 不一樣（tree、parent、訊息或作者變了），沒有推。先不加 --push 重新預演，核對後再推（預演的在 {ref}）",
-        "release.check_passed": "可以發佈 v{version}：個資掃描、lint、{what}、公開 repo 的貢獻和發佈前檢查單 A 段的自動檢查都過了",
-        # C-98: usage/spend.py without --json (worded by #release 10-24)
-        "spend.header": "花費（照 API 價格換算，不是訂閱實際付的錢；資料是 {age}前收的）",
-        "spend.minutes": "{n} 分鐘",
-        "spend.hours": "{n} 小時",
-        "spend.since": "累計：從 {day} 起每台都算在內（各台的資料最早到：{each}）",
-        "spend.folders": "各資料夾（今天／近 7 天／近 30 天／累計）",
-        "spend.channels": "各頻道（今天／近 7 天／近 30 天／累計）",
-        "spend.row": "- {name}（{machine}）：{cost1}／{cost7}／{cost30}／{costall}",
-        "spend.unmatched": "- 對不到頻道的（終端機直接開的、別的工具）：{cost1}／{cost7}／{cost30}／{costall}",
-        "spend.no_channels": "（沒有各頻道的數字：{why}）",
-        "spend.why_elsewhere": "這台沒有機器人的頻道資料，機器人在別台",
-        "spend.why_unreadable": "機器人的頻道資料讀不出來",
-        "spend.no_data": "還沒有花費的資料：usage 插件每小時收一次，收過一輪才會有",
-        "spend.old": "{machine} 的引擎是舊版，沒有各對話的花費（更新那台的引擎後下一輪就有）",
-        "spend.machine_error": "{machine} 這次讀不到：{error}",
-    },
-}
+DEFAULT = "zh-TW"  # an installation that says no language; and the words' first language
+FALLBACK = "en"
+LANGUAGES = ("zh-TW", "en", "ja")
+SPOKEN = ("zh-TW",)  # the languages whose table is written (release.py asks their CHANGELOG part); en, ja: stage 6
+FAKE = "xx"  # tests only: every sentence of zh-TW in ⟦…⟧ (a word not wrapped was not moved into the table); known
+FOR_CLAUDE = {"zh-TW": "Traditional Chinese (Taiwan)", "en": "English", "ja": "Japanese"}  # (v0.8.0 C-117 4d: what
+# Claude is told to reply in; its notes are in English, manager 11-02)
+FAKE_ON = "ALTENTION_FAKE_LANGUAGE"  # only while this is 1 (#code-review of a81fde96: an installation saying xx is zh-TW)
+_tables = {}
+
+
+def locale_dir():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "locale")
+
+
+def known(language):
+    return language in LANGUAGES or (language == FAKE and os.environ.get(FAKE_ON) == "1")
+
+
+def table(language, area):
+    """{key: words} of one area in one language ({} when there is none, or it cannot be read: said once)."""
+    got = _tables.get((language, area))
+    if got is None:
+        path = os.path.join(locale_dir(), language, area + ".json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                got = json.load(f)
+            if not isinstance(got, dict):
+                raise ValueError("not an object")
+        except FileNotFoundError:
+            got = {}
+        except (OSError, ValueError) as e:
+            print("text: %s cannot be read (%s); the words of other languages are used" % (path, e), file=sys.stderr)
+            got = {}
+        _tables[(language, area)] = got
+    return got
+
+
+_spoken = []  # speak()'s language, while one is said for this process
+
+
+def speak(language):
+    """This process speaks `language` until it ends, whatever the settings say (None: the settings again). For the
+    one time there is no instance to say one: install.sh discord on a new machine, before the language is written
+    (v0.8.0 ja review A1: its token step came out in zh-TW, the default, for a machine whose locale is ja)."""
+    _spoken[:] = [language] if language and known(language) else []
 
 
 def lang():
+    if _spoken:
+        return _spoken[0]
     try:
-        return config.setting("core.language", DEFAULT) or DEFAULT
+        said = config.setting("core.language", DEFAULT)
     except config.ConfigError:  # showing text must not fail because a settings file is broken
         return DEFAULT
+    return said if isinstance(said, str) and known(said) else DEFAULT
+
+
+def for_claude(language=None):
+    """The installation's language (or `language`) as Claude is told it: "Traditional Chinese (Taiwan)"…"""
+    language = lang() if language is None else language
+    return FOR_CLAUDE.get(language, FOR_CLAUDE[DEFAULT])
+
+
+def chain(language):
+    out = []
+    for one in (language, FALLBACK, DEFAULT):
+        if one not in out:
+            out.append(one)
+    return out
+
+
+def lookup(key, language=None):
+    """The words for `key` (the fields not filled in), None when no language has them."""
+    language = language if language and known(language) else lang() if language is None else DEFAULT
+    if language == FAKE:
+        said = lookup(key, DEFAULT)
+        return None if said is None else "⟦%s⟧" % said
+    area = key.split(".", 1)[0]
+    for one in chain(language):
+        said = table(one, area).get(key)
+        if isinstance(said, str) and said:
+            return said
+    return None
+
+
+def fill(words, fields):
+    try:
+        return words.format(**fields) if fields else words
+    except (KeyError, IndexError, ValueError):  # a field left out must not break the path that says it
+        return words
 
 
 def t(key, **fields):
-    text = TEXT.get(lang(), {}).get(key) or TEXT[DEFAULT].get(key) or key
+    return fill(lookup(key) or key, fields)
+
+
+def tn(key, n, **fields):
+    """".one" and ".other" are taken from the same language: the first in the chain that has ".other" (zh-TW's
+    "{n} 個" is said for 1 too, not en's "one")."""
+    language = lang()
+    wrap = language == FAKE
+    said = None
+    for one in chain(DEFAULT if wrap else language):
+        got = table(one, key.split(".", 1)[0])
+        other = got.get(key + ".other")
+        if isinstance(other, str) and other:
+            single = got.get(key + ".one") if n == 1 else None
+            said = single if isinstance(single, str) and single else other
+            break
+    if said is None:
+        return fill(key, dict(fields, n=n))
+    return fill("⟦%s⟧" % said if wrap else said, dict(fields, n=n))
+
+
+def items(things, language=None):
+    return (lookup("text.items_sep", language) or "、").join(str(x) for x in things)  # i18n: keep (the last fallback when no table can be read)
+
+
+def shown_width(words):
+    """The columns `words` takes on a terminal: wide and full-width characters (Chinese, Japanese) two, combining
+    marks none, the rest one."""
+    return sum(0 if unicodedata.combining(c) or unicodedata.category(c) in ("Mn", "Me")
+               else 2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in str(words))
+
+
+def pad(words, width):
+    """`words` filled with spaces to `width` columns as shown (str.ljust counts characters, not columns)."""
+    words = str(words)
+    return words + " " * max(0, width - shown_width(words))
+
+
+FULL_ENDS = ("IDEOGRAPHIC FULL STOP", "FULLWIDTH EXCLAMATION MARK", "FULLWIDTH QUESTION MARK")  # by name: no CJK here
+
+
+def _ends_at(words, i):
+    """Does a sentence end with words[i], in any language: a full-width end, or . ! ? before a space or the end."""
+    c = words[i]
+    if c in ".!?":
+        return i + 1 == len(words) or words[i + 1].isspace()
+    return ord(c) > 127 and unicodedata.name(c, "") in FULL_ENDS
+
+
+def first_sentence(words):
+    """`words` up to the end of its first sentence (in any language: what another machine or an older version said),
+    or all of it when no sentence ends in it."""
+    words = str(words)
+    end = next((i for i in range(len(words)) if _ends_at(words, i)), None)
+    return words if end is None else words[:end + 1]
+
+
+def without_end(words):
+    """`words` without the sentence ends at its end (any language), to go on in the same sentence."""
+    words = str(words).rstrip()
+    while words and _ends_at(words, len(words) - 1):
+        words = words[:-1].rstrip()
+    return words
+
+
+def keys(prefix, language=DEFAULT):
+    """The keys of `language` that begin with `prefix` (its area's table), in the table's order."""
+    return [k for k in table(language, prefix.split(".", 1)[0]) if k.startswith(prefix)]
+
+
+def preload(language, areas):
+    """Read the tables a language's words of `areas` come from (the bot, off the event loop)."""
+    language = language if known(language) else DEFAULT
+    for one in chain(DEFAULT if language == FAKE else language):
+        for area in areas:
+            table(one, area)
+
+
+class PluginWords:
+    """A plugin's own table of words (text v1, C-117 1c): <its folder>/locale/<language>.json, flat {key: words}.
+    t()/tn()/items() as the engine's, the chain being this installation's language, en, the plugin's own language
+    (plugin.json "language"), the key. Nothing raises."""
+
+    def __init__(self, folder, own):
+        self.folder, self.own, self._tables = folder, own if own in LANGUAGES else DEFAULT, {}
+
+    def table(self, language):
+        got = self._tables.get(language)
+        if got is None:
+            got = {}
+            if self.folder:
+                path = os.path.join(self.folder, "locale", language + ".json")
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        got = json.load(f)
+                    if not isinstance(got, dict):
+                        raise ValueError("not an object")
+                except FileNotFoundError:
+                    got = {}
+                except (OSError, ValueError) as e:
+                    print("text: %s cannot be read (%s); the words of other languages are used" % (path, e), file=sys.stderr)
+                    got = {}
+            self._tables[language] = got
+        return got
+
+    def chain(self, language=None):
+        language = language if language and known(language) else lang() if language is None else DEFAULT
+        out = []
+        for one in (DEFAULT if language == FAKE else language, FALLBACK, self.own):
+            if one not in out:
+                out.append(one)
+        return out, language == FAKE
+
+    def lookup(self, key, language=None):
+        order, wrap = self.chain(language)
+        for one in order:
+            said = self.table(one).get(key)
+            if isinstance(said, str) and said:
+                return "⟦%s⟧" % said if wrap else said
+        return None
+
+    def t(self, key, **fields):
+        return fill(self.lookup(key) or key, fields)
+
+    def tn(self, key, n, **fields):
+        order, wrap = self.chain()
+        for one in order:
+            got = self.table(one)
+            other = got.get(key + ".other")
+            if isinstance(other, str) and other:
+                single = got.get(key + ".one") if n == 1 else None
+                said = single if isinstance(single, str) and single else other
+                return fill("⟦%s⟧" % said if wrap else said, dict(fields, n=n))
+        return fill(key, dict(fields, n=n))
+
+    def items(self, things, language=None):
+        return items(things, language)
+
+
+def for_plugin(name, folder=None):
+    """The words of plugin `name` (its folder found as the engine finds plugins, unless `folder` says it). A plugin
+    the engine cannot find has no words of its own: every key is said as itself."""
+    if folder is None:
+        from . import plugin as alt_plugin  # (plugin imports this module)
+        try:
+            for path in alt_plugin.candidates():
+                if _name_of(path) == name:
+                    folder = os.path.dirname(path)
+                    break
+        except Exception as e:  # finding it must not break the path that says something
+            print("text: plugin %s not looked up (%s: %s)" % (name, type(e).__name__, e), file=sys.stderr)
+    own = DEFAULT
+    if folder:
+        try:
+            with open(os.path.join(folder, "plugin.json"), encoding="utf-8") as f:
+                said = json.load(f).get("language")
+            own = said if isinstance(said, str) and said in LANGUAGES else DEFAULT
+        except (OSError, ValueError, AttributeError):
+            pass
+    return PluginWords(folder, own)
+
+
+def _name_of(path):
     try:
-        return text.format(**fields) if fields else text
-    except (KeyError, IndexError, ValueError):  # a field left out must not break the path that says it
-        return text
+        with open(path, encoding="utf-8") as f:
+            return json.load(f).get("name")
+    except (OSError, ValueError, AttributeError):
+        return None

@@ -1,0 +1,23 @@
+{
+ "update_cards.empty": "（沒有內容）",
+ "update_cards.cut": "\n…（太長，後面截掉了）",
+ "update_cards.log_pressed": "{when} 按下「更新」：{version}（卡片 {card_id}）\n",
+ "update_cards.posted_here": "（#{channel} 不存在，改貼在這裡）",
+ "update_cards.bad_id": "卡片的 id 不能用：{card_id!r}，沒有貼",
+ "update_cards.unknown_buttons": "卡片 {card_id} 有 {n:d} 顆按鈕機器人不認得（action 或欄位不對），沒有顯示",
+ "update_cards.no_channel": "卡片 {card_id} 找不到可以貼的頻道",
+ "update_cards.owner_only": "只有擁有者能用。",
+ "update_cards.button_replaced": "這顆按鈕已經換掉了，看卡片現在的樣子。",
+ "update_cards.press_failed": "❌ 按「{label}」時出錯了（{error}），沒有做完。",
+ "update_cards.audit_pressed": "#{channel} 卡片 {card_id}：按了「{label}」",
+ "update_cards.starting": "⏳ 開始更新…（進度會寫在這張卡上）",
+ "update_cards.not_started": "❌ 更新沒有開始：{error}。可以跟 Claude 說「更新引擎」。",
+ "update_cards.later": "之後再說。想更新的時候，跟 Claude 說「更新引擎」就可以。",
+ "update_cards.no_details": "（沒有更多說明）",
+ "update_cards.details_in_file": "要做的事（完整的在附檔）：\n",
+ "update_cards.ask_too_long": "❌ 交給 Claude 的內容太長（{n:d} 字），沒有送出。",
+ "update_cards.handed": "已經交給 <#{channel_id:d}> 的 Claude，請到那裡跟它一起處理。",
+ "update_cards.give_file": "把附檔交給任一頻道的 Claude（例如說「請讀這個檔，照 update skill 處理」），它會帶你處理。",
+ "update_cards.setup_no_claude": "#{channel} 頻道還沒有可以交給的 Claude：要交給 Claude 的內容貼在下面的附檔。",
+ "update_cards.setup_missing": "還沒有 #{channel} 頻道：要交給 Claude 的內容貼在下面的附檔。"
+}

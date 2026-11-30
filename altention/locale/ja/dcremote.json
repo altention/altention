@@ -1,0 +1,19 @@
+{
+ "dcremote.refused": "dcremote：{why}",
+ "dcremote.not_a_transcript": "このマシンのClaude Codeの会話ファイルではないため、読みません",
+ "dcremote.start_not_number": "開始位置が数字ではありません",
+ "dcremote.no_folder": "そのフォルダはないため、一覧にしません",
+ "dcremote.part_numbers": "開始位置、項目、位置、長さは0以上の数字にしてください",
+ "dcremote.unreadable": "dcremote {command}：読み取れません（{error_type}: {error}）",
+ "dcremote.attach_not_saved": "dcremote attach：保存していません（{error}）",
+ "dcremote.attachdir_not_made": "dcremote attachdir：作成していません（{error}）",
+ "dcremote.arg_machine": "マシン名",
+ "dcremote.arg_id": "識別子",
+ "dcremote.arg_pid": "プロセスID",
+ "dcremote.needs_arg": "{command}には{what}を指定してください",
+ "dcremote.lines_not_number": "行数は数字にしてください：{lines}",
+ "dcremote.no_pane": "その場所にペインがありません",
+ "dcremote.other_pane": "その場所のペインは今は{now}で、{pane_id}ではありません。listし直してください",
+ "dcremote.stdin_not_object": "stdinはJSONオブジェクトにしてください",
+ "dcremote.standby_on": "ここではまだスタンバイが有効なため、消去できません。消去するには、先にマシンリストからdcbot-standbyの役割を外してください。"
+}

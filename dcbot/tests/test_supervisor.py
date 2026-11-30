@@ -1118,6 +1118,129 @@ class TooFar(Rig):
         self.assertIsNone(self.sup.read_json(self.sup.HELD))
 
 
+class InAnotherLanguage(Rig):
+    """i18n stage 3 (rest2): the supervisor's words come from the engine's tables in the installation's language; when
+    altention/text.py cannot load, straight from the tables (English first): the owner is still told."""
+
+    def instance_says(self, language):
+        """The instance's core.language, as the supervisor reads it (no stand-in)."""
+        write(os.path.join(self.tmp, "instance", "plugins.json"),
+              '{"format": 1, "core": {"update": "branch", "language": "%s"}}' % language)
+
+    def with_the_bots_words(self):
+        """The real bot/messages.py in this world's dcbot/bot (#code-review on 82cf1d3b: without it said_words() took
+        its fallback, and the path production takes, messages.call(), went untested)."""
+        shutil.copy(os.path.join(HERE, "bot", "messages.py"), os.path.join(self.dc, "bot", "messages.py"))
+
+    def lang(self, language):
+        from altention import text as alt_text
+        patcher = mock.patch.object(alt_text, "lang", lambda: language)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_rollback_notice_in_english(self):
+        self.lang("en")
+        self.commit({"ops/x.py": "X = 1\n"}, "ops change")
+        bad = self.break_altention()
+        self.assertTrue(self.sup.rollback(self.good, self.sup.words("supervisor.start_failed", head=bad[:7], exit=1)))
+        note = self.notice()
+        self.assertIn("⚠️ New version `%s` failed to start (exit 1): the whole engine rolled back to `%s`" % (bad[:7], self.good[:7]),
+                      note)
+        self.assertIn("The commits taken back:\n", note)
+        self.assertNotIn("退", note)
+        self.assertIn("(New version `%s` failed to start (exit 1))" % bad[:7], self.last_log(), "the subject's reason")
+
+    def test_the_engine_check_and_the_held_words_in_japanese(self):
+        self.lang("ja")
+        self.assertEqual(self.sup.words("supervisor.engine_elsewhere", engine="/a", here="/b"),
+                         "このマシンのエンジンは /a、このコピーは /b です")
+        self.assertEqual(self.sup.said_words("rollback_held_exit", exit=3), "起動に失敗しました（exit 3）")
+
+    def test_an_instance_in_english_gets_the_rollback_in_english_end_to_end(self):
+        """The main loop as cron runs it, the language read from the instance (no stand-in): a broken new version is
+        rolled back, the owner told and the notice written in English."""
+        self.instance_says("en")
+        self.with_the_bots_words()
+        good = self.commit({"dcbot/bot/messages.py": slurp(os.path.join(self.dc, "bot", "messages.py"))}, "the bot's words")
+        self.sup.STABLE_SECS, self.sup.TRIAL_SECS = 1, 30
+        write(os.path.join(self.dc, "state", "last_good"), good)  # (with bot/messages.py: the path production takes)
+        bad = self.break_altention()
+        t = self.run_main()
+        self.assertTrue(self.wait(lambda: "roll back" in self.last_log() and self.ready_for_head()), self.last_log())
+        open(os.path.join(self.dc, "state", "stop"), "w").close()
+        t.join(10)
+        self.assertEqual([p for p in self.pings if not p.startswith("(quiet)")],
+                         ["🛠️ The bot's new version had a problem; it went back to the previous one and works as usual"])
+        self.assertIn("⚠️ New version `%s` failed to start (exit " % bad[:7], self.notice())
+        self.assertIn("the whole engine rolled back to `%s`" % good[:7], self.notice())
+        self.assertEqual(self.sup.bot_module("messages").loaded["lang"], "en", "said through messages, not the fallback")
+
+    def test_the_bots_lines_follow_the_instance_through_messages(self):
+        """said_words() through the real bot/messages.py: messages.load() reads the instance's language first."""
+        self.with_the_bots_words()
+        self.instance_says("ja")
+        self.assertEqual(self.sup.said_words("rollback"), "🛠️ ボットの新しいバージョンに問題があったため、前のバージョンに戻しました。"
+                                                          "通常どおり動いています")
+        self.assertEqual(self.sup.bot_module("messages").loaded["lang"], "ja", "the messages path, not the fallback")
+        self.assertEqual(self.sup.said_words("restarting_where", machine="lap", path="/p"), "原因はlapの/pにあります")
+
+    def test_without_the_engine_s_code_the_instance_s_language_first(self):
+        self.instance_says("ja")
+        with mock.patch.dict(sys.modules, {"altention.text": None}):
+            self.assertEqual(self.sup.fallback_language(), "ja")
+            self.assertEqual(self.sup.words("supervisor.asked"), "ユーザーが巻き戻しを要求しました")
+        self.instance_says("xx")
+        self.assertEqual(self.sup.fallback_language(), "en", "a language not known")
+        write(os.path.join(self.tmp, "instance", "plugins.json"), "{broken")
+        self.assertEqual(self.sup.fallback_language(), "en", "a file that cannot be read")
+
+    def test_a_machine_that_left_its_instance_falls_back_to_english(self):
+        """"-" means this machine has left its instance (update_mode(), config.instance_dir()): not a reason to read
+        the default place, where an instance in another language may still lie (#code-review on ac86a70d)."""
+        self.instance_says("ja")
+        with mock.patch.dict(os.environ, {"ALT_INSTANCE": "-", "ALT_ROOT": self.tmp}):
+            self.assertEqual(self.sup.fallback_language(), "en")
+        with mock.patch.dict(os.environ, {"ALT_INSTANCE": "", "ALT_ROOT": self.tmp}):
+            self.assertEqual(self.sup.fallback_language(), "ja", "not named: the default place, $ALT_ROOT/instance")
+
+    def test_every_key_the_supervisor_says_is_in_every_table(self):
+        import json as json_
+        import re
+        said = set(re.findall(r'"(supervisor\.[a-z_]+)"', slurp(os.path.join(HERE, "supervisor.py"))))
+        said |= {"supervisor.scope_whole", "supervisor.scope_partial", "supervisor.not_bot_commit_whole",
+                 "supervisor.not_bot_commit_partial"}  # (put together from the attempt)
+        said -= {"supervisor.scope_", "supervisor.not_bot_commit_",
+                 "supervisor.lock", "supervisor.out", "supervisor.pid"}  # (file names, not keys)
+        for language in ("zh-TW", "en", "ja"):
+            with open(os.path.join(ENGINE_REAL, "altention", "locale", language, "supervisor.json"), encoding="utf-8") as f:
+                table = json_.load(f)
+            self.assertEqual(sorted(said - set(table)), [], language)
+        self.assertGreater(len(said), 40)
+
+    def test_lists_follow_the_language(self):
+        self.lang("en")
+        self.assertEqual(self.sup.listed(["a", "b"]), "a, b")
+        self.lang("zh-TW")
+        self.assertEqual(self.sup.listed(["a", "b"]), "a、b")
+
+    def test_the_words_without_the_engine_s_code(self):
+        """altention/text.py not importable (a broken engine, what a rollback is for): the tables, English first."""
+        with mock.patch.dict(sys.modules, {"altention.text": None}):
+            self.assertEqual(self.sup.words("supervisor.asked"), "The user asked for a rollback")
+            self.assertEqual(self.sup.words("supervisor.bot_down", text="x"), "⚠️ The bot is down: x")
+            self.assertEqual(self.sup.listed(["a", "b"]), "a, b")
+            self.assertEqual(self.sup.words("supervisor.no_such_key"), "supervisor.no_such_key")
+            self.sup._loaded.clear()
+            with mock.patch.object(self.sup, "bot_module", side_effect=ImportError("bot broken")):
+                self.assertEqual(self.sup.said_words("rollback"), "🛠️ The bot's new version had a problem; it went back to "
+                                 "the previous one and works as usual")
+
+    def test_no_table_at_all_says_the_key(self):
+        with mock.patch.dict(sys.modules, {"altention.text": None}), \
+                mock.patch.object(self.sup, "ENGINE", os.path.join(self.tmp, "nowhere")):
+            self.assertEqual(self.sup.words("supervisor.asked"), "supervisor.asked")
+
+
 class OtherMachinesGood(Rig):
     """manager 11-19 (the 11-18 rollback): last_good moves only while this machine runs the bot; the engine the other
     machine marked good (state-standby/meta.json "last_good") is gone by when newer and in HEAD's history; never its

@@ -5,7 +5,6 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.
 from altention import testing as _testing  # noqa: E402
 _testing.guard_home()  # tests never touch the real home (altention/testing.py)
 import re
-import subprocess
 import unittest
 
 from altention import sync, update
@@ -13,6 +12,12 @@ from altention import sync, update
 ENGINE = _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 HOLDERS = ["altention/sync.py", "altention/update.py", "altention/cron_sync.py", "altention/cron_update.py",
            "dcbot/deploy.sh", "dcbot/deploy_candidate.py", "dcbot/supervisor.py"]
+
+
+def files():
+    """The engine's files (relative, with /): those git tracks, or every file under it less what .gitignore leaves out
+    when it is not a git checkout (an engine unpacked from an archive: the test used to skip there; manager 12-01)."""
+    return _testing.engine_files(ENGINE)
 
 
 class LockName(unittest.TestCase):
@@ -47,11 +52,19 @@ class LockName(unittest.TestCase):
         self.assertEqual(len(seen["dcbot/deploy.sh"]), 2, "deploy.sh takes it in two places")
 
     def test_no_other_git_lock_name_in_the_tree(self):  # tests aside: they name an older engine's lock as data
-        r = subprocess.run(["git", "-C", ENGINE, "grep", "-I", "-h", "-o", "-E", r"[A-Za-z0-9_.]+-git\.lock", "--", ".",
-                            ":(exclude)*.md", ":(exclude)*/tests/*"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True)
-        if r.returncode not in (0, 1):
-            self.skipTest("not a git checkout")
-        names = set(r.stdout.split()) - {sync.LOCK_NAME}
+        lock = re.compile(r"[A-Za-z0-9_.]+-git\.lock")
+        found = set()
+        for rel in files():
+            if rel.endswith(".md") or "/tests/" in rel or rel.startswith("tests/"):
+                continue
+            path = _os.path.join(ENGINE, rel)
+            if _os.path.islink(path) or not _os.path.isfile(path):
+                continue
+            with open(path, "rb") as f:
+                data = f.read()
+            if b"\0" not in data:  # binary files aside (as git grep -I)
+                found |= set(lock.findall(data.decode("utf-8", "replace")))
+        names = found - {sync.LOCK_NAME}
         self.assertEqual(names, set(), "a git lock spelled another way: %s" % sorted(names))
 
 

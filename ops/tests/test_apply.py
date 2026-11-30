@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -116,7 +117,7 @@ class RemoteScript(Rig):
         return h
 
     def run_script(self, h, bot_leaves="0", path=None, take="0", how="--release"):
-        script = apply.SCRIPT.format(engine=apply.config.shell_path(h), repo="''", name="'box'", instance="'git@x:i.git'",
+        script = apply.SCRIPT.format(**apply.shell_words(), engine=apply.config.shell_path(h), repo="''", name="'box'", instance="'git@x:i.git'",
                                      bot_leaves=bot_leaves, allow=self.allow, take=take, how=how)
         env = dict(os.environ, HOME=self.home, CALLS=self.calls)
         if path:
@@ -137,7 +138,7 @@ class RemoteScript(Rig):
     def test_no_instance_repo_in_the_list_still_pulls_the_instance_here(self):
         """C-84: a list without instance.repo (and no origin to join from) left the machine's instance as it was;
         now it is pulled all the same (instance.py pull says so when there is none), only the join is left out."""
-        script = apply.SCRIPT.format(engine=apply.config.shell_path(self.engine()), repo="''", name="'box'", instance="''",
+        script = apply.SCRIPT.format(**apply.shell_words(), engine=apply.config.shell_path(self.engine()), repo="''", name="'box'", instance="''",
                                      bot_leaves="0", allow=self.allow, take="0", how="--release")
         r = subprocess.run(["sh", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
                            env=dict(os.environ, HOME=self.home, CALLS=self.calls))
@@ -295,12 +296,51 @@ class RemoteScript(Rig):
         self.assertIn("todo dcbot.token", r.stdout)
 
     def test_no_engine_and_nowhere_to_clone_from_stops(self):
-        script = apply.SCRIPT.format(engine=apply.config.shell_path(os.path.join(self.tmp, "none")), repo="''", name="''",
+        script = apply.SCRIPT.format(**apply.shell_words(), engine=apply.config.shell_path(os.path.join(self.tmp, "none")), repo="''", name="''",
                                      instance="''", bot_leaves="0", allow="", take="0", how="--release")
         r = subprocess.run(["sh", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            universal_newlines=True, env=dict(os.environ, HOME=self.home))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("不知道從哪裡 clone", r.stdout)
+
+
+class ShellWords(unittest.TestCase):
+    """manager on 3i (1A): the words of the scripts sent over ssh are looked up here and quoted into them; the
+    scripts parse in every language, and words carrying quotes, $ or backquotes stay plain characters."""
+    NASTY = "it's \"x\" $HOME `echo hi` $(echo hi) \\n %s {{ 「」"
+
+    def scripts(self):
+        w = apply.shell_words()
+        return (apply.SCRIPT.format(engine="/e", repo="''", name="n", instance="''", bot_leaves="1", allow="", take="0",
+                                    how="--release", **w),
+                apply.PREVIEW.format(engine="/e", allow="", **w), apply.HELD.format(engine="/e", names="a", **w))
+
+    def test_every_language_parses(self):
+        from altention import text
+        for lang in text.LANGUAGES:
+            with mock.patch.object(text, "lang", return_value=lang):
+                scripts = self.scripts()
+            for script in scripts:
+                r = subprocess.run(["sh", "-n"], input=script, capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stderr), (0, ""), lang)
+            if lang == "en":
+                self.assertNotRegex("".join(scripts), "[\u3040-\u30ff\u4e00-\u9fff]", "en: no CJK left in")
+
+    def test_quotes_dollars_and_backquotes_stay_words(self):
+        def nasty(key, **fields):
+            return self.NASTY + "".join(" <%s>" % v for v in fields.values())
+        with mock.patch.object(apply.alt_text, "t", nasty):
+            words = apply.shell_words()
+            for script in self.scripts():
+                r = subprocess.run(["sh", "-n"], input=script, capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+        r = subprocess.run(["sh", "-c", "NAME='a b'; SRC=7; printf '%%s\\n' %s; printf '%%s\\n' %s" % (words["w_step_failed"], words["w_held_no_engine"])],
+                           capture_output=True, text=True, env={"PATH": os.environ["PATH"], "HOME": "/h"})
+        self.assertEqual(r.stdout.splitlines(), [self.NASTY + " <a b> <7>", json.dumps({"unknown": self.NASTY}, ensure_ascii=False)])
+        self.assertEqual(json.loads(r.stdout.splitlines()[1]), {"unknown": self.NASTY}, "plain JSON back home")
+        self.assertNotRegex(apply.SCRIPT + apply.PREVIEW + apply.HELD, r"echo \{w_", "echo reads backslashes in dash: printf")
+        with mock.patch.object(apply.alt_text, "t", lambda key, **fields: ""):
+            self.assertEqual(apply.shell_said("apply.sh_code"), "''", "no words: still one (empty) shell word")
 
 
 class Installers(Rig):
@@ -365,7 +405,9 @@ class StopFlag(Rig):
         if content is not None:
             with open(stop, "w") as f:
                 f.write(content)
-        r = subprocess.run(["bash", "-c", "set -euo pipefail\n%s\necho STOPPED=$STOPPED" % code],
+        say = 'SAY=%s\nsay() { %s "$SAY" "$@" 2>/dev/null || echo "$*"; }\n' % (
+            shlex.quote(os.path.join(ENGINE, "altention", "say.py")), shlex.quote(sys.executable))  # (the script's say(), its SAY found from $0)
+        r = subprocess.run(["bash", "-c", "set -euo pipefail\n%s%s\necho STOPPED=$STOPPED" % (say, code)],
                            cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         self.assertEqual(r.returncode, 0, r.stdout)
         return r.stdout, os.path.exists(stop)
@@ -380,6 +422,7 @@ class StopFlag(Rig):
                 self.assertIn("STOPPED=%d" % (1 if stays else 0), out)
                 if stays:
                     self.assertIn("supervisor 被人停著（state/stop），沒有啟動", out)
+                self.assertEqual("ALT-DCBOT-STOPPED" in out.splitlines(), stays, "the line ops/install.py reads (i18n 2b)")
 
     def test_an_unreadable_flag_is_someone_elses(self):
         shutil.rmtree(os.path.join(self.tmp, "dc"), ignore_errors=True)

@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from altention import text as alt_text
 from bot import calls, cc_health, cc_probe, cc_watch, messages
 from tests import fakepane
 from tests import tmuxguard  # noqa: F401  (no test reaches a real tmux server)
@@ -203,6 +204,28 @@ class Watching(WatchBase):
         self.settle(w, w.failed("tmux", 1, why="x"))
         self.assertEqual(cc_health.level(), 1)
 
+    def test_alike_by_kind_in_any_language(self):
+        """The kind of reason is compared, not the words: the language changed between the two probes, the same
+        kind is the same; another kind at the same step is not (v0.8.0 C-117: no word matching)."""
+        first = {"ok": False, "step": 1, "kind": "ended", "why": "Claude Code 一開就結束了（結束碼 1）", "screen": "?"}
+        second = {"ok": False, "step": 1, "kind": "ended", "why": "Claude Code ended as soon as it opened (signal 9)",
+                  "screen": "?"}
+        w = self.watch(first, second)
+        self.settle(w, w.failed("tmux", 1, why="x"))
+        self.assertEqual(cc_health.level(), 2)
+        self.assertEqual(cc_health.entry()["versions"]["9.9.9"]["probe"]["kind"], "ended", "kept with the result")
+
+    def test_another_kind_at_the_same_step_is_not_alike(self):
+        w = self.watch({"ok": False, "step": 1, "kind": "ended", "why": "Claude Code ended as soon as it opened (?)"},
+                       {"ok": False, "step": 1, "kind": "no_box", "why": "Claude Code ended as soon as it opened (?)"})
+        self.settle(w, w.failed("tmux", 1, why="x"))
+        self.assertEqual(cc_health.level(), 1)
+
+    def test_kind_of(self):
+        self.assertEqual(cc_watch.kind_of({"kind": "no_reply", "why": "x"}), "no_reply")
+        self.assertEqual(cc_watch.kind_of({"why": "words"}), "words", "no kind (an older result): its words")
+        self.assertEqual(cc_watch.kind_of({}), "")
+
     def test_a_probe_that_shows_the_login_does_not(self):
         bad = {"ok": False, "step": 2, "why": "送出的話沒有得到回覆", "screen": "Please run /login"}
         w = self.watch(bad, bad)
@@ -311,7 +334,8 @@ class FakeTmux(object):
     async def keys(self, t, *names):
         if "Enter" in names:
             self.replied += 1
-            word = self.typed[-1].split("：")[-1] if "記住這個字" in self.typed[-1] else ""
+            found = cc_probe.WORD.search(self.typed[-1])  # (by the word's form: the question is in any language)
+            word = found.group() if found else ""
             said = "ok" if word else (self.word if self.remembers else "?")
             self.word = getattr(self, "word", None) or word
             self.probe.event({"session_id": "s-probe", "hook_event_name": "SessionStart"})
@@ -363,16 +387,32 @@ class Probing(Health):
 
     def test_box_gone_after_the_reply(self):
         got, _ = self.probe_with(after_reply="some screen with no box")
-        self.assertEqual((got["ok"], got["step"]), (False, 3))
+        self.assertEqual((got["ok"], got["step"], got["kind"]), (False, 3, "no_box"))
+        self.assertEqual(got["why"], alt_text.t("cc_probe.step_no_box_after"))
 
     def test_ends_at_once(self):
         got, _ = self.probe_with(dead=True)
-        self.assertEqual((got["ok"], got["step"]), (False, 1))
+        self.assertEqual((got["ok"], got["step"], got["kind"]), (False, 1, "ended"))
         self.assertIn("一開就結束", got["why"])
 
     def test_resume_forgets(self):
         got, _ = self.probe_with(remembers=False)
-        self.assertEqual((got["ok"], got["step"]), (False, 4))
+        self.assertEqual((got["ok"], got["step"], got["kind"]), (False, 4, "forgot"))
+
+    def test_in_every_language(self):
+        """The questions and reasons in the installation's language; the kinds the same in all."""
+        for lang in ("zh-TW", "en", "ja"):
+            with mock.patch.object(alt_text, "lang", lambda lang=lang: lang):
+                got, fake = self.probe_with()
+                self.assertEqual(got, {"ok": True}, lang)
+                self.assertEqual(fake.typed[0], alt_text.t("cc_probe.ask_remember", word=fake.word), lang)
+                self.assertEqual(fake.typed[1], alt_text.t("cc_probe.ask_word"), lang)
+                kinds = []
+                for kw in ({"dead": True}, {"after_reply": "no box"}, {"remembers": False}):
+                    got, _ = self.probe_with(**kw)
+                    kinds.append((got["step"], got["kind"]))
+                    self.assertEqual(got["why"] == alt_text.t("cc_probe.step_no_box_after"), "after_reply" in kw, lang)
+                self.assertEqual(kinds, [(1, "ended"), (3, "no_box"), (4, "forgot")], lang)
 
     def test_no_permission_mode_runs_nothing(self):
         def unset(st):
@@ -761,7 +801,7 @@ class Pinning(WatchBase):
         self.assertEqual(w.bridge.host.audit.call_args.args[0],
                          "C-162：停在舊版的提醒，#lead 的 Claude（查證過） 選了繼續停（為什麼：owner said keep）")
         ok, said = go("繼續停 7 天")
-        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.GONE_PIN), "answered already")
+        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.say("gone_pin")), "answered already")
         cc_health.pin_reminded(6)
         cc_health.pin_card(31, 901)
         ok, said = go("改用新版的簡易模式")

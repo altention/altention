@@ -148,7 +148,7 @@ def posts_scenarios():
         import time as _t
         p.from_post[2] = (1, _t.time())
         run(p.asking(b, "9-1", 77))
-        run(p.answered(b, "9-1", "計畫已核准"))
+        run(p.answered(b, "9-1", "plan_approved"))
     scenario("asking", asking)
     return out
 
@@ -780,7 +780,7 @@ def batch3_scenarios(part="a"):
         thread = Channel(800, "thread", log)
 
         async def fetch_message(mid):
-            return types.SimpleNamespace(content="cut " + process.MORE % 10)
+            return types.SimpleNamespace(content="cut " + process.more(10))
         thread.fetch_message = fetch_message
         st = host.chan(ch)
         st["turns"] = {"901": ["/x.jsonl", 0, 9, 800]}

@@ -9,7 +9,7 @@ import asyncio
 import base64
 import os
 
-from . import attachcore, config, remote
+from . import attachcore, config, remote, toclaude
 
 DIR = os.path.join(config.STATE, "attachments")
 KEEP_DAYS = attachcore.KEEP_DAYS
@@ -41,7 +41,7 @@ async def far_folder(host, channel_id):
     if there.startswith("/"):
         return there
     print("attachments: the folder of %s on %s was not made (%s): opened without it"
-          % (channel_id, host, " / ".join(err) or "結束碼 %s" % code), flush=True)
+          % (channel_id, host, " / ".join(err) or toclaude.ATTACH_EXIT.format(code=code)), flush=True)
     return None
 
 
@@ -88,8 +88,8 @@ async def send(host, channel_id, message_id, attachment_id, name, path, other=No
         return await send(host, channel_id, message_id, attachment_id, other, path)
     if there.startswith("/"):
         return there, None
-    why = " / ".join(err) or "結束碼 %s" % code
-    return None, "那台的引擎還不會收附件" if "不認得 attach" in why else why
+    why = " / ".join(err) or toclaude.ATTACH_EXIT.format(code=code)
+    return None, toclaude.ATTACH_ENGINE_OLD if remote.unknown_command(code, err, "attach") else why
 
 
 async def save(message, host=None):
@@ -107,20 +107,19 @@ async def save(message, host=None):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             await a.save(path)
         except Exception as e:
-            lines.append("[附件] %s 沒有存成功（%s），網址：%s" % (name, type(e).__name__, a.url))
+            lines.append(toclaude.ATTACH_NOT_SAVED.format(name=name, error=type(e).__name__, url=a.url))
             continue
         if host and os.path.getsize(path) > REMOTE_MAX:
-            lines.append("[附件] %s 太大（超過 %dMB），沒有送到 %s；檔案在 %s 的 %s（要的話用 scp 從那台拿），網址：%s"
-                         % (name, REMOTE_MAX // (1024 * 1024), host, here, path, a.url))
+            lines.append(toclaude.ATTACH_TOO_BIG.format(name=name, mb=REMOTE_MAX // (1024 * 1024), host=host, here=here, path=path, url=a.url))
             continue
         if host:
             there, why = await send(host, message.channel.id, message.id, a.id, safe_name(name), path,
                                    safe_name(a.filename))
             if there is None:
-                lines.append("[附件] %s 沒有送到 %s（%s）；檔案在 %s 的 %s（要的話用 scp 從那台拿），網址：%s" % (name, host, why, here, path, a.url))
+                lines.append(toclaude.ATTACH_NOT_SENT.format(name=name, host=host, why=why, here=here, path=path, url=a.url))
                 continue
             path = there
-        lines.append("[附件] %s 已存到 %s（用 Read 工具開啟；圖片也可以直接看），網址：%s" % (name, path, a.url))
+        lines.append(toclaude.ATTACH_SAVED.format(name=name, path=path, url=a.url))
     return lines
 
 

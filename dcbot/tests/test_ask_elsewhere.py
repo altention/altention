@@ -195,7 +195,7 @@ class Bot(unittest.TestCase):
             said.append(text)
         asker = types.SimpleNamespace(audit=audit)
         asyncio.run(ask.Asker.elsewhere(asker, types.SimpleNamespace(name="secretary"), {"hook_event_name": "AskElsewhere"}))
-        self.assertEqual(said, [ask.ELSEWHERE_AUDIT % "secretary"])
+        self.assertEqual(said, [ask.elsewhere_audit("secretary")])
         self.assertNotIn("記憶", said[0], "neutral: a question of the conversation itself can come here too (written late)")
 
 

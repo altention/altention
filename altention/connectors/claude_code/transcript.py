@@ -7,6 +7,7 @@ import glob
 import datetime
 import json
 import os
+import re
 
 
 def content_of(row):
@@ -413,6 +414,13 @@ def turn_end(path, start, own=None):
 def context(path, tail_bytes=2 * 1024 * 1024):
     """[tokens in the context window now, model] from the last reply in a transcript, or None. Counted as
     Claude Code counts it for its status line: the request's input, cache reads and cache writes."""
+    last = last_reply(path, tail_bytes)
+    return last and last[:2]
+
+
+def last_reply(path, tail_bytes=2 * 1024 * 1024):
+    """[tokens, model, row] of the last reply of the main conversation that has a usage (context() and
+    turn_info() read the same row), or None."""
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -437,8 +445,38 @@ def context(path, tail_bytes=2 * 1024 * 1024):
                      if isinstance(u.get(k), (int, float)) and not isinstance(u.get(k), bool)
                      and u.get(k) == u.get(k) and abs(u.get(k)) != float("inf"))  # (a count that is no number: not counted)
         if tokens and not model.startswith("<"):  # "<synthetic>": a placeholder Claude Code writes itself
-            return [tokens, model]
+            return [tokens, model, d]
     return None
+
+
+SHORT_MODEL = re.compile(r"^claude-([a-z]+)-")  # claude-opus-5-5 -> opus (the family; any family, none listed)
+
+
+def short_model(model):
+    """The name people know a model by: claude-<family>-… -> <family>; anything else as it is."""
+    m = SHORT_MODEL.match(model or "")
+    return m.group(1) if m else model
+
+
+UNREAD = object()  # turn_info()'s `last` when the caller has not read the row already
+
+
+def turn_info(path, ev=None, tail_bytes=2 * 1024 * 1024, last=UNREAD):
+    """The turn's dc_turn_info (altention/connectors/__init__.py): the model of the last reply, and the reasoning
+    effort Claude Code says it used. Effort: the Stop hook's own effort.level (2.1.296 on), else the reply row's
+    perTurnEffort; neither: none. Only what is there, each a non-empty string; {} when nothing is. `last`:
+    last_reply()'s result when the caller has it already (the Stop hook reads the file once for both)."""
+    out = {}
+    last = last_reply(path, tail_bytes) if last is UNREAD else last
+    if last:
+        out["model_id"], out["model"] = last[1], short_model(last[1])
+    effort = (ev or {}).get("effort")
+    level = effort.get("level") if isinstance(effort, dict) else None
+    if not (isinstance(level, str) and level.strip()) and last:
+        level = last[2].get("perTurnEffort")
+    if isinstance(level, str) and level.strip():
+        out["reasoning"] = level.strip()
+    return {k: v for k, v in out.items() if isinstance(v, str) and v}
 
 
 def window(model):

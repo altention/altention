@@ -1,7 +1,8 @@
 """The checks ops/release.py adds before a release (instance docs/refactor/release-checklist.md, part A and E): the
 CHANGELOG's shape (A7), golden cases changed on purpose (A8), the whole test suite on the candidate's tree (A9), the
 version line (A10), every commit reviewed (A12), no conflict marker (A13), skill and agent files' heads (A14), every
-command in the guides (A15), the official plugins load (A16) and the checklist of the release (A17).
+command in the guides (A15), the official plugins load (A16), the checklist of the release (A17) and every earlier
+release in the history (A18).
 
 Each check takes what it needs and appends one line per reason to `said` (refused) or `notes` (only said), as the
 rest of release.py does; release.run() calls them. Nothing here pushes or changes a repository; the test run works in
@@ -75,7 +76,9 @@ def checklist_path(version):
 
 # The placeholders the template (release-checklist.md, section F) puts in a B line. Only these mean "not filled in":
 # a proof may well hold other <...> text, such as Discord's <@...> or <#...> (v0.5.4 B4).
-TEMPLATE_PLACEHOLDERS = ("<寫在這裡>", "<連結或 hash>")
+TEMPLATE_PLACEHOLDERS = ("<寫在這裡>", "<連結或 hash>", "<write here>", "<link or hash>")  # i18n: keep (the release
+# checklist is written by people from the template in instance docs; its keys in the language it was written in)
+PROOF = re.compile(r"(?:證明：|proof:)\s*(.*)$")  # i18n: keep (same: the checklist's own key, either language)
 
 
 def read_checklist(version):
@@ -100,7 +103,8 @@ def read_checklist(version):
         m = re.match(r"^-\s*\[([ xX])\]\s*(B[0-9]+)\b(.*)$", line.strip())
         if m and m.group(2) not in out["items"]:
             rest = m.group(3)
-            proof = rest.split("證明：", 1)[1].strip() if "證明：" in rest else ""
+            found = PROOF.search(rest)
+            proof = found.group(1).strip() if found else ""
             todo = any(x in rest for x in TEMPLATE_PLACEHOLDERS)
             out["items"][m.group(2)] = (m.group(1) in "xX", "" if todo else proof)
     return out
@@ -109,9 +113,9 @@ def read_checklist(version):
 def words(value):
     """The entries of a checklist line (comma, 、, or spaces between); none for 無 or nothing."""
     value = (value or "").strip()
-    if value in ("", "無", "none", "-"):
+    if value in ("", "無", "none", "-"):  # i18n: keep (the checklist file people write, zh-TW)
         return []
-    return [w for w in re.split(r"[\s,、，;；（）()]+", value) if w]
+    return [w for w in re.split(r"[\s,、，;；（）()]+", value) if w]  # i18n: keep (the checklist file, zh-TW)
 
 
 def hashes(value):
@@ -135,7 +139,7 @@ def checklist(record, commit, push, said):
         if (not ticked or not proof) and (push or b not in LATE):
             open_.append(b)
     if open_:
-        said.append(t("checklist_open", items="、".join(open_), path=record["path"]))
+        said.append(t("checklist_open", items=alt_text.items(open_), path=record["path"]))
 
 
 # ------------------------------------------------------------------------------------------- CHANGELOG (A7)
@@ -177,7 +181,7 @@ def changelog_shape(git, rev, version, last, push, said, notes, today=None):
                 zh_wrapped += 1
     missing = [x for x in ("For people", "For people (zh-TW)", "For agents") if x.lower() not in parts]
     if missing:
-        said.append(t("changelog_parts", version=version, parts="、".join(missing)))
+        said.append(t("changelog_parts", version=version, parts=alt_text.items(missing)))
     if zh > ZH_MOST:
         said.append(t("changelog_zh_many", version=version, n=zh, most=ZH_MOST))
     if zh_wrapped:
@@ -196,7 +200,7 @@ def changelog_shape(git, rev, version, last, push, said, notes, today=None):
             now = dict((n, (h, b)) for n, h, b in found)
             changed = [n for n, h, b in sections(old.stdout) if TAG.match("v" + n) and now.get(n) != (h, b)]
             if changed:
-                said.append(t("changelog_old_changed", tag=last, versions="、".join("v" + n for n in changed)))
+                said.append(t("changelog_old_changed", tag=last, versions=alt_text.items("v" + n for n in changed)))
 
 
 def local_today():
@@ -219,7 +223,7 @@ def golden(changed_cases, last, record, said):
     meant = set(words(record["golden_intended"])) if record else set()
     left = [c for c in changed_cases if c not in meant]
     if left:
-        said.append(t("golden_unmeant", tag=last, cases="、".join(left)))
+        said.append(t("golden_unmeant", tag=last, cases=alt_text.items(left)))
 
 
 # ------------------------------------------------------------------------------------------- version line (A10)
@@ -251,6 +255,26 @@ def version_line(git, commit, version, record, remote, said):
         said.append(t("line_not_on_branch", commit=commit[:12], branch=branch, remote=remote, tip=tip[:12]))
 
 
+def older_tags_missing(git, commit, version):
+    """C-209: the private vX.Y.Z tags before VERSION that are not in COMMIT's history, oldest first. last_tag() and
+    with it A7, A8 and A12 take the newest tag in the history as the last release, so a release branch that came back
+    into main without its tag (deploy.sh --commit makes a candidate with one parent: v0.7.2, 11-20) would make them
+    look back to the release before it."""
+    key = tag_key("v%s" % version)
+    if key is None:
+        return []
+    out = [tg for tg in git("tag", "-l", "v*").stdout.split()
+           if tag_key(tg) is not None and tag_key(tg) < key and git("merge-base", "--is-ancestor", tg, commit).returncode != 0]
+    return sorted(out, key=tag_key)
+
+
+def tags_in_history(git, commit, version, said):
+    """A18 (C-209): every earlier release is in COMMIT's history; refused with how to join one that is not."""
+    missing = older_tags_missing(git, commit, version)
+    if missing:
+        said.append(t("tags_not_in_history", commit=commit[:12], tags=", ".join(missing), tag=missing[-1]))
+
+
 # ------------------------------------------------------------------------------------------- reviewed (A12)
 SQUASHED = re.compile(r"^release: merge \S+ ([0-9a-f]{7,40})\b")  # a release merge's branch and hash, written by hand
 REVIEWED = re.compile(r"\(reviewed ([^)]*)\)")  # deploy_candidate.prepare(): "(reviewed h1, h2; h3 lint only)"
@@ -265,12 +289,38 @@ def named_reviewed(message):
     return out + ([m.group(1)] if m else [])
 
 
+def patch_id(git, a, b):
+    """`git patch-id --verbatim` of the diff from A to B, as deploy_candidate.patch_id() makes it; "" when there is
+    none, the diff cannot be read as text, or git is older than 2.40 (then only the tree counts). --verbatim, not
+    --stable: --stable ignores whitespace, indentation too, and in Python indentation is behaviour (#code-review)."""
+    try:
+        diff = git("diff", "--no-renames", "--binary", a, b, "--").stdout
+        if not diff:
+            return ""
+        p = git("patch-id", "--verbatim", inp=diff)
+    except (UnicodeError, ValueError):
+        return ""
+    out = p.stdout.split() if p.returncode == 0 else []
+    return out[0] if out else ""
+
+
+def same_change(git, commit, parent, reviewed_hash):
+    """C-208: COMMIT (one parent, PARENT) changes PARENT exactly as REVIEWED_HASH changes its merge-base with PARENT:
+    what deploy.sh --commit checks of its candidate when main moved after the review's base."""
+    base = git("merge-base", parent, reviewed_hash).stdout.strip()
+    if not base or base == git("rev-parse", "-q", "--verify", reviewed_hash + "^{commit}").stdout.strip():
+        return False
+    mine = patch_id(git, parent, commit)
+    return mine != "" and mine == patch_id(git, base, reviewed_hash)
+
+
 def reviewed(git, commit, last, record, said):
     """A12: every non-merge commit in LAST..COMMIT came in through one of L3's "release: merge" commits (it is in
     that merge's second parent and not in its first), or is one itself made by `deploy.sh --commit` (one parent, its
     tree the same as that of a hash its message names as reviewed: "(reviewed h1, h2; h3 lint only)", which
-    deploy_candidate.prepare() appends, or "release: merge <branch> <hash>": C-206); the others must be in the
-    checklist's reviewed_exceptions."""
+    deploy_candidate.prepare() appends, or "release: merge <branch> <hash>": C-206; or, when main had moved after
+    that hash's base, its change to its parent the same patch as that hash's to the base: C-208); the others must be
+    in the checklist's reviewed_exceptions."""
     if not last:
         return
     span = "%s..%s" % (last, commit)
@@ -285,20 +335,22 @@ def reviewed(git, commit, last, record, said):
         parents = parts[1].split()
         if len(parents) >= 2:
             covered.update(git("rev-list", parents[1], "--not", parents[0]).stdout.split())
-    for row in git("log", "--no-merges", "--format=%H%x01%T%x01%B%x00", span).stdout.split("\x00"):
+    for row in git("log", "--no-merges", "--format=%H%x01%T%x01%P%x01%B%x00", span).stdout.split("\x00"):
         parts = row.strip("\n").split("\x01")  # (the whole message: "(reviewed …)" may be on a line of its own)
-        if len(parts) != 3:
+        if len(parts) != 4:
             continue
-        for h in named_reviewed(parts[2]):
+        for h in named_reviewed(parts[3]):
             p = git("rev-parse", "-q", "--verify", "%s^{tree}" % h)
-            if p.returncode == 0 and p.stdout.strip() == parts[1]:
+            if p.returncode != 0:
+                continue
+            if p.stdout.strip() == parts[1] or (parts[2] and same_change(git, parts[0], parts[2], h)):
                 covered.add(parts[0])
                 break
     allowed = hashes(record["reviewed_exceptions"]) if record else []
     left = [c for c in commits if c not in covered and not any(len(a) >= 7 and c.startswith(a) for a in allowed)]
     if left:
         shown = ["%s %s" % (c[:12], git("log", "-1", "--format=%s", c).stdout.strip()[:60]) for c in left[:8]]
-        said.append(t("unreviewed", n=len(left), tag=last, commits="；".join(shown)))
+        said.append(t("unreviewed", n=len(left), tag=last, commits=alt_text.t("text.clause_sep").join(shown)))
 
 
 # ------------------------------------------------------------------------------------------- conflict markers (A13)
@@ -321,7 +373,7 @@ def markers(git, rev, said):
             continue  # a heading's underline
         found.append("%s:%s" % (parts[1], parts[2]))
     if found:
-        said.append(t("markers", n=len(found), where="、".join(found[:8])))
+        said.append(t("markers", n=len(found), where=alt_text.items(found[:8])))
 
 
 # ------------------------------------------------------------------------------------------- skill heads (A14)
@@ -491,13 +543,13 @@ def guides(git, rev, said):
     for word in sorted((bang or set()) | (slash or set())):
         for name, key in (("dcbot/GUIDE.md", "guide"), ("dcbot/docs/usage.md", "usage")):
             if docs[name] is not None and word not in exempt[key] and not mentioned(docs[name], word):
-                lacking.append("%s（%s）" % (word, os.path.basename(name)))
+                lacking.append(alt_text.t("release_gates.lacking_in", word=word, file=os.path.basename(name)))
     usage = docs["dcbot/docs/usage.md"]
     for word in sorted(sub or set()):
         if usage is not None and word not in exempt["usage"] and word not in usage:
-            lacking.append("%s（usage.md）" % word)
+            lacking.append(alt_text.t("release_gates.lacking_in_usage", word=word))
     if lacking:
-        said.append(t("guide_lacking", n=len(lacking), items="、".join(lacking), exempt=EXEMPT))
+        said.append(t("guide_lacking", n=len(lacking), items=alt_text.items(lacking), exempt=EXEMPT))
 
 
 # ------------------------------------------------------------------------------------------- official plugins (A16)
@@ -699,7 +751,7 @@ def tests(tree, root, base, said, notes, limit=SUITE_LIMIT):
     out_dir, again_dir = os.path.join(base, "out"), os.path.join(base, "again")
     os.makedirs(out_dir)
     os.makedirs(again_dir)
-    print(t("tests_running", names="、".join(n for n, *_r in todo), limit=limit // 60))
+    print(t("tests_running", names=alt_text.items(n for n, *_r in todo), limit=limit // 60))
     first = run_suites(todo, scratch_env(base), out_dir, limit)
     failed = [x for x in todo if not first[x[0]]]
     second = run_suites(failed, scratch_env(base), again_dir, limit) if failed else {}
@@ -707,7 +759,7 @@ def tests(tree, root, base, said, notes, limit=SUITE_LIMIT):
     for name, *_r in todo:
         line = "%s %s %s" % (name, "ok" if first[name] else "FAIL", summary(os.path.join(out_dir, name)))
         if name in second:
-            line += " ｜ " + t("tests_again", result="ok" if second[name] else "FAIL",
+            line += " ｜ " + t("tests_again", result="ok" if second[name] else "FAIL",  # i18n: keep (layout, not words)
                                summary=summary(os.path.join(again_dir, name)))
             if second[name]:
                 reran.append(name)
@@ -721,7 +773,7 @@ def tests(tree, root, base, said, notes, limit=SUITE_LIMIT):
         shutil.rmtree(kept, ignore_errors=True)
         shutil.copytree(out_dir, os.path.join(kept, "first"))
         shutil.copytree(again_dir, os.path.join(kept, "again"))
-        said.append(t("tests_failed", names="、".join(bad), kept=kept))
+        said.append(t("tests_failed", names=alt_text.items(bad), kept=kept))
         return False
     tmp = os.path.join(record_dir(), ".%s.json.tmp" % tree)
     with open(tmp, "w", encoding="utf-8") as f:

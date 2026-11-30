@@ -34,6 +34,7 @@ CALLS = {
     ("posts.py", "ch.edit(category="): "a channel moved to its category: not a message",
     ("posts.py", "ch.edit(topic="): "a channel's topic: not a message",
     ("agents.py", "thread.edit(name="): "a thread renamed (a thread is a channel): not a message",
+    ("categories.py", "cat.edit(name="): "a category renamed with the language (v0.8.0 C-117 4c): not a message",
     ("agents.py", "thread.edit(archived="): "a thread put away: not a message",
     ("archive.py", "cat.edit(position="): "the archive category moved: not a message",
     ("archive.py", "ch.edit(category="): "a channel moved into or out of the archive (with its topic): not a message",

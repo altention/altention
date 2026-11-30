@@ -1,0 +1,10 @@
+{
+ "sources.not_object": "not an object",
+ "sources.not_text": "{field} must be text",
+ "sources.too_long": "{field} is over {max_words:d} characters",
+ "sources.lang": "lang may only hold letters, digits, + and - (at most 20 characters)",
+ "sources.source_not_text": "source must be text",
+ "sources.source_too_big": "source is over {kb:d} KB",
+ "sources.unreadable": "cannot read {file} ({name})",
+ "sources.in_file": "{file}: {why}"
+}

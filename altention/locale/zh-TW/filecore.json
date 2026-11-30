@@ -1,0 +1,18 @@
+{
+ "filecore.not_regular": "不是一般的檔案",
+ "filecore.blocked_file_short": "這個檔案不能看",
+ "filecore.blocked_place": "這個位置不能看（放金鑰或 token 的地方）",
+ "filecore.folder_not_found": "找不到資料夾：{path}",
+ "filecore.cannot_read": "讀不了：{error}",
+ "filecore.blocked_file": "這個檔案不能看（金鑰或 token）",
+ "filecore.is_folder": "這是資料夾",
+ "filecore.offset_not_int": "offset 和 length 要是整數",
+ "filecore.offset_negative": "offset 和 length 不能是負的",
+ "filecore.changed_while_reading": "檔案在讀的途中被換掉或改了，請從頭再讀",
+ "filecore.too_big_size": "檔案太大（{size}），Discord 傳不了",
+ "filecore.too_big": "檔案太大，Discord 傳不了",
+ "filecore.file_not_found": "找不到檔案：{path}",
+ "filecore.not_regular_view": "這不是一般的檔案，不能看",
+ "filecore.unknown_op": "不認得的操作：{what}",
+ "filecore.went_wrong": "出錯了：{error}"
+}

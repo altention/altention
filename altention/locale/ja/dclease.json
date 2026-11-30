@@ -1,0 +1,19 @@
+{
+ "dclease.ssh_down": "sshが通りません",
+ "dclease.ssh_no_state": "sshは通りますが、見つかりません（{engine}/dcbot/stateがありません）",
+ "dclease.ssh_no_heartbeat": "sshは通りますが、ハートビートが読めません",
+ "dclease.ssh_heartbeat": "sshは通ります。ハートビートは{secs}秒前",
+ "dclease.ssh_restarting": "sshは通りますが、ボットが再起動を繰り返しています（プロセスはまだ{secs}秒しか動いていません）",
+ "dclease.own_message_gone": "このマシン自身のメッセージがなくなっています",
+ "dclease.bad_token": "ボットのtokenが正しくありません",
+ "dclease.no_permission": "権限がありません",
+ "dclease.no_channel": "チャンネルがありません",
+ "dclease.rate_limited": "Discordのレート制限",
+ "dclease.discord_down": "Discord側で問題が起きています",
+ "dclease.discord_error": "Discordがエラーを返しました（{code}）",
+ "dclease.timed_out": "時間切れ",
+ "dclease.network": "ネットワークにつながりません",
+ "dclease.program_error": "プログラムのエラー（{name}）",
+ "dclease.no_trouble": "問題はなくなりました",
+ "dclease.unknown_args": "dclease：{args}は認識できません（-hでヘルプ）"
+}

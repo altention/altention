@@ -12,7 +12,8 @@ Standard library only, Python 3.8 is enough: tools/dcremote imports it on the ot
   {"op": "find", "root", "query", "hidden"}   files and folders under root whose path matches the query, best first
   {"op": "resolve", "cwd", "paths"}           which of these paths (relative to cwd) exist: [[given, absolute, is folder]]
 Every result has "v" (V: the interface's version, dcremote.files in altention/interfaces.json; an engine of before C-90
-gives none, and reads no parts) and "error" when it failed. Secrets are never shown, not even their names (blocked()): nor anything
+gives none, and reads no parts) and "error" when it failed; since V 2 (C-117 2a) an error a program acts on also has
+"code": "file.not_found", "folder.not_found" or "file.too_big" (the words follow the installation's language). Secrets are never shown, not even their names (blocked()): nor anything
 under /proc, /sys or /dev (the environment and command line of every process of this user are read there, tokens
 among them; found by a review on 2026-10-21). Files are read only when they are regular files (open_regular()): no
 FIFO, device or socket, which could hang the read or never end.
@@ -24,9 +25,18 @@ import os
 import stat
 import subprocess
 
+try:
+    from . import wordscore
+except ImportError:  # loaded by its path on its own (files.guard, docs/plugins/interfaces.md): its sibling the same way
+    import importlib.util as _util
+    _spec = _util.spec_from_file_location("_filecore_wordscore", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                              "wordscore.py"))
+    wordscore = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(wordscore)
+
 RAW_MAX = 8 * 1024 * 1024
 PART_MAX = 512 * 1024  # bytes in one part of raw() (C-90): base64 over SSH and in JSON, a third more
-V = 1  # what every result says it is (dcremote.files)
+V = 2  # what every result says it is (dcremote.files); 2: "code" on the errors a program acts on (C-117 2a)
 FIND_LIMIT = 25
 WALK_LIMIT = 50000
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".cache", ".tox"}
@@ -81,13 +91,13 @@ def open_regular(path):
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise NotRegular("不是一般的檔案")
+            raise NotRegular(wordscore.t("filecore.not_regular"))
         try:
             there = os.readlink("/proc/self/fd/%d" % fd)
         except OSError:
             there = None  # no /proc (macOS): the check before the open stands
         if there is not None and blocked(there):
-            raise NotRegular("這個檔案不能看")
+            raise NotRegular(wordscore.t("filecore.blocked_file_short"))
         return os.fdopen(fd, "rb")
     except BaseException:
         os.close(fd)
@@ -135,13 +145,13 @@ def git_info(path):
 def list_dir(path, hidden=False):
     path = full(path)
     if blocked(path):
-        return {"error": "這個位置不能看（放金鑰或 token 的地方）"}
+        return {"error": wordscore.t("filecore.blocked_place")}
     if not os.path.isdir(path):
-        return {"error": "找不到資料夾：%s" % path}
+        return {"error": wordscore.t("filecore.folder_not_found", path=path), "code": "folder.not_found"}
     try:
         names = os.listdir(path)
     except OSError as e:
-        return {"error": "讀不了：%s" % e.strerror}
+        return {"error": wordscore.t("filecore.cannot_read", error=e.strerror)}
     entries = []
     for n in names:
         if n.startswith(".") and not hidden:
@@ -182,11 +192,11 @@ def kind_of(path):
 def read(path, start=1, count=60):
     path = full(path)
     if blocked(path):
-        return {"error": "這個檔案不能看（金鑰或 token）"}
+        return {"error": wordscore.t("filecore.blocked_file")}
     if os.path.isdir(path):
-        return {"error": "這是資料夾", "dir": True, "path": path}
+        return {"error": wordscore.t("filecore.is_folder"), "dir": True, "path": path}
     if not os.path.isfile(path):
-        return {"error": "找不到檔案：%s" % path if not os.path.exists(path) else "這不是一般的檔案，不能看"}
+        return missing(path)
     size = os.path.getsize(path)
     kind = kind_of(path)
     out = {"path": path, "home": home(), "size": size, "kind": kind}
@@ -202,7 +212,7 @@ def read(path, start=1, count=60):
                     total = None  # too big to count all of it
                     break
     except OSError as e:
-        return {"error": "讀不了：%s" % (e.strerror or e)}
+        return {"error": wordscore.t("filecore.cannot_read", error=e.strerror or e)}
     if total is not None and start > max(total, 1):  # past the end: show the last lines instead
         return read(path, max(1, total - count + 1), count)
     out.update({"start": start, "lines": lines, "total": total})
@@ -222,25 +232,25 @@ def raw_part(path, offset, length, same=None):
         offset = 0 if offset is None else int(offset)
         length = PART_MAX if length is None else int(length)
     except (TypeError, ValueError):
-        return {"error": "offset 和 length 要是整數"}
+        return {"error": wordscore.t("filecore.offset_not_int")}
     if offset < 0 or length < 0:
-        return {"error": "offset 和 length 不能是負的"}
+        return {"error": wordscore.t("filecore.offset_negative")}
     length = min(length, PART_MAX)
     path = full(path)
     if blocked(path):
-        return {"error": "這個檔案不能看（金鑰或 token）"}
+        return {"error": wordscore.t("filecore.blocked_file")}
     if not os.path.isfile(path):
-        return {"error": "找不到檔案：%s" % path if not os.path.exists(path) else "這不是一般的檔案，不能看"}
+        return missing(path)
     try:
         with open_regular(path) as f:
             fid, mtime, size = identity(os.fstat(f.fileno()))
             now = {"id": fid, "mtime": mtime, "size": size}
             if isinstance(same, dict) and any(same.get(k) != v for k, v in now.items()):
-                return dict(now, error="檔案在讀的途中被換掉或改了，請從頭再讀", changed=True)
+                return dict(now, error=wordscore.t("filecore.changed_while_reading"), changed=True)
             f.seek(offset)
             data = f.read(length)
     except OSError as e:
-        return {"error": "讀不了：%s" % (e.strerror or e)}
+        return {"error": wordscore.t("filecore.cannot_read", error=e.strerror or e)}
     return dict(now, path=path, name=os.path.basename(path), offset=offset, length=len(data),
                 end=offset + len(data) >= size, b64=base64.b64encode(data).decode())
 
@@ -248,19 +258,19 @@ def raw_part(path, offset, length, same=None):
 def raw(path):
     path = full(path)
     if blocked(path):
-        return {"error": "這個檔案不能看（金鑰或 token）"}
+        return {"error": wordscore.t("filecore.blocked_file")}
     if not os.path.isfile(path):
-        return {"error": "找不到檔案：%s" % path if not os.path.exists(path) else "這不是一般的檔案，不能看"}
+        return missing(path)
     size = os.path.getsize(path)
     if size > RAW_MAX:
-        return {"error": "檔案太大（%s），Discord 傳不了" % human(size), "size": size}
+        return {"error": wordscore.t("filecore.too_big_size", size=human(size)), "size": size, "code": "file.too_big"}
     try:
         with open_regular(path) as f:
             data = f.read(RAW_MAX + 1)
     except OSError as e:
-        return {"error": "讀不了：%s" % (e.strerror or e)}
+        return {"error": wordscore.t("filecore.cannot_read", error=e.strerror or e)}
     if len(data) > RAW_MAX:  # grown since it was measured
-        return {"error": "檔案太大，Discord 傳不了", "size": len(data)}
+        return {"error": wordscore.t("filecore.too_big"), "size": len(data), "code": "file.too_big"}
     return {"path": path, "name": os.path.basename(path), "size": len(data), "b64": base64.b64encode(data).decode()}
 
 
@@ -320,7 +330,7 @@ def score(path, tokens):
 def find(root, query, hidden=False):
     root = full(root)
     if blocked(root) or not os.path.isdir(root):
-        return {"error": "找不到資料夾：%s" % root}
+        return {"error": wordscore.t("filecore.folder_not_found", path=root), "code": "folder.not_found"}
     tokens = [t for t in (query or "").lower().split() if t]
     if not tokens:
         return {"root": root, "matches": []}
@@ -340,6 +350,13 @@ def resolve(cwd, paths):
         if os.path.exists(p) and not blocked(p):
             found.append([given, p, os.path.isdir(p)])
     return {"found": found}
+
+
+def missing(path):
+    """The error for a path that is not a regular file one can read: not there (coded), or something else."""
+    if not os.path.exists(path):
+        return {"error": wordscore.t("filecore.file_not_found", path=path), "code": "file.not_found"}
+    return {"error": wordscore.t("filecore.not_regular_view")}
 
 
 def human(n):
@@ -373,6 +390,6 @@ def _op(req):
             return find(req.get("root"), req.get("query"), req.get("hidden", False))
         if what == "resolve":
             return resolve(req.get("cwd"), req.get("paths"))
-        return {"error": "不認得的操作：%s" % what}
+        return {"error": wordscore.t("filecore.unknown_op", what=what)}
     except Exception as e:  # a browser click should answer, not crash
-        return {"error": "出錯了：%s" % e}
+        return {"error": wordscore.t("filecore.went_wrong", error=e)}

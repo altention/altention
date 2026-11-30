@@ -1,0 +1,21 @@
+{
+ "agents.agent_head": "🤖 **サブエージェント**{type_part} · {label}",
+ "agents.running": "\n⏳ 実行中です。経過はスレッドにあります",
+ "agents.secs": "{secs:.0f}秒",
+ "agents.failed_line": "\n❌ 失敗（{failed}） · ",
+ "agents.done_line": "\n✅ 完了 · ",
+ "agents.count": "{done:d}/{started:d}個のエージェントが完了",
+ "agents.count_failed": "、{failed:d}個失敗",
+ "agents.workflow_running": "{head}\n⏳ 実行中、{count}。経過はスレッドにあります",
+ "agents.workflow_done": "{head}\n✅ 完了 · {count} · {secs:.0f}秒",
+ "agents.title_sep": "：",
+ "agents.task": "**タスク**\n",
+ "agents.audit_failed": "#{channel}：サブエージェント{label} → 失敗（{what}）",
+ "agents.workflow_result": "{mark} **{label}**（{took}）\n{result}",
+ "agents.agent_result": "**{outcome}**（{took}）\n{result}",
+ "agents.cut_mark": " …（略）",
+ "agents.agent_type": "（{type}）",
+ "agents.no_result": "（テキストの結果なし）",
+ "agents.failed_word": "失敗",
+ "agents.result_word": "結果"
+}

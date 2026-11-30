@@ -1,0 +1,12 @@
+{
+ "deleting.a_program": "a program",
+ "deleting.audit_refused": "{head}: {bad} ({words})",
+ "deleting.discord_refused": "{status} {code}: {text}",
+ "deleting.file_row": "{name} ({size} bytes) {url}",
+ "deleting.bot_mark": " (bot)",
+ "deleting.notice_failed": "[altention dc post --delete] #{channel}: the 🗑️ line was not posted ({error})",
+ "deleting.notes": " ({notes})",
+ "deleting.summary": "{head}: {parts} ({words}; reason: {why})",
+ "deleting.not_deleted": "altention dc post --delete: nothing deleted: {why}",
+ "deleting.refused_item": "{mid}: {why}"
+}

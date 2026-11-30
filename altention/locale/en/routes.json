@@ -1,0 +1,10 @@
+{
+ "routes.whole_project": "📁 Whole project {name} ({n:d})",
+ "routes.pane_button": "{window} ({folder})",
+ "routes.none": "There is no Claude Code running in this machine's tmux.\nStart one in tmux first (for example `tmux new -s name`, then run `claude`) and it will show up here.",
+ "routes.attached_to": "  → attached to <#{to}>",
+ "routes.row": "`{i:d}` tmux `{window}` · `{folder}` · project {project}{attached}",
+ "routes.listing": "**Claude Code in tmux** (panes on other machines show the machine's name)\n{rows}\nPress a button below to attach: the bot opens a channel under that project's category. The buttons stop working after 15 minutes.\n-# You can also type: `!attach <number>`, `!attach project:<project name>`, `!attach all`",
+ "routes.topic_head": "Claude Code on {host}: tmux ",
+ "routes.topic_tail": ", {cwd}"
+}

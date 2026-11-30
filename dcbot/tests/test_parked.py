@@ -70,7 +70,7 @@ class Moved(StateFolder):
             self.assertEqual([k for k, _, _ in rows], ["ready", "input", "turn_end", "input", "progress", "session_changed", "turn_end", "agent_stop"])
             self.assertEqual([sid for _, _, sid in rows], [old] * 5 + [new] * 3, "the channel's conversation is the one it was moved to, from its start")
             self.assertEqual(rows[5][1], [], "the move itself says nothing in the channel")
-            self.assertEqual(rows[6][1], ["ANS-busy.\n-# Bash×1 · 0 秒"], "its reply, with the tool the turn ran before it was moved")
+            self.assertEqual(rows[6][1], ["ANS-busy.\n-# Bash×1 · 0 秒 · medium"], "its reply, with the tool the turn ran before it was moved (C-177: the payload's effort; no usage row, no model)")
             self.assertFalse(st.get("busy"), "and the turn is over: no end ever comes under the old id")
             self.assertEqual((shown, printed), ([], ""), "no history is posted for it, nothing is printed")
             self.assertIn(old, json.dumps(st), "the id it had can still be taken up")

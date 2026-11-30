@@ -34,6 +34,7 @@ import discord
 from altention.connectors.claude_code import hooks as cc_hooks, screen
 from . import blocked, config, deliver, masking, messages, tmuxio
 from .util import target
+from altention import text as alt_text
 
 WAIT_HOLD = 25 * 3600            # how long after the limit a channel counts as waiting (Claude Code: 24 h at most)
 LOOKS = (2, 5, 10, 15)           # seconds after the failed turn the screen is read, until the wait shows (manager
@@ -250,7 +251,7 @@ class Quota(object):
         why = str(ev.get("message") or "").strip()[:500]
         blocked.put(st, "usage_limit", b.get("machine") if b else None, detail=why)  # held up still: for the owner now
         view_ = discord.ui.View(timeout=None)
-        view_.add_item(discord.ui.Button(label="再試一次", custom_id="retry:%d" % ch.id, style=discord.ButtonStyle.primary))
+        view_.add_item(discord.ui.Button(label=alt_text.t("quota.button_retry"), custom_id="retry:%d" % ch.id, style=discord.ButtonStyle.primary))
         await deliver.deliver(ch, "%s\n%s" % (say("stopped", why="\n> " + why if why else ""), say("retry_note")), view=view_,
                               intent="status")
         view_.stop()

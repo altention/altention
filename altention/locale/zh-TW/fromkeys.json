@@ -1,0 +1,3 @@
+{
+ "fromkeys.turned": "[ledger] 寄件人改成固定的鍵：轉了 {turned:d} 則，留原樣 {left:d} 則（同名的頻道、找不到的名字、tmux 窗格號不轉；留原樣的不能再用 dcctl edit 改）"
+}

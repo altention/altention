@@ -123,12 +123,22 @@ class SharedList(Base):
         written, said = self.post({"channel": "made-since", "text": "x"})
         self.assertEqual(len(written), 1)
         self.assertEqual(self.gets(), 2)
-        with self.assertRaises(SystemExit) as e:
+        with self.assertRaises(SystemExit) as e, mock.patch("sys.stderr", io.StringIO()) as err:
             self.post({"channel": "no-such", "text": "x"})
-        self.assertIn("找不到頻道 #no-such", str(e.exception.code))
+        self.assertEqual(e.exception.code, self.d.NO_CHANNEL)  # (C-117 2a: 5, the words on stderr)
+        self.assertIn("找不到頻道 #no-such", err.getvalue())
         self.assertEqual(self.gets(), 3, "read again once, not more")
         self.post({"channel": "notes", "text": "x"})
         self.assertEqual(self.gets(), 3, "found in the file: no read")
+
+    def test_send_to_a_name_several_channels_have_is_1_not_5(self):
+        """#code-review of 1c70c575: as dc post, only no channel of that name is NO_CHANNEL."""
+        two = [chan(1, "a"), dict(chan(2, "a"), parent_id="8"), {"id": "8", "name": "y", "type": 4}]
+        for chans, code in ((two, 1), ([], self.d.NO_CHANNEL)):
+            with mock.patch.object(self.d, "listing_for", lambda ref, kind=None, chans=chans: chans), \
+                    self.assertRaises(SystemExit) as e, mock.patch("sys.stderr", io.StringIO()):
+                self.d.find("a", exit_code=self.d.NO_CHANNEL)
+            self.assertEqual(e.exception.code, code, chans)
 
     def test_an_id_not_in_the_cached_list_is_looked_for_in_a_fresh_one(self):
         self.d.channels()

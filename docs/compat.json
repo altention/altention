@@ -49,7 +49,7 @@
  },
  {
   "file": "dcbot/install.sh",
-  "text": "~/.config/dcbot/env 裡還有機器人設定的機器；0.x 期間都還讀，1.0 之前拿掉",
+  "text": "machines whose bot settings are still in ~/.config/dcbot/env; read throughout 0.x, taken out before 1.0",
   "status": "after-release",
   "why": "The bot's old settings file (~/.config/dcbot/env) is still read, and moved into the core's secrets and plugins.json when found (C-110); a new install writes only the new places and never has one."
  }

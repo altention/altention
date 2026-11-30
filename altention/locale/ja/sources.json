@@ -1,0 +1,10 @@
+{
+ "sources.not_object": "オブジェクトではありません",
+ "sources.not_text": "{field} は文字列でなければなりません",
+ "sources.too_long": "{field} が {max_words:d} 文字を超えています",
+ "sources.lang": "lang に使えるのは英数字と + と - だけです（最大 20 文字）",
+ "sources.source_not_text": "source は文字列でなければなりません",
+ "sources.source_too_big": "source が {kb:d} KB を超えています",
+ "sources.unreadable": "{file} が読めません（{name}）",
+ "sources.in_file": "{file}：{why}"
+}

@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "chatlog"))
 sys.path.insert(0, os.path.join(HERE, ".."))
 import chatlog as cl  # noqa: E402  (reuses transcript parsing helpers)
 from altention import background, config  # noqa: E402  (the instance, the machines)
+from altention import text as alt_text  # noqa: E402  (the reply language Claude is told; the plugin's words)
 
 DATA = os.environ.get("ALT_DATA") or os.path.join(os.environ.get("ALT_ROOT") or "~/altention", "data")  # {data} in plugin.json
 WORK = os.path.expanduser(os.environ.get("PROGRESS_WORK") or DATA)
@@ -47,6 +48,20 @@ MISC = "_misc"
 # sessions started by programs (claude -p / Agent SDK), not by the user at a terminal
 SKIP_ENTRYPOINTS = set(os.environ.get("PROGRESS_SKIP_ENTRYPOINTS", "sdk-cli,sdk-py,sdk-ts").split(","))
 TZ = cl.TZ
+WORDS = []  # the plugin's own table of words (progress/locale/<language>.json; C-117 1c), read once
+
+
+def words(key, **fields):
+    """Words for people (README, STATUS.md, the log, errors) in the installation's language."""
+    if not WORDS:
+        WORDS.append(alt_text.for_plugin("progress", HERE))
+    return WORDS[0].t(key, **fields)
+
+
+def for_claude(said):
+    """What Claude is told (in English, i18n 4d), its {language} the language it writes in: the installation's.
+    A plain replace, not format(): a prompt the owner edited in the progress repo may hold other braces."""
+    return said.replace("{language}", alt_text.for_claude())
 
 
 # ---------------------------------------------------------------- where the repos are
@@ -147,9 +162,12 @@ def slug(s):
     return s[:40] or "project"
 
 
-def clip(text, n):
+CUT = " …(cut)"  # where Claude's digest was cut (words for Claude: English, i18n 4d)
+
+
+def clip(text, n, cut=CUT):
     text = text or ""
-    return text if len(text) <= n else text[:n] + " …(截斷)"
+    return text if len(text) <= n else text[:n] + cut
 
 
 def bullets(items):
@@ -158,54 +176,36 @@ def bullets(items):
 
 # ---------------------------------------------------------------- repos
 
-PROGRESS_README = """# 專案進度
+# What the two Claudes are told (v0.8.0 C-117 4d: in English whatever the installation's language, {language} the
+# language they write in; each line says what the zh-TW line it replaces said). Seeded into the progress repo's
+# prompts/ once and read from there (the owner may edit it): for_claude() fills {language} at each call.
+SUMMARIZE_PROMPT = """You are the user's "Progress" agent. The user works with Claude Code on several machines and several projects at the same time; you keep track of each project's progress.
 
-由「進度」agent 自動維護的專案進度紀錄。它每 10 分鐘讀一次%s，
-把每個 session 的進展歸到對應的專案。
+You receive:
+1. The list of known projects (id, name, description, latest state)
+2. A session's basic facts (machine, working directory, git remote) and the "project the rules gave" (if any)
+3. What is new in this session since it was last processed (a digest of user messages, Claude replies and tool calls)
 
-- [`STATUS.md`](STATUS.md)：所有專案的最新狀態（每次更新都會重新產生，舊版在 git 歷史裡）
-- `projects/<專案>/STATUS.md`：單一專案的最新進展
-- `projects/<專案>/log/<年-月>.md`：進度日誌，只追加不修改
-- `projects/<專案>/project.json`：專案身分（git remote、各機器上的路徑、別名）。**歸類錯了就改這裡**，之後會照著做
-- `sessions/<年-月>.jsonl`：每個 session 被歸到哪個專案、怎麼判斷的
-- `prompts/`：提示詞和教訓（`lessons.md` 可以直接寫給它看的規則）
+What you do:
+- Decide which project this content belongs to. When the rules gave a project, use it unless the content is clearly work on another project. One piece of content can be split across several projects.
+- A "project" is something long-lived: a codebase (usually one git repo or the top-level folder of the working directory), a course, a line of research.
+  **Do not name a project after the task at hand**; use the name of the repo, folder or course (for example, when the working directory is `.../game-solver`, the project is `game-solver`, not "architecture preview page").
+- Learning, asking questions and reading code in a project's folder also count as that project's progress (for example "understood the design of X"); do not file it under `_misc` just because nothing was produced.
+- When no project fits: if it is work that will go on, make a new project (a short English id, for example `project-web`); only one-off questions, chat and lookups done in a home folder or a temporary folder go under `_misc`.
+- Write one progress entry for each project: only **what actually happened** (what was finished, what is in progress, where it is stuck, what was decided, the next step). No filler; do not write "discussed X" as "finished X".
+- If the content holds a "progress report" the user wrote with /report (marked `<!-- progress-report -->`), go by it: it is the session's formal report on its own work.
+- Always write in {language}, concisely. At most 5 items in each list, one sentence each. An empty array when there are none.
 """
 
-SUMMARIZE_PROMPT = """你是使用者的「進度」agent。使用者同時在多台機器、多個專案上用 Claude Code 工作，你負責追蹤每個專案的進度。
+STATUS_PROMPT = """You are the user's "Progress" agent, keeping one project's "latest progress".
 
-你會收到：
-1. 目前已知的專案清單（id、名稱、說明、最新狀態）
-2. 一個 session 的基本資料（機器、工作目錄、git remote）與「規則判斷的專案」（若有）
-3. 這個 session 自上次處理後的新內容（使用者訊息、Claude 回覆、工具呼叫的摘要）
-
-你要做的：
-- 判斷這段內容屬於哪個專案。規則判斷有結果時，除非內容明顯在做別的專案，否則照用。一段內容可以拆給多個專案。
-- 「專案」是長期存在的東西：一個 codebase（通常對應一個 git repo 或工作目錄的頂層資料夾）、一門課、一條研究主線。
-  **不要用當下這個任務來命名專案**，要用 repo／資料夾／課程的名字（例如工作目錄是 `.../game-solver`，專案就是 `game-solver`，不是「架構預覽網頁」）。
-- 在專案目錄裡做的學習、提問、讀程式碼，也算這個專案的進度（例如「理解了 X 的設計」），不要因為沒有產出就歸到 `_misc`。
-- 沒有對應的專案時：如果是會持續做的工作，建立新專案（簡短的英文 id，例如 `project-web`）；只有在家目錄、暫存目錄做的一次性問答、閒聊、查資料，才歸到 `_misc`。
-- 為每個專案寫一筆進度紀錄：只寫**實際發生的事**（完成了什麼、正在做什麼、卡在哪、做了什麼決定、下一步）。不要寫空話，不要把「討論了 X」寫成「完成了 X」。
-- 如果內容裡有使用者用 /report 寫的「進度匯報」（標記 `<!-- progress-report -->`），以它為準，它是 session 對自己工作的正式回報。
-- 一律用繁體中文，簡潔。每個清單最多 5 項，每項一句話。沒有就給空陣列。
+You receive: the project's description, its previous state, and its recent progress log (newest first). Produce this project's state **now**:
+- state: active (worked on recently), blocked (stuck, waiting for something), paused (not touched for a while), done (finished)
+- headline: one sentence on what is being done now and how far it has got
+- current / recent_done / blockers / decisions / next: at most 5 items each, one sentence each
+- Go by the newest log entries; remove blockers and to-dos that are done or no longer hold, do not let them pile up
+- Always write in {language}, concisely, no filler
 """
-
-STATUS_PROMPT = """你是使用者的「進度」agent，負責維護一個專案的「最新進展」。
-
-你會收到：專案說明、上一版的狀態、以及最近的進度日誌（由新到舊）。請產生這個專案**現在**的狀態：
-- state：active（最近有在做）、blocked（卡住，等某件事）、paused（一陣子沒動）、done（已完成）
-- headline：一句話說明現在在做什麼、做到哪
-- current / recent_done / blockers / decisions / next：各最多 5 項，每項一句話
-- 以最新的日誌為準；已經完成或不再成立的阻礙、待辦要移除，不要無限累積
-- 一律用繁體中文，簡潔，不寫空話
-"""
-
-LESSONS_SEED = """# 進度的教訓與規則
-
-「進度」agent 每次工作前都會讀這份檔案。使用者可以直接在這裡寫規則，例如：
-- 「solver 和 solver-web 是同一個專案」
-- 「網站的維運工作歸在 website，不要另開專案」
-"""
-
 
 class NoLogsYet(Exception):
     """chatlog's folder here has no conversation in it yet (a new install): nothing to do this round."""
@@ -220,8 +220,7 @@ def logs_source():
         return remote
     here = cl.REPO
     if not os.path.isdir(os.path.join(here, ".git")):
-        raise SystemExit("這台沒有對話紀錄（%s 不是對話紀錄的資料夾），也沒有設對話紀錄的遠端 repo。進度要跟對話紀錄在同一台機器上；"
-                         "不在同一台的話，在實例的 plugins.json 設 sync.dirs.chatlog.remote（對話紀錄 repo 的位址）" % here)
+        raise SystemExit(words("progress.no_records_here", here=here))
     if git(here, "rev-parse", "-q", "--verify", "main^{commit}").returncode != 0:
         raise NoLogsYet()
     return here
@@ -290,16 +289,17 @@ def ensure_repos():
     if origin_of(PROGRESS) and git(PROGRESS, "rev-parse", "-q", "--verify", "@{u}").returncode == 0:
         git(PROGRESS, "pull", "-q", "--rebase", "--autostash")
     web = logs_web()
-    seeds = [("README.md", PROGRESS_README % (" [對話紀錄](%s)" % web.split("/tree/")[0].rstrip("/") if web else "對話紀錄")), ("prompts/summarize.md", SUMMARIZE_PROMPT),
-             ("prompts/status.md", STATUS_PROMPT), ("prompts/lessons.md", LESSONS_SEED)]
+    records = words("progress.records_link", url=web.split("/tree/")[0].rstrip("/")) if web else words("progress.records")
+    seeds = [("README.md", words("progress.readme", records=records)), ("prompts/summarize.md", SUMMARIZE_PROMPT),
+             ("prompts/status.md", STATUS_PROMPT), ("prompts/lessons.md", words("progress.lessons_seed"))]
     for rel, text in seeds:
         if not os.path.exists(os.path.join(PROGRESS, rel)):
             write(os.path.join(PROGRESS, rel), text)
     if not os.path.exists(os.path.join(PROGRESS, "STATUS.md")):
-        write_root_status({}, "正在整理所有過去的對話，完成後這裡會列出每個專案的最新狀態。")
+        write_root_status({}, words("progress.sorting_all"))
     misc = os.path.join(PROGRESS, "projects", MISC, "project.json")
     if not os.path.exists(misc):
-        write_json(misc, {"id": MISC, "name": "雜項", "description": "一次性的問答、查資料、閒聊，不屬於任何持續進行的專案",
+        write_json(misc, {"id": MISC, "name": words("progress.misc_name"), "description": words("progress.misc_description"),
                           "remotes": [], "paths": [], "created": now_utc().isoformat(timespec="seconds")})
 
 
@@ -456,7 +456,7 @@ def load_raw(d):
     """A session's records, its raw file in segments or not (chatlog.load_raw); a missing or wrong segment is said."""
     recs, problems = cl.load_raw(d)
     if problems:
-        log("raw of %s not whole: %s" % (os.path.relpath(d, LOGS), "；".join(problems)))
+        log("raw of %s not whole: %s" % (os.path.relpath(d, LOGS), words("progress.problems_sep").join(problems)))
     return recs
 
 
@@ -477,7 +477,7 @@ def record_lines(r):
         u = cl.user_text_of(r)
         if u:
             n_user += 1
-            lines.append("[使用者 %s] %s" % (ts, clip(u, 2000)))
+            lines.append("[user %s] %s" % (ts, clip(u, 2000)))
     elif t == "assistant":
         for text in assistant_texts(r):
             n_ai += 1
@@ -485,7 +485,7 @@ def record_lines(r):
             lines.append("[Claude] %s" % (text if MARKER in text else clip(text, 1500)))
         for blk in (r.get("message") or {}).get("content") or []:
             if isinstance(blk, dict) and blk.get("type") == "tool_use":
-                lines.append("[工具] %s" % cl.tool_hint(blk.get("name", "?"), blk.get("input") or {}))
+                lines.append("[tool] %s" % cl.tool_hint(blk.get("name", "?"), blk.get("input") or {}))
     return lines, n_user, n_ai, report
 
 
@@ -500,7 +500,7 @@ def build_digest(recs, a, b):
     text = "\n".join(lines)
     if len(text) > DIGEST_MAX:  # only when a single turn is enormous; segments are normally far smaller
         head, tail = text[:8000], text[-(DIGEST_MAX - 8000):]
-        text = "%s\n…（中間省略 %d 字）…\n%s" % (head, len(text) - DIGEST_MAX, tail)
+        text = "%s\n…(%d characters left out)…\n%s" % (head, len(text) - DIGEST_MAX, tail)
     return text, n_user, n_ai, report
 
 
@@ -566,8 +566,11 @@ STATUS_SCHEMA = {
                    "decisions": LIST, "next": LIST}}
 
 
-RECON_HINT = ("這段內容是從刪除前的殘留資料重建的：只有使用者打的字、貼上的內容、背景任務片段、同時段的 git commit，"
-              "**沒有 AI 的回覆**。請從使用者的問題和 commit 推測做了什麼，不確定的寫成「可能」，不要編造結果。")
+RECON_HINT = ("This content was rebuilt from what was left before deletion: only what the user typed, pasted content, "
+              "fragments of background tasks and git commits from the same time, **no AI replies**. Infer what was done "
+              "from the user's questions and the commits, write what is uncertain as \"possibly\", and do not make up results.")
+LANGUAGE_LINE = "\n## Language\nWrite every text field in {language}.\n"  # also when prompts/ holds an older prompt
+# that names another language (one seeded before the installation's language changed)
 
 
 def summarize_session(meta, rel, digest, report, rule_pid, rule_how, projects, recon=False):
@@ -577,10 +580,11 @@ def summarize_session(meta, rel, digest, report, rule_pid, rule_how, projects, r
             "rule_project": rule_pid, "rule_method": rule_how, "contains_explicit_report": report}
     if recon:
         info["note"] = RECON_HINT
-    prompt = "## 規則與教訓\n%s\n\n## 已知專案\n%s\n\n## Session 資料\n%s\n\n## 新內容\n%s\n" % (
+    prompt = "## Rules and lessons\n%s\n\n## Known projects\n%s\n\n## Session facts\n%s\n\n## New content\n%s\n" % (
         lessons, json.dumps(project_brief(projects), ensure_ascii=False, indent=1),
         json.dumps(info, ensure_ascii=False, indent=1), digest)
-    return ask(read(os.path.join(PROGRESS, "prompts", "summarize.md")) or SUMMARIZE_PROMPT, prompt, SUMMARY_SCHEMA, MODEL)
+    system = read(os.path.join(PROGRESS, "prompts", "summarize.md")) or SUMMARIZE_PROMPT
+    return ask(for_claude(system), prompt + for_claude(LANGUAGE_LINE), SUMMARY_SCHEMA, MODEL)
 
 
 def write_entry(pid, meta, rels, e, tag, when):
@@ -589,8 +593,8 @@ def write_entry(pid, meta, rels, e, tag, when):
     links = " ".join(("[%s](%s%s)" % (os.path.basename(r)[-8:], web, r)) if web else "`%s`" % r for r in rels)
     head = "### %s · %s · %s%s" % (loc.strftime("%Y-%m-%d %H:%M"), meta.get("host"), links, (" · " + tag) if tag else "")
     parts = [head, "", e.get("summary", "").strip(), ""]
-    for label, key in (("完成", "done"), ("進行中", "in_progress"), ("卡住", "blockers"),
-                       ("決定", "decisions"), ("下一步", "next")):
+    for label, key in ((words("progress.log_done"), "done"), (words("progress.log_in_progress"), "in_progress"), (words("progress.log_blockers"), "blockers"),
+                       (words("progress.log_decisions"), "decisions"), (words("progress.next"), "next")):
         if e.get(key):
             parts.append("**%s**\n%s\n" % (label, bullets(e[key])))
     append(os.path.join(PROGRESS, "projects", pid, "log", loc.strftime("%Y-%m") + ".md"), "\n".join(parts) + "\n")
@@ -598,7 +602,11 @@ def write_entry(pid, meta, rels, e, tag, when):
 
 # ---------------------------------------------------------------- status
 
-STATE_LABEL = {"active": "進行中", "blocked": "卡住", "paused": "暫停", "done": "完成"}
+STATES = ("active", "blocked", "paused", "done")  # STATUS_SCHEMA's; each one's words: progress.state_<state>
+
+
+def state_label(state, default):
+    return words("progress.state_" + state) if state in STATES else default
 
 
 def recent_log(pid, limit=15000):
@@ -613,25 +621,25 @@ def recent_log(pid, limit=15000):
 
 def update_status(pid, project):
     prev = read_json(os.path.join(PROGRESS, "projects", pid, "status.json"), {})
-    prompt = "今天是 %s；這個專案最近一次活動是 %s（超過兩週沒動通常算 paused）。\n\n## 專案\n%s\n\n## 上一版狀態\n%s\n\n## 最近的進度日誌\n%s\n" % (
+    prompt = ("Today is %s; this project's last activity was %s (more than two weeks without any usually counts as paused)."
+              "\n\n## Project\n%s\n\n## Previous state\n%s\n\n## Recent progress log\n%s\n") % (
         datetime.now(TZ).strftime("%Y-%m-%d"), (prev.get("meta") or {}).get("last_activity_local", "?"),
         json.dumps({k: project.get(k) for k in ("id", "name", "description")}, ensure_ascii=False),
-        json.dumps({k: v for k, v in prev.items() if k != "meta"}, ensure_ascii=False, indent=1) if prev else "（無）",
+        json.dumps({k: v for k, v in prev.items() if k != "meta"}, ensure_ascii=False, indent=1) if prev else "(none)",
         recent_log(pid))
-    st, cost = ask(read(os.path.join(PROGRESS, "prompts", "status.md")) or STATUS_PROMPT, prompt, STATUS_SCHEMA, STATUS_MODEL)
+    system = read(os.path.join(PROGRESS, "prompts", "status.md")) or STATUS_PROMPT
+    st, cost = ask(for_claude(system), prompt + for_claude(LANGUAGE_LINE), STATUS_SCHEMA, STATUS_MODEL)
     st["meta"] = dict(prev.get("meta", {}), updated=now_utc().isoformat(timespec="seconds"))
     write_json(os.path.join(PROGRESS, "projects", pid, "status.json"), st)
     m = st["meta"]
-    md = ["# %s — 最新進展" % project.get("name", pid), "",
-          "**狀態**：%s · **最近活動**：%s · %s" % (STATE_LABEL.get(st["state"], st["state"]),
-                                               m.get("last_activity_local", "?"), ", ".join(m.get("hosts", []))),
+    md = [words("progress.status_title", name=project.get("name", pid)), "",
+          words("progress.status_line", state=state_label(st["state"], st["state"]), last=m.get("last_activity_local", "?"), hosts=", ".join(m.get("hosts", []))),
           "", "> %s" % st["headline"], ""]
-    for label, key in (("目前在做", "current"), ("最近完成", "recent_done"), ("卡住／待決定", "blockers"),
-                       ("已做的決定", "decisions"), ("下一步", "next")):
+    for label, key in ((words("progress.status_current"), "current"), (words("progress.status_recent_done"), "recent_done"), (words("progress.status_blockers"), "blockers"),
+                       (words("progress.status_decisions"), "decisions"), (words("progress.next"), "next")):
         if st.get(key):
             md += ["## %s" % label, bullets(st[key]), ""]
-    md += ["---", "完整紀錄：[`log/`](log/) · 專案身分：[`project.json`](project.json) · 更新於 %s" %
-           cl.fmt_local(cl.parse_ts(m["updated"]))]
+    md += ["---", words("progress.status_footer", updated=cl.fmt_local(cl.parse_ts(m["updated"])))]
     write(os.path.join(PROGRESS, "projects", pid, "STATUS.md"), "\n".join(md) + "\n")
     return cost
 
@@ -657,19 +665,19 @@ def write_root_status(projects, note=""):
         rows.append((st.get("meta", {}).get("last_activity_local") or last, pid, p, st, n))
     rows.sort(key=lambda r: (r[1] == MISC, "" if r[1] == MISC else r[0]), reverse=False)
     rows = sorted([r for r in rows if r[1] != MISC], key=lambda r: r[0], reverse=True) + [r for r in rows if r[1] == MISC]
-    md = ["# 所有專案的最新狀態", "", "「進度」自動產生，更新於 %s。依最近活動排序。" % datetime.now(TZ).strftime("%Y-%m-%d %H:%M"), ""]
+    md = [words("progress.root_title"), "", words("progress.root_made", updated=datetime.now(TZ).strftime("%Y-%m-%d %H:%M")), ""]
     if note:
         md += ["> " + note, ""]
-    md += ["| 專案 | 狀態 | 現在 | 最近活動 | 紀錄數 | 機器 |", "|---|---|---|---|---|---|"]
+    md += [words("progress.root_header"), "|---|---|---|---|---|---|"]
     for last, pid, p, st, n in rows:
         m = st.get("meta", {})
         status_link = "projects/%s/STATUS.md" % pid if os.path.exists(os.path.join(PROGRESS, "projects", pid, "STATUS.md")) \
             else "projects/%s/log/" % pid
         md.append("| [%s](%s) | %s | %s | %s | %d | %s |" % (
-            p.get("name", pid), status_link, STATE_LABEL.get(st.get("state"), "整理中") if st.get("state") else "整理中",
+            p.get("name", pid), status_link, state_label(st.get("state"), words("progress.state_sorting")) if st.get("state") else words("progress.state_sorting"),
             (st.get("headline") or "").replace("|", "\\|"), (last or "")[:16], n, ", ".join(m.get("hosts", []))))
     if not rows:
-        md.append("| （正在整理，稍後會出現） | | | | | |")
+        md.append(words("progress.root_empty"))
     write(os.path.join(PROGRESS, "STATUS.md"), "\n".join(md) + "\n")
 
 
@@ -716,10 +724,22 @@ def checkpoint(touched, projects, cursors, cursors_path, done_n, refresh=True, n
 
 
 def recon_digest(d):
-    """Body of a reconstructed session page, without the boilerplate note and metadata table."""
-    lines = [l for l in read(os.path.join(d, "README.md")).splitlines()
-             if not l.startswith(("> ", "| 欄位", "|---|---|\n")) and not re.match(r"^\| (主機|使用者|工作目錄|Git|時間|使用者訊息|同時段 commit|資料來源|Session) \|", l)]
-    return "\n".join(lines)
+    """Body of a reconstructed session page, without the boilerplate note (its "> " lines) and the metadata table
+    (the page's first table: a "|" line, then "|---"), told by their shape, never their words (i18n 2b: chatlog's
+    field names in any language, pages of before included); later tables (the commits) stay."""
+    lines, out, table_seen, i = read(os.path.join(d, "README.md")).splitlines(), [], False, 0
+    while i < len(lines):
+        if lines[i].startswith("> "):
+            i += 1
+            continue
+        if not table_seen and lines[i].startswith("|") and i + 1 < len(lines) and lines[i + 1].startswith("|---"):
+            table_seen, i = True, i + 2
+            while i < len(lines) and lines[i].startswith("|"):
+                i += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
 
 
 def build_work(cursors, projects, now, backfill):
@@ -771,7 +791,7 @@ def build_work(cursors, projects, now, backfill):
         items.sort(key=lambda x: x[4] or now)
         batch, size = [], 0
         for it in items + [None]:
-            text = None if it is None else "#### session %s：%s\n%s" % (
+            text = None if it is None else "#### session %s: %s\n%s" % (
                 it[1]["session_id"][:8], it[1].get("title", ""), recon_digest(it[0]))
             if batch and (it is None or size + len(text) > SEG_MAX):
                 when = batch[-1][4] or now
@@ -837,7 +857,7 @@ def run(dry=False, max_n=MAX_PER_RUN, backfill=False):
             continue
         calls += 1
         cost += c
-        tag = "推測（只有使用者訊息）" if kind == "recon" else ("主動匯報" if w.get("report") else "")
+        tag = words("progress.tag_guessed") if kind == "recon" else (words("progress.tag_report") if w.get("report") else "")
         entries = out.get("entries", [])
         pids = [resolve_project(e.get("project"), projects) for e in entries]
         solo = len(set(p for p in pids if p != MISC)) == 1
@@ -867,7 +887,7 @@ def run(dry=False, max_n=MAX_PER_RUN, backfill=False):
             for k2, end2 in zip(w["keys"], w["ends"]):
                 cursors[k2] = {"n": 0, "end": end2, "recon": True}
         if calls % CHECKPOINT == 0:  # publish progress as we go
-            note = "整理過去的對話中：%d / %d" % (calls, total) if backfill else ""
+            note = words("progress.sorting_past", calls=calls, total=total) if backfill else ""
             c2, e2 = checkpoint(touched, projects, cursors, cursors_path, calls, refresh=not backfill, note=note)
             cost += c2
             errors += e2
@@ -902,7 +922,7 @@ def run_noted(dry=False, max_n=MAX_PER_RUN, backfill=False):
         why = str(e.code if isinstance(e, SystemExit) else e) or type(e).__name__
         st = read_json(path, {})
         st["last_failed"] = {"at": datetime.now(TZ).isoformat(timespec="seconds"),
-                             "why": clip(why.strip().splitlines()[-1] if why.strip() else why, 300)}
+                             "why": clip(why.strip().splitlines()[-1] if why.strip() else why, 300, words("progress.cut"))}
         write_json(path, st)
         raise
     st = read_json(path, {})

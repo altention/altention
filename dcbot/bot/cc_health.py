@@ -28,6 +28,7 @@ import os
 import time
 
 from . import config
+from altention import text as alt_text
 
 MODE_OF = {1: "tmux", 2: "print", 3: "text"}
 
@@ -207,7 +208,7 @@ def busy_machine():
                 if line.startswith("MemAvailable:"):
                     kb = int(line.split()[1])
                     if kb * 1024 < MEM_FLOOR:
-                        return "可用記憶體 %.1f GB" % (kb / 1024.0 ** 2)
+                        return alt_text.t("cc_health.memory_free", gb=kb / 1024.0 ** 2)
         load = os.getloadavg()[0]
         if load > 2 * (os.cpu_count() or 1):
             return "load %.1f" % load
@@ -220,10 +221,10 @@ def not_the_version(text="", signal=""):
     """Why a failure is none of the version's: Claude Code's words above in the last rows of its screen or stderr
     (tail()), a SIGKILL (the kernel's OOM killer, or someone), or a machine too busy. None when nothing says so."""
     if str(signal) == "9":
-        return "被訊號 9 結束（記憶體不足？）"
+        return alt_text.t("cc_health.killed_9")
     found = NOT_THE_VERSION.search(tail(text))
     if found:
-        return "畫面寫著「%s」" % found.group(0)
+        return alt_text.t("cc_health.screen_says", words=found.group(0))
     return busy_machine()
 
 
@@ -355,9 +356,9 @@ def keep_copy(version, source):
     try:
         free = shutil.disk_usage(config.STATE).free
     except OSError as e:
-        return "讀不到磁碟空間（%s）" % e
+        return alt_text.t("cc_health.disk_unreadable", error=e)
     if free < KEEP_FLOOR:
-        return "磁碟剩不到 1 GB"
+        return alt_text.t("cc_health.disk_low")
     os.makedirs(keep_dir(), exist_ok=True)
     final = os.path.join(keep_dir(), version)
     tmp = "%s.tmp.%d" % (final, os.getpid())
@@ -368,14 +369,14 @@ def keep_copy(version, source):
         os.chmod(tmp, 0o755)
         if os.path.getsize(tmp) != size or sha256(tmp) != digest or sha256(real) != digest:
             os.remove(tmp)
-            return "複製出來的跟原本的不一樣"
+            return alt_text.t("cc_health.copy_differs")
         os.replace(tmp, final)
     except OSError as e:
         try:
             os.remove(tmp)
         except OSError:
             pass
-        return "複製失敗（%s）" % e
+        return alt_text.t("cc_health.copy_failed", error=e)
     return final, size, digest
 
 

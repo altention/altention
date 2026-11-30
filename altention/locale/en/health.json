@@ -1,0 +1,5 @@
+{
+ "health.none": "No healthchecks URL is set: outside notifications are off",
+ "health.ok": "The healthchecks URL is set: pinged every 5 minutes while the bot runs",
+ "health.refused": "The healthchecks URL is not https, so it is never pinged: copy the URL starting with https://hc-ping.com/ from healthchecks.io and save it again"
+}

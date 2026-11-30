@@ -58,6 +58,28 @@ def _host():
 
 
 HOST = _host()
+
+
+WORDS = []  # the plugin's own table of words (chatlog/locale/<language>.json; C-117 1c), read once
+
+
+def say(key, **fields):
+    """The words of key in the installation's language. The engine's shared code is loaded here, at the first words
+    said, not at the top: the hook (cmd_hook) says nothing and must run where the engine cannot be loaded."""
+    if not WORDS:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from altention import text as alt_text
+        WORDS.append(alt_text.for_plugin("chatlog", os.path.dirname(os.path.abspath(__file__))))
+    return WORDS[0].t(key, **fields)
+
+
+def __getattr__(name):
+    """RECON_NOTE and REPO_README were constants (the words now looked up when used); kept for who reads them."""
+    if name == "RECON_NOTE":
+        return recon_note()
+    if name == "REPO_README":
+        return repo_readme()
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 TZ_HOURS = float(os.environ.get("CHATLOG_TZ_OFFSET") or time.localtime().tm_gmtoff / 3600)  # else this machine's
 TZ = timezone(timedelta(hours=TZ_HOURS))
 TZ_LABEL = "UTC%+g" % TZ_HOURS
@@ -153,7 +175,7 @@ _redact = None
 def clip(text, n):
     if len(text) <= n:
         return text
-    return text[:n] + "\n…（已截斷，原長 %d 字元）" % len(text)
+    return text[:n] + say("chatlog.clipped", n=len(text))
 
 
 def fence(text, lang=""):
@@ -352,7 +374,7 @@ def result_text(content):
                 if b.get("type") == "text":
                     out.append(b.get("text", ""))
                 elif b.get("type") == "image":
-                    out.append("[圖片]")
+                    out.append(say("chatlog.image"))
         return "\n".join(out)
     return json.dumps(content, ensure_ascii=False)
 
@@ -382,17 +404,17 @@ def render_turns(recs):
             if r.get("isCompactSummary"):
                 flush()
                 c = result_text((r.get("message") or {}).get("content"))
-                cur.append("---\n\n" + details("對話壓縮摘要 · " + ts, fence(clip(c, 20000))))
+                cur.append("---\n\n" + details(say("chatlog.compact_summary") + ts, fence(clip(c, 20000))))
                 last_role = None
                 continue
             u = user_text_of(r)
             c = (r.get("message") or {}).get("content")
             if u:
                 flush()
-                cur.append("### 使用者 · %s\n\n%s\n" % (ts, escape_tags(u)))
+                cur.append(say("chatlog.user_turn", ts=ts, text=escape_tags(u)))
                 last_role = "user"
             elif isinstance(c, str) and c.lstrip().startswith("<task-notification>"):
-                cur.append(details("背景任務通知 · " + ts, fence(clip(c, MD_BLOCK_MAX))))
+                cur.append(details(say("chatlog.task_notification") + ts, fence(clip(c, MD_BLOCK_MAX))))
             elif isinstance(c, str) and c.lstrip().startswith("<local-command-stdout>"):
                 out = re.sub(r"</?local-command-stdout>", "", c).strip()
                 if out:
@@ -400,7 +422,7 @@ def render_turns(recs):
             elif r.get("isMeta") and isinstance(c, (str, list)):
                 txt = result_text(c)
                 if txt.strip() and not txt.lstrip().startswith("<local-command-caveat>"):
-                    cur.append(details("系統注入內容 · " + ts, fence(clip(txt, MD_BLOCK_MAX))))
+                    cur.append(details(say("chatlog.injected") + ts, fence(clip(txt, MD_BLOCK_MAX))))
         elif t == "assistant":
             m = r.get("message") or {}
             if last_role != "assistant":
@@ -413,22 +435,22 @@ def render_turns(recs):
                 if bt == "text" and b.get("text", "").strip():
                     cur.append(escape_tags(b["text"]) + "\n")
                 elif bt == "thinking" and b.get("thinking", "").strip():
-                    cur.append(details("思考過程", clip(b["thinking"], 20000)))
+                    cur.append(details(say("chatlog.thinking"), clip(b["thinking"], 20000)))
                 elif bt == "tool_use":
                     inp = b.get("input") or {}
                     body = fence(clip(json.dumps(inp, ensure_ascii=False, indent=2), MD_BLOCK_MAX), "json")
                     res = results.get(b.get("id"))
                     if res is not None:
-                        label = "錯誤" if res[1] else "結果"
+                        label = say("chatlog.error") if res[1] else say("chatlog.result")
                         body += "\n\n**%s**\n\n%s" % (label, fence(clip(res[0], MD_BLOCK_MAX)))
-                    cur.append(details("工具：" + tool_hint(b.get("name", "?"), inp), body))
+                    cur.append(details(say("chatlog.tool_prefix") + tool_hint(b.get("name", "?"), inp), body))
         elif t == "system":
             st = r.get("subtype")
             if st == "compact_boundary":
                 flush()
-                cur.append("---\n\n*（%s 對話在此壓縮）*\n" % ts)
+                cur.append(say("chatlog.compacted_here", ts=ts))
             elif st not in ("turn_duration", "bridge_status", "away_summary") and r.get("content"):
-                cur.append(details("系統訊息（%s）· %s" % (st, ts), fence(clip(str(r["content"]), MD_BLOCK_MAX))))
+                cur.append(details(say("chatlog.system_message", subtype=st, ts=ts), fence(clip(str(r["content"]), MD_BLOCK_MAX))))
     flush()
     return turns
 
@@ -437,18 +459,17 @@ def meta_table(meta, extra_rows=()):
     g = meta.get("git") or {}
     tok = meta.get("tokens") or {}
     rows = [
-        ("主機", "%s（%s）" % (meta["host"], meta["os"])),
-        ("使用者", meta["user"]),
-        ("工作目錄", "`%s`" % meta["cwd"]),
+        (say("chatlog.row_host"), say("chatlog.host_os", host=meta["host"], os=meta["os"])),
+        (say("chatlog.row_user"), meta["user"]),
+        (say("chatlog.row_cwd"), "`%s`" % meta["cwd"]),
         ("Git", " · ".join(x for x in [g.get("remote"), ", ".join(g.get("branches") or []) or g.get("branch"),
-                                        g.get("commit") and "export 時 HEAD " + g["commit"]] if x) or "—"),
-        ("時間", "%s → %s（%s，約 %s 分鐘）" % (meta["start_local"], meta["end_local"], meta["tz"],
-                                             meta["duration_min"])),
-        ("模型", ", ".join("%s ×%d" % kv for kv in meta["models"].items()) or "—"),
-        ("Claude Code", ", ".join(meta["claude_code_versions"]) + "（" + ", ".join(meta["entrypoints"]) + "）"),
-        ("權限模式", ", ".join(meta["permission_modes"]) or "—"),
-        ("訊息數", "使用者 %d · Claude %d" % (meta["user_prompts"], meta["assistant_messages"])),
-        ("工具", ", ".join("%s ×%d" % kv for kv in list(meta["tools"].items())[:12]) or "—"),
+                                        g.get("commit") and say("chatlog.head_at_export") + g["commit"]] if x) or "—"),
+        (say("chatlog.row_time"), say("chatlog.time_span", start_local=meta["start_local"], end_local=meta["end_local"], tz=meta["tz"], duration_min=meta["duration_min"])),
+        (say("chatlog.row_model"), ", ".join("%s ×%d" % kv for kv in meta["models"].items()) or "—"),
+        ("Claude Code", say("chatlog.versions_entrypoints", versions=", ".join(meta["claude_code_versions"]), entrypoints=", ".join(meta["entrypoints"]))),
+        (say("chatlog.row_permission_mode"), ", ".join(meta["permission_modes"]) or "—"),
+        (say("chatlog.row_messages"), say("chatlog.message_counts", user_prompts=meta["user_prompts"], assistant_messages=meta["assistant_messages"])),
+        (say("chatlog.row_tools"), ", ".join("%s ×%d" % kv for kv in list(meta["tools"].items())[:12]) or "—"),
         ("Token", " · ".join("%s %s" % (k.replace("_input_tokens", "").replace("_tokens", ""), format(v, ","))
                              for k, v in tok.items()) or "—"),
         ("Session", "`%s`" % meta["session_id"]),
@@ -456,7 +477,7 @@ def meta_table(meta, extra_rows=()):
     if meta.get("remote_control_url"):
         rows.append(("Remote Control", meta["remote_control_url"]))
     rows.extend(extra_rows)
-    return "| 欄位 | 值 |\n|---|---|\n" + "\n".join(
+    return say("chatlog.table_head") + "\n".join(
         "| %s | %s |" % (k, str(v).replace("|", "\\|").replace("\n", " ")) for k, v in rows)
 
 
@@ -587,7 +608,7 @@ def _put(path, blob, sha, sealed):
         back = f.read()
     if _sha(_gunzip(back) if sealed else back) != sha:
         os.remove(tmp)
-        raise IOError("寫進去讀回來不一樣：%s" % path)
+        raise IOError(say("chatlog.readback_differs", path=path))
     os.replace(tmp, path)
 
 
@@ -669,11 +690,11 @@ def _meta_problem(folder):
     try:
         with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
             meta = json.load(f)
-        return "" if isinstance(meta, dict) else "meta.json 不是物件"
+        return "" if isinstance(meta, dict) else say("chatlog.meta_not_object")
     except FileNotFoundError:
-        return "沒有 meta.json（%s）" % folder
+        return say("chatlog.no_meta", folder=folder)
     except (OSError, ValueError) as e:
-        return "meta.json 讀不出來（%s）" % e
+        return say("chatlog.meta_unreadable", error=e)
 
 
 def _unlisted(folder, base, listed):
@@ -777,11 +798,11 @@ def read_raw(folder, base="raw", info=None, notes=None):
                 with open(path, "rb") as f:
                     data = f.read()
                 if stray:
-                    notes.append("meta.json 沒列的段檔：%s" % "、".join(stray))
+                    notes.append(say("chatlog.stray_segments", files=say("chatlog.list_sep").join(stray)))
                 return (_gunzip(data) if unzip else data), []
         problems = [p for p in [_meta_problem(folder)] if p]
         if stray:
-            problems.append("有段檔（%s）但 meta.json 沒有列出它們" % "、".join(stray))
+            problems.append(say("chatlog.segments_unlisted", files=say("chatlog.list_sep").join(stray)))
         return b"", problems
     parts, problems = [], []
     for x in info["segments"]:
@@ -791,25 +812,25 @@ def read_raw(folder, base="raw", info=None, notes=None):
                 data = f.read()
             data = _gunzip(data) if path.endswith(".gz") else data
         except FileNotFoundError:
-            problems.append("缺了 %s" % x.get("file"))
+            problems.append(say("chatlog.segment_missing", file=x.get("file")))
             continue
         except (OSError, EOFError, ValueError, zlib.error) as e:
-            problems.append("%s 讀不出來（%s）" % (x.get("file"), e))
+            problems.append(say("chatlog.segment_unreadable", file=x.get("file"), error=e))
             continue
         if x is info["segments"][-1] and not path.endswith(".gz") and _sha(data) != x.get("sha256") and \
                 isinstance(x.get("bytes"), int) and _sha(data[:x["bytes"]]) == x.get("sha256"):
             data = data[:x["bytes"]]  # the open tail written further, meta.json not yet: what it names is still there
         if data.count(b"\n") != x.get("lines"):
-            problems.append("%s 的行數跟 meta.json 記的不符（%d 行，記的是 %s 行）" % (x.get("file"), data.count(b"\n"), x.get("lines")))
+            problems.append(say("chatlog.segment_lines", file=x.get("file"), lines=data.count(b"\n"), listed=x.get("lines")))
         elif _sha(data) != x.get("sha256"):
-            problems.append("%s 的內容跟 meta.json 記的雜湊不符（行數相同）" % x.get("file"))
+            problems.append(say("chatlog.segment_hash", file=x.get("file")))
         parts.append(data)
     extra = _unlisted(folder, base, {os.path.basename(x.get("file", "")) for x in info["segments"]})
     if extra:
-        notes.append("meta.json 沒列的檔（中途停下的那一輪留下的，下次 export 會收掉）：%s" % "、".join(extra))
+        notes.append(say("chatlog.leftover_files", files=say("chatlog.list_sep").join(extra)))
     whole = b"".join(parts)
     if not problems and _sha(whole) != info.get("sha256"):
-        problems.append("各段串起來跟 meta.json 記的整份不符")
+        problems.append(say("chatlog.joined_differs"))
     return whole, problems
 
 
@@ -836,7 +857,7 @@ def store_raw(folder, base, recs, old):
     lines = raw_lines(recs)
     if old:
         if len(lines) < old.get("lines", 0):
-            return old, "原始對話只剩 %d 行，比已存的 %d 行少：已存的段不動" % (len(lines), old.get("lines", 0))
+            return old, say("chatlog.source_shorter", lines=len(lines), kept=old.get("lines", 0))
         return write_segments(folder, base, lines, old), None
     if sum(len(l) for l in lines) > SEG_MAX:
         return write_segments(folder, base, lines), None
@@ -852,7 +873,7 @@ def raw_link(info, rel):
     top = os.path.dirname(rel)
     links = ["[%s](%s)" % (os.path.basename(x["file"]), os.path.join(top, os.path.basename(x["file"])) if top else x["file"])
              for x in segs]
-    return "分 %d 段（`chatlog.py raw <資料夾>` 串回整份）：%s" % (len(segs), "、".join(links))
+    return say("chatlog.raw_segments", n=len(segs), links=say("chatlog.list_sep").join(links))
 
 
 def split_existing(folder):
@@ -861,39 +882,41 @@ def split_existing(folder):
     removed last; run again after being stopped anywhere, it picks up where it was. Returns a line to print."""
     plain = os.path.join(folder, "raw.jsonl")
     if unsure(folder):  # as export: what is kept is not known (#code-review 2026-10-08)
-        return "不動：%s（有段檔但 meta.json 沒有完整的分段清單；見 docs/gotchas.md）" % folder
+        return say("chatlog.split_unsure", folder=folder)
     info = raw_info(folder)
     if info:
         if not os.path.isfile(plain):
-            return "已分段：%s" % folder
+            return say("chatlog.split_already", folder=folder)
         whole, problems = read_raw(folder, info=info)
         with open(plain, "rb") as f:
             same = f.read() == whole
-        if problems or not same:
-            return "不動：%s（分段%s，舊的 raw.jsonl 也還在）" % (folder, "有問題：" + "；".join(problems) if problems else "跟舊檔不同")
+        if problems:
+            return say("chatlog.split_segments_problems", folder=folder, problems=say("chatlog.clause_sep").join(problems))
+        if not same:
+            return say("chatlog.split_segments_differ", folder=folder)
         cleanup_segments(folder, "raw", info)
-        return "收尾：%s（拿掉已被取代的 raw.jsonl）" % folder
+        return say("chatlog.split_finish", folder=folder)
     try:
         with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
             meta = json.load(f)
         with open(plain, "rb") as f:
             data = f.read()
     except (OSError, ValueError) as e:
-        return "不動：%s（%s）" % (folder, e)
+        return say("chatlog.split_error", folder=folder, error=e)
     if not isinstance(meta, dict):
-        return "不動：%s（meta.json 不是物件）" % folder
+        return say("chatlog.split_meta_not_object", folder=folder)
     if len(data) <= SEG_MAX:
-        return "不用分：%s（%d bytes）" % (folder, len(data))
+        return say("chatlog.split_small", folder=folder, n=len(data))
     if not data.endswith(b"\n"):
-        return "不動：%s（最後一行沒有換行，可能還在寫）" % folder
+        return say("chatlog.split_open_line", folder=folder)
     info = write_segments(folder, "raw", data.splitlines(True))
     whole, problems = read_raw(folder, info=info)
     if problems or whole != data:
-        return "不動：%s（新的段串起來跟原檔不同：%s；原檔留著）" % (folder, "；".join(problems))
+        return say("chatlog.split_check_failed", folder=folder, problems=say("chatlog.clause_sep").join(problems))
     meta["raw"] = info
     write(os.path.join(folder, "meta.json"), json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
     cleanup_segments(folder, "raw", info)
-    return "分好了：%s（%d 段）" % (folder, len(info["segments"]))
+    return say("chatlog.split_done", folder=folder, n=len(info["segments"]))
 
 
 def render_session_md(meta, recs, out_dir, rel_raw, sub_links, raw=None):
@@ -901,12 +924,12 @@ def render_session_md(meta, recs, out_dir, rel_raw, sub_links, raw=None):
     for old in glob.glob(os.path.join(out_dir, "part-*.md")):
         os.remove(old)
     turns = [redact(t) for t in render_turns(recs)]
-    head = "# %s\n\n%s\n" % (escape_tags(meta["title"]), meta_table(meta, [("原始紀錄", raw_link(raw, rel_raw))]))
+    head = "# %s\n\n%s\n" % (escape_tags(meta["title"]), meta_table(meta, [(say("chatlog.row_raw"), raw_link(raw, rel_raw))]))
     if sub_links:
-        head += "\n## 子代理\n\n" + "\n".join(sub_links) + "\n"
+        head += say("chatlog.subagents_heading") + "\n".join(sub_links) + "\n"
     body = "\n".join(turns)
     if len(body.encode("utf-8")) <= MD_PART_MAX:
-        write(os.path.join(out_dir, "README.md"), head + "\n## 對話\n\n" + body)
+        write(os.path.join(out_dir, "README.md"), head + say("chatlog.conversation_heading") + body)
         return
     parts, cur, size = [], [], 0
     for t in turns:
@@ -921,11 +944,10 @@ def render_session_md(meta, recs, out_dir, rel_raw, sub_links, raw=None):
     links = []
     for i, p in enumerate(parts, 1):
         name = "part-%02d.md" % i
-        nav = "[← 回到總覽](README.md)"
-        write(os.path.join(out_dir, name), "# %s（第 %d/%d 部分）\n\n%s\n\n%s\n\n%s\n" %
-              (escape_tags(meta["title"]), i, len(parts), nav, "\n".join(p), nav))
-        links.append("- [第 %d 部分](%s)" % (i, name))
-    write(os.path.join(out_dir, "README.md"), head + "\n## 對話（共 %d 部分）\n\n%s\n" % (len(parts), "\n".join(links)))
+        nav = say("chatlog.back_to_overview")
+        write(os.path.join(out_dir, name), say("chatlog.part_page", title=escape_tags(meta["title"]), i=i, n=len(parts), nav=nav, body="\n".join(p)))
+        links.append(say("chatlog.part_link", i=i, name=name))
+    write(os.path.join(out_dir, "README.md"), head + say("chatlog.conversation_parts", n=len(parts), links="\n".join(links)))
 
 
 def export_session(path):
@@ -945,8 +967,7 @@ def export_session(path):
     old_meta = {}
     if out_dir and unsure(out_dir):
         if say_now("unsure " + out_dir):
-            log("not exported, %s: 有自己檔名的段檔（%s）但 meta.json 沒有完整的分段清單；什麼都不動，等人看（docs/gotchas.md）"
-                % (out_dir, "、".join(unsure(out_dir))))
+            log(say("chatlog.not_exported_unsure", out_dir=out_dir, files=say("chatlog.list_sep").join(unsure(out_dir))))
         return None
     if out_dir:  # keep original host attribution / folder
         try:
@@ -958,8 +979,7 @@ def export_session(path):
             pass
         if raw_info(out_dir) and len(recs) < raw_info(out_dir).get("lines", 0):
             # the conversation here is shorter than what is kept (cut, or being rewritten): nothing of it is touched
-            log("not exported, %s: 原始對話只有 %d 行，比已存的 %d 行少；已存的段和 README 都不動"
-                % (out_dir, len(recs), raw_info(out_dir)["lines"]))
+            log(say("chatlog.not_exported_shorter", out_dir=out_dir, lines=len(recs), kept=raw_info(out_dir)["lines"]))
             return None
     else:
         start = parse_ts(meta["start_utc"]).astimezone(TZ)
@@ -980,7 +1000,7 @@ def export_session(path):
             pass
         smeta_extra = smeta_extra if isinstance(smeta_extra, dict) else {}
         smeta = collect_meta(srecs, sp, aid)
-        smeta["title"] = "子代理：%s" % (smeta_extra.get("description") or aid)
+        smeta["title"] = say("chatlog.subagent_title", name=smeta_extra.get("description") or aid)
         rel = "subagents/%s" % aid
         info, problem = store_raw(out_dir, rel, srecs, raw_info(out_dir, rel))
         if info:
@@ -991,8 +1011,7 @@ def export_session(path):
             log("subagent %s of %s: %s" % (aid, out_dir, problem))
         else:
             render_session_md(smeta, srecs, sdir, "../%s.jsonl" % aid, [], info)
-        sub_links.append("- [%s](%s/)（%s）" % (smeta_extra.get("description") or aid, rel,
-                                              smeta_extra.get("agentType", "")))
+        sub_links.append(say("chatlog.subagent_link", name=smeta_extra.get("description") or aid, rel=rel, type=smeta_extra.get("agentType", "")))
     meta["subagents"] = len(sub_links)
 
     info, _ = store_raw(out_dir, "raw", recs, raw_info(out_dir))  # shorter: returned before anything was written
@@ -1035,9 +1054,9 @@ def transcript_sig(path):
 
 # ---------------------------------------------------------------- reconstruct (transcript already deleted)
 
-RECON_NOTE = ("> 這個對話的完整紀錄已經被 Claude Code 自動清除（預設保留 30 天）。以下內容是用 `history.jsonl`"
-              "（你輸入的每一句話）、貼上內容、背景任務紀錄，以及專案裡同一時段的 git commit 重建的。"
-              "**沒有 AI 的完整回覆**，只有背景任務紀錄裡留下的片段。\n")
+def recon_note():
+    """The note on top of a rebuilt page, in the installation's language (said when used, not at import)."""
+    return say("chatlog.recon_note")
 
 
 def ms_to_dt(ms):
@@ -1071,7 +1090,7 @@ def paste_text(pc):
     if not isinstance(pc, dict):
         return None
     if pc.get("type") == "image":
-        return "[圖片]"
+        return say("chatlog.image")
     if isinstance(pc.get("content"), str):
         return pc["content"]
     h = pc.get("contentHash")
@@ -1169,38 +1188,37 @@ def reconstruct_session(sid, items, jobs):
     for h in items:
         ts = fmt_local(ms_to_dt(h.get("timestamp")))
         disp = h.get("display") or ""
-        lines.append("### 使用者 · %s\n\n%s\n" % (ts, escape_tags(disp)))
+        lines.append(say("chatlog.user_turn", ts=ts, text=escape_tags(disp)))
         for pid, pc in sorted((h.get("pastedContents") or {}).items(), key=lambda kv: str(kv[0])):
             txt = paste_text(pc)
-            label = "貼上內容 #%s" % pid
-            lines.append(details(label, fence(clip(txt, 20000))) if txt else "*（%s 已不存在）*\n" % label)
+            label = say("chatlog.paste", pid=pid)
+            lines.append(details(label, fence(clip(txt, 20000))) if txt else say("chatlog.paste_gone", label=label))
 
     extra = []
     if job:
         stj, tl = job
         body = []
         if stj.get("intent"):
-            body.append("**意圖**：" + stj["intent"])
+            body.append(say("chatlog.intent") + stj["intent"])
         res = (stj.get("output") or {}).get("result") if isinstance(stj.get("output"), dict) else None
         if res:
-            body.append("**最後結果**\n\n" + fence(clip(res, 5000)))
+            body.append(say("chatlog.final_result") + fence(clip(res, 5000)))
         for t in tl:
             seg = "**%s · %s**" % (fmt_local(parse_ts(t.get("at"))), t.get("state", ""))
             if t.get("detail"):
                 seg += "\n\n" + escape_tags(clip(str(t["detail"]), 3000))
             if t.get("text"):
-                seg += "\n\n" + details("AI 回覆片段", escape_tags(clip(str(t["text"]), 5000)))
+                seg += "\n\n" + details(say("chatlog.ai_excerpt"), escape_tags(clip(str(t["text"]), 5000)))
             body.append(seg)
-        extra.append("## 背景任務紀錄（含 AI 回覆片段）\n\n" + "\n\n".join(body) + "\n")
+        extra.append(say("chatlog.task_log_heading") + "\n\n".join(body) + "\n")
     if commits:
-        rows = ["| 時間 | commit | 內容 | 變更 | Claude |", "|---|---|---|---|---|"]
+        rows = [say("chatlog.commit_table_head"), "|---|---|---|---|---|"]
         for c in commits:
             h = "[`%s`](%s%s)" % (c["hash"][:8], url, c["hash"]) if url else "`%s`" % c["hash"][:8]
             rows.append("| %s | %s | %s | %s | %s |" % (
                 fmt_local(parse_ts(c["date"]))[5:16], h, escape_tags(c["subject"]).replace("|", "\\|"),
-                c["stat"].replace("|", "\\|"), "是" if c["claude"] else ""))
-        extra.append("## 同一時段的 git commit\n\n`%s` 在對話開始前 10 分鐘到結束後 3 小時之間的 commit，"
-                     "可以看出 AI 實際做了什麼（不保證都來自這個對話）。\n\n%s\n" % (top, "\n".join(rows)))
+                c["stat"].replace("|", "\\|"), say("chatlog.yes") if c["claude"] else ""))
+        extra.append(say("chatlog.commits_section", top=top, rows="\n".join(rows)))
 
     meta = {
         "session_id": sid, "title": redact(title or "(untitled)"), "reconstructed": True,
@@ -1214,18 +1232,16 @@ def reconstruct_session(sid, items, jobs):
         "user_prompts": len(items), "assistant_messages": 0, "models": {},
         "git_commits": len(commits), "claude_commits": sum(1 for c in commits if c["claude"]),
     }
-    table = "| 欄位 | 值 |\n|---|---|\n" + "\n".join("| %s | %s |" % (k, str(v).replace("|", "\\|")) for k, v in [
-        ("主機", "%s（%s）" % (HOST, meta["os"])), ("使用者", meta["user"]), ("工作目錄", "`%s`" % project),
+    table = say("chatlog.table_head") + "\n".join("| %s | %s |" % (k, str(v).replace("|", "\\|")) for k, v in [
+        (say("chatlog.row_host"), say("chatlog.host_os", host=HOST, os=meta["os"])), (say("chatlog.row_user"), meta["user"]), (say("chatlog.row_cwd"), "`%s`" % project),
         ("Git", remote or top or "—"),
-        ("時間", "%s → %s（%s，約 %s 分鐘，依輸入時間推算）" % (meta["start_local"], meta["end_local"], TZ_LABEL,
-                                                    meta["duration_min"])),
-        ("使用者訊息", len(items)), ("同時段 commit", "%d（其中 Claude 共同作者 %d）" % (len(commits), meta["claude_commits"])),
-        ("資料來源", ", ".join(meta["sources"])), ("Session", "`%s`" % sid)])
+        (say("chatlog.row_time"), say("chatlog.time_span_rebuilt", start_local=meta["start_local"], end_local=meta["end_local"], tz=TZ_LABEL, duration_min=meta["duration_min"])),
+        (say("chatlog.row_user_messages"), len(items)), (say("chatlog.row_commits"), say("chatlog.commit_counts", n=len(commits), claude_commits=meta["claude_commits"])),
+        (say("chatlog.row_sources"), ", ".join(meta["sources"])), ("Session", "`%s`" % sid)])
 
     out_dir = os.path.join(REPO, HOST, start.astimezone(TZ).strftime("%Y-%m"), "%s_%s_%s" % (
         start.astimezone(TZ).strftime("%Y-%m-%d_%H%M"), slugify(meta["project"]), sid[:8]))
-    md = "# %s（重建）\n\n%s\n%s\n%s\n## 對話（只有使用者訊息）\n\n%s\n" % (
-        escape_tags(meta["title"]), RECON_NOTE, table, "\n" + "\n".join(extra) if extra else "", "\n".join(lines))
+    md = say("chatlog.rebuilt_page", title=escape_tags(meta["title"]), note=recon_note(), table=table, extra="\n" + "\n".join(extra) if extra else "", lines="\n".join(lines))
     write(os.path.join(out_dir, "README.md"), redact(md))
     write(os.path.join(out_dir, "meta.json"), json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
     write(os.path.join(out_dir, "history.jsonl"),
@@ -1282,22 +1298,16 @@ def reconstruct_all(st, full=False, failed=None):
 
 # ---------------------------------------------------------------- repo sync
 
-REPO_README = """# altention-logs
-
-所有 Claude Code 對話紀錄，由 Altention 的 chatlog 自動同步。
-
-- 每台機器一個資料夾：`<主機>/<年-月>/<日期_時間>_<專案>_<session>/`
-- 每個 session 資料夾：`README.md`（可直接在 GitHub 閱讀）、`raw.jsonl`（原始紀錄，超長欄位已截斷；超過 8 MB 的分成 `raw-0001.jsonl.gz`… 加最後一段 `raw-000N.jsonl`，`meta.json` 列出各段，`chatlog.py raw <資料夾>` 串回整份）、`meta.json`、`subagents/`
-- 各主機資料夾的 `README.md` 是依時間排序的索引
-- 時間一律為 %s
-""" % TZ_LABEL
+def repo_readme():
+    """The logs repo's top README.md, in the installation's language (said when used, not at import)."""
+    return say("chatlog.repo_readme", tz=TZ_LABEL)
 
 
 def _index_row(m, rel):
     """(sort key, month, the index line) of one session's meta.json (as it always was written)."""
     title = (m.get("title") or "").replace("|", "\\|").replace("[", "\\[").replace("]", "\\]")
     if m.get("reconstructed"):
-        title += "（重建）"
+        title += say("chatlog.rebuilt_suffix")
     line = "| %s | %s | [%s](%s/) | %s | %s |" % (
         (m.get("start_local") or "")[5:16], m.get("project", ""), title or "(untitled)", rel,
         m.get("user_prompts", 0), ", ".join(k.replace("claude-", "") for k in (m.get("models") or {})))
@@ -1315,18 +1325,18 @@ def write_host_index():
             with open(mp) as f:
                 m = json.load(f)
             if not isinstance(m, dict):
-                raise ValueError("不是物件")
+                raise ValueError(say("chatlog.not_object"))
             rows.append(_index_row(m, os.path.relpath(os.path.dirname(mp), host_dir)))
         except Exception as e:  # left out of the index and said; the sync goes on for every other one
             if say_now("index " + mp):
-                log("left out of the index, %s: meta.json 讀不出來或欄位不對（%s）" % (os.path.dirname(mp), e))
+                log(say("chatlog.index_left_out", folder=os.path.dirname(mp), error=e))
     rows.sort(key=lambda r: r[0], reverse=True)
-    lines = ["# %s 的對話紀錄\n" % HOST, "共 %d 個 session，時間為 %s。\n" % (len(rows), TZ_LABEL)]
+    lines = [say("chatlog.index_title", host=HOST), say("chatlog.index_summary", n=len(rows), tz=TZ_LABEL)]
     month = None
     for _, mo, line in rows:
         if mo != month:
             month = mo
-            lines.append("\n## %s\n\n| 開始 | 專案 | 標題 | 訊息 | 模型 |\n|---|---|---|---|---|" % mo)
+            lines.append(say("chatlog.index_month", month=mo))
         lines.append(line)
     write(os.path.join(host_dir, "README.md"), "\n".join(lines) + "\n")
 
@@ -1364,12 +1374,16 @@ def do_sync(full=False, only=None):
                 log("reconstructed %d session(s) from history" % r)
                 n += r
             st["history_sig"] = hsig
-    if not os.path.exists(os.path.join(REPO, "README.md")):
-        write(os.path.join(REPO, "README.md"), REPO_README)
+    try:  # their words come from the engine's shared code (say()): where it does not load, the exports failed too,
+        # and that is said below (last_error), not lost in a traceback
+        if not os.path.exists(os.path.join(REPO, "README.md")):
+            write(os.path.join(REPO, "README.md"), repo_readme())
+        if os.path.isdir(os.path.join(REPO, HOST)):
+            write_host_index()
+    except ImportError as e:  # only the engine not loading: any other failure stops the sync as before
+        log("index not written: %r" % (e,))
     if not os.path.exists(os.path.join(REPO, ".gitattributes")):
         write(os.path.join(REPO, ".gitattributes"), "*.jsonl -diff linguist-generated\n")
-    if os.path.isdir(os.path.join(REPO, HOST)):
-        write_host_index()
     git("add", "-A", "--", ".")
     changed = set()
     if git("diff", "--cached", "--quiet").returncode != 0:
@@ -1519,11 +1533,11 @@ def main():
         notes = []
         data, problems = read_raw(os.path.abspath(a.folder), "subagents/%s" % a.sub if a.sub else "raw", notes=notes)
         if not problems and not data:
-            problems = ["沒有原始紀錄（%s）" % a.folder]
+            problems = [say("chatlog.no_raw", folder=a.folder)]
         for n in notes:
-            sys.stderr.write("chatlog raw：%s：%s\n" % (a.folder, n))
+            sys.stderr.write(say("chatlog.raw_note", folder=a.folder, note=n))
         if problems:
-            sys.stderr.write("chatlog raw：%s：%s\n" % (a.folder, "；".join(problems)))
+            sys.stderr.write(say("chatlog.raw_problems", folder=a.folder, problems=say("chatlog.clause_sep").join(problems)))
             return 1
         try:
             sys.stdout.buffer.write(data)

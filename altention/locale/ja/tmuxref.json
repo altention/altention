@@ -1,0 +1,12 @@
+{
+ "tmuxref.bad_scheme": "tmux://で始まる識別子ではありません：{text}",
+ "tmuxref.bad_pane_id": "#の後はペインID（%12など）にしてください：{pane_id}",
+ "tmuxref.bad_shape": "識別子はtmux://マシン[/socket]/session:window.paneの形で書きます：{text}",
+ "tmuxref.bad_place": "場所はsession:window.pane（windowとpaneは数字）の形で書いてください：{text}",
+ "tmuxref.bad_socket": "socket名に/は使えません：{socket}",
+ "tmuxref.no_answer": "tmuxが応答しません",
+ "tmuxref.no_pane": "その場所にペインがありません（{session}:{window}.{pane}）",
+ "tmuxref.other_pane": "その場所のペインは今は{now}で、{pane_id}ではありません（ウィンドウが並べ替えられたか、tmuxが再起動されました）。listし直してください",
+ "tmuxref.cannot_read": "読めません：{why}",
+ "tmuxref.exit_code": "tmuxの終了コード{code}"
+}

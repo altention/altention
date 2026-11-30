@@ -1,0 +1,6 @@
+{
+ "rawpost.reserved_start": "{tool}: not sent: it begins with \"{frame}\", a format only the bot uses; read back, it would be taken for a message from another channel, a notification, a board or terminal input. Begin it another way",
+ "rawpost.relay_card_author": "{tool}: not sent: the embed's author is \"📨 From …\", the card format the bot uses to relay another channel's messages",
+ "rawpost.said": "flags {flags}, {parts:d} top-level components",
+ "rawpost.no_flags": "none"
+}

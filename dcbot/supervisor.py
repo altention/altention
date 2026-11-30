@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keeps the bot running and rolls back bad versions. Standard library only, so a broken venv or a
 bad bot commit can't take it down; nothing of the engine is imported here (the sync, when used, runs in a child
-process). cron starts it every 5 minutes; a lock makes extra copies exit.
+process; the words come from the engine's tables through altention/text.py, else read straight from them: words()). cron starts it every 5 minutes; a lock makes extra copies exit.
 
   python3 dcbot/supervisor.py                  what cron runs (every 5 minutes, and at boot): keep the bot running
   python3 dcbot/supervisor.py --check-engine   only say whether this is this machine's engine; starts nothing (after a deploy)
@@ -290,7 +290,7 @@ def update_mode():
             m = None
         if m in UPDATE_MODES:
             return m, problem
-        return "notify", problem or "%s，也沒有上次讀到的模式：照 notify，不自動更新" % (unseen or "上次讀到的模式不能用")
+        return "notify", problem or "%s，也沒有上次讀到的模式：照 notify，不自動更新" % (unseen or "上次讀到的模式不能用")  # i18n: keep (update_mode's reasons, a copy of update.py's: never shown, its one caller takes [0]; manager 11-30)
     named = os.environ.get("ALT_INSTANCE")
     pointer = os.path.expanduser("~/.config/altention/instance")
     if not named and os.path.exists(pointer):
@@ -298,31 +298,31 @@ def update_mode():
             with open(pointer) as f:
                 named = f.readline().strip()
         except (OSError, UnicodeDecodeError) as e:
-            return last("讀不了 %s（%s）" % (pointer, e))
+            return last("讀不了 %s（%s）" % (pointer, e))  # i18n: keep (update_mode's reasons, a copy of update.py's: never shown, its one caller takes [0]; manager 11-30)
     if named == "-":  # this machine has left its instance
-        return last(unseen="這台已經離開實例")
+        return last(unseen="這台已經離開實例")  # i18n: keep (update_mode's reasons, a copy of update.py's: never shown, its one caller takes [0]; manager 11-30)
     if named:
         inst = os.path.expanduser(named)
         if not os.path.isdir(inst):
-            return last("實例資料夾不存在：%s" % inst)
+            return last("實例資料夾不存在：%s" % inst)  # i18n: keep (update_mode's reasons, a copy of update.py's: never shown, its one caller takes [0]; manager 11-30)
     else:
         inst = os.path.join(os.path.expanduser(os.environ.get("ALT_ROOT") or "~/altention"), "instance")
         if not os.path.isdir(inst):
-            return last(unseen="看不到實例（%s）" % inst)
+            return last(unseen="看不到實例（%s）" % inst)  # i18n: keep (update_mode's reasons, a copy of update.py's: never shown, its one caller takes [0]; manager 11-30)
     path = os.path.join(inst, "plugins.json")
     try:
         with open(path, encoding="utf-8") as f:
             got = json.load(f)
     except FileNotFoundError:
-        return last(unseen="實例裡沒有 %s" % path)
+        return last(unseen="實例裡沒有 %s" % path)  # i18n: keep (update_mode's reasons, a copy of update.py's: never shown, its one caller takes [0]; manager 11-30)
     except (OSError, ValueError, UnicodeDecodeError) as e:
-        return last("讀不出 %s（%s）" % (path, e))
+        return last("讀不出 %s（%s）" % (path, e))  # i18n: keep (update_mode's reasons, a copy of update.py's: never shown, its one caller takes [0]; manager 11-30)
     core = got.get("core", {}) if isinstance(got, dict) else None
     if not isinstance(core, dict):
-        return last("%s 的%s不是物件" % (path, " core" if isinstance(got, dict) else "內容"))
+        return last("%s 的%s不是物件" % (path, " core" if isinstance(got, dict) else "內容"))  # i18n: keep (update_mode's reasons, a copy of update.py's: never shown, its one caller takes [0]; manager 11-30)
     mode = core.get("update", "notify")
     if mode not in UPDATE_MODES:
-        return last("%s 的 core.update 是 %s，只能是 notify、release 或 branch" % (path, json.dumps(mode, ensure_ascii=False)[:40]))
+        return last("%s 的 core.update 是 %s，只能是 notify、release 或 branch" % (path, json.dumps(mode, ensure_ascii=False)[:40]))  # i18n: keep (update_mode's reasons, a copy of update.py's: never shown, its one caller takes [0]; manager 11-30)
     return mode, ""
 
 
@@ -348,7 +348,7 @@ def deps_lock():
     try:
         lock = open(deps_path() + ".lock", "a")
     except OSError as e:
-        return None, "拿不到套件安裝的鎖（%s）" % e
+        return None, words("supervisor.deps_lock_failed", e=e)
     until = time.time() + DEPS_LOCK_WAIT
     while True:
         try:
@@ -357,7 +357,7 @@ def deps_lock():
         except OSError:
             if time.time() > until:
                 lock.close()
-                return None, "update.py 正在裝套件，等了 %d 秒還沒結束" % DEPS_LOCK_WAIT
+                return None, words("supervisor.deps_lock_busy", secs=DEPS_LOCK_WAIT)
             time.sleep(BACKOFF)
 
 
@@ -368,11 +368,11 @@ def pip(req="requirements.txt"):
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, errors="replace",
                            timeout=DEPS_PIP_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return "pip install %d 秒沒有結束" % DEPS_PIP_TIMEOUT
+        return words("supervisor.pip_timeout", secs=DEPS_PIP_TIMEOUT)
     except OSError as e:
-        return "跑不了 pip（%s）" % e
+        return words("supervisor.pip_cannot_run", e=e)
     if r.returncode != 0:
-        return "pip install 失敗（結束碼 %d）：%s" % (r.returncode, " ".join(r.stdout.split())[-300:])
+        return words("supervisor.pip_failed", rc=r.returncode, out=" ".join(r.stdout.split())[-300:])
     try:  # what the venv now holds (C-44: compared before every start, however HEAD got where it is)
         write(INSTALLED, reqs_hash(os.path.join(ROOT, req)))
     except OSError as e:
@@ -463,13 +463,12 @@ def failing_since(head):
 def step_back(good, target, why):
     """C-44: pip for the new version `target` kept failing: back to `good` here, under the step-back subject, pushed in
     no mode; the record that lets the supervisor move forward again. True if stepped back."""
-    if not safe_rollback(good, "新版本 `%s` 要的套件一直裝不上（%s）" % (target[:7], why), step=target):
+    if not safe_rollback(good, words("supervisor.packages_never_install", head=target[:7], why=why), step=target):
         return False
     commit, parent = git("rev-parse", "HEAD")[1], git("rev-parse", "HEAD^")[1]
     write_json(STEPPED, {"target": parent, "commit": commit, "good": good, "since": time.time(), "venv": ""})
     drop(FAILING)
-    tell_once("step:" + parent, "⚠️ 機器人先用舊版回來了：新版 `%s` 要的套件裝不上（%s），先退回 `%s`；套件裝好後會自己回到新版。"
-              "這個退回只在這台，不要推。要現在處理：在這台的引擎跑 dcbot/install.sh" % (parent[:7], why, good[:7]))
+    tell_once("step:" + parent, words("supervisor.stepped_back", head=parent[:7], why=why, good=good[:7]))
     return True
 
 
@@ -491,7 +490,7 @@ def step_forward(rec, running):
     try:
         rc, text, err = git("show", "%s:./requirements.txt" % target, strip=False)
         if rc != 0:
-            return "讀不到新版 `%s` 的 requirements.txt（%s）" % (target[:7], err[:200])
+            return words("supervisor.no_target_requirements", head=target[:7], err=err[:200])
         write("requirements-target.txt", text)
         why = pip(os.path.join(STATE, "requirements-target.txt"))
         if why:
@@ -509,14 +508,12 @@ def step_forward(rec, running):
         rec.update(venv="mixed" if back else "", blocked=moved)
         write_json(STEPPED, rec)
         if back:
-            text = ("新版 `%s` 的套件裝好了，但回到新版沒成功（%s），把套件裝回舊版要的版本也失敗（%s）：舊版重啟時可能起不來，"
-                    "起不來時會直接試回到新版。要現在處理：在這台的引擎跑 dcbot/install.sh" % (target[:7], moved, back))
+            text = words("supervisor.forward_failed_mixed", head=target[:7], why=moved, back=back)
             notice("⚠️ " + text)
             tell_once("mixed:" + target, "⚠️ " + text)
         else:
-            notice("新版 `%s` 的套件裝好了，但回到新版沒成功（%s）：已經把套件裝回舊版要的版本，舊版照常跑，%d 分鐘後再試"
-                   % (target[:7], moved, DEPS_RETRY // 60))
-        return "回到新版沒成功（%s）" % moved
+            notice(words("supervisor.forward_failed", head=target[:7], why=moved, minutes=DEPS_RETRY // 60))
+        return words("supervisor.forward_not_done", why=moved)
     finally:
         lock.close()
 
@@ -542,11 +539,9 @@ def moved_on(commit):
         drop(STEPPED, FAILING, "requirements-target.txt")
         return "gone"
     if rc != 0:
-        return "看不出退路 commit `%s` 還在不在歷史裡" % commit[:7]
-    notice("⚠️ 退路 commit `%s`（套件裝不上時先用舊版跑）上面疊了別的 commit，supervisor 不會自己回到新版。請人處理："
-           "在引擎跑 `bin/home-git rebase --onto %s^ %s` 拿掉退路（dcbot/SUPERVISOR-RESCUE.md），之後交給 supervisor；都不要推"
-           % (commit[:7], commit[:7], commit[:7]))
-    return "退路 commit `%s` 上面疊了別的 commit，要人處理" % commit[:7]
+        return words("supervisor.step_unknown", commit=commit[:7])
+    notice(words("supervisor.step_buried_notice", commit=commit[:7]))
+    return words("supervisor.step_buried", commit=commit[:7])
 
 
 def forward(target, commit):
@@ -554,14 +549,14 @@ def forward(target, commit):
     commit any more (moved_on tells which way); else why not (nothing moved)."""
     gl = git_lock()
     if gl is None:
-        return "拿不到 git 鎖（等了 %d 秒）" % LOCK_WAIT
+        return words("supervisor.no_git_lock", secs=LOCK_WAIT)
     try:
         if git("rev-parse", "HEAD")[1] != commit:
             return "gone"
         if git("rev-parse", commit + "^")[1] != target:
-            return "退路 commit 的上一個不是 `%s`" % target[:7]
+            return words("supervisor.step_parent", target=target[:7])
         rc, _, err = git("reset", "-q", "--keep", target)
-        return "工作樹有跟新版重疊的修改（%s）" % err[:200] if rc != 0 else ""
+        return words("supervisor.forward_overlap", err=err[:200]) if rc != 0 else ""
     finally:
         gl.close()
 
@@ -658,10 +653,10 @@ def held_for(head):
 
 
 HELD_WHY = {  # why the trial ended, as hold() says it (#code-review-2 on fbe1cfa6, low 1: a version killed for its
-    # failed events was said "啟動失敗（exit -9）")
-    "exit": ("rollback_held_exit", "啟動失敗（exit {exit}）"),
-    "events": ("rollback_held_events", "試用時把 {n} 個事件標成失敗，被停掉"),
-    "never_up": ("rollback_held_never_up", "{secs} 秒內沒上線，被停掉"),
+    # failed events was said to have failed to start, exit -9)
+    "exit": "rollback_held_exit",
+    "events": "rollback_held_events",
+    "never_up": "rollback_held_never_up",
 }
 
 
@@ -670,12 +665,8 @@ def hold(head, good, size, code, why="exit", n=0):
     backoff, no trial), and the owner is told once, with how to roll back. `why`: how its trial ended (HELD_WHY:
     "exit" on its own, killed for "events" it set aside as failed (`n` of them), or "never_up")."""
     write_json(HELD, {"head": head, "good": good, "size": list(size), "at": time.time(), "downs": 1})
-    key, default = HELD_WHY.get(why) or HELD_WHY["exit"]
-    how = said_words(key, default, exit=code, n=n, secs=TRIAL_SECS)
-    text = said_words("rollback_held", "🛠️ 機器人新版 `{head}` {how}，但它跟上一個正常版本 `{good}` 差了 "
-                      "{commits} 個 commit、{lines} 行、{files} 個檔（dcbot/、altention/），太多了，沒有自動退回，照常重試。"
-                      "要退回：在 Discord 打 `!rollback`，或在 {machine} 的引擎 `touch dcbot/state/rollback-requested`",
-                      head=head[:7], how=how, good=good[:7], commits=size[0], lines=size[1], files=size[2],
+    how = said_words(HELD_WHY.get(why) or HELD_WHY["exit"], exit=code, n=n, secs=TRIAL_SECS)
+    text = said_words("rollback_held", head=head[:7], how=how, good=good[:7], commits=size[0], lines=size[1], files=size[2],
                       machine=this_machine())
     log("version %s did not start but is %d commits, %d lines, %d files from %s: not rolled back" % (
         head[:7], size[0], size[1], size[2], good[:7]))
@@ -697,8 +688,7 @@ def held_down(head, rec, code):
     """The held version went down again: one more line, mentioning nobody."""
     rec["downs"] = int(rec.get("downs") or 1) + 1
     write_json(HELD, rec)
-    say_quietly(said_words("rollback_held_again", "🛠️ 新版 `{head}` 又停了（exit {exit}，第 {n} 次），照常重試；要退回打 `!rollback`",
-                           head=head[:7], exit=code, n=rec["downs"]))
+    say_quietly(said_words("rollback_held_again", head=head[:7], exit=code, n=rec["downs"]))
 
 
 CRASH_WINDOW, CRASH_COUNT = 15 * 60, 3  # a good version down this many times within this long, never up STABLE_SECS
@@ -707,6 +697,61 @@ RESTART_LOOP = "restart-loop"  # in STATE: the restart loop said and not over ye
 
 
 _loaded = {}
+
+
+def words(key, **fields):
+    """A sentence of the engine's tables (altention/locale: "supervisor.*", the bot's "dcbot.*"), in the
+    installation's language, through altention/text.py. When that cannot load (a broken engine is what a rollback is
+    for), the table is read here: in the language the instance says (fallback_language()), then English, then the
+    default language; a key none has is said as it is. What tells the owner the bot is down never depends on the
+    engine's code loading.
+    The keys are never renamed or taken away while a supervisor may run (#code-review on 82cf1d3b): text.py keeps a
+    table it read for the life of the process, and this one runs for days across deploys; a change of key comes with
+    swapping the supervisor (SUPERVISOR-RESCUE.md, 換上新的), as any change to this file does."""
+    try:
+        if ENGINE not in sys.path:
+            sys.path.insert(0, ENGINE)
+        return importlib.import_module("altention.text").t(key, **fields)
+    except Exception:
+        pass
+    for language in dict.fromkeys((fallback_language(), "en", "zh-TW")):
+        try:
+            with open(os.path.join(ENGINE, "altention", "locale", language, key.split(".", 1)[0] + ".json"),
+                      encoding="utf-8") as f:
+                said = json.load(f).get(key)
+            if isinstance(said, str) and said:
+                return said.format(**fields) if fields else said
+        except Exception:
+            continue
+    return key
+
+
+def fallback_language():
+    """core.language of the instance's plugins.json, read here with json alone (found as update_mode() finds it:
+    $ALT_INSTANCE, ~/.config/altention/instance, $ALT_ROOT/instance); "en" when it cannot be told."""
+    try:
+        named = os.environ.get("ALT_INSTANCE")
+        pointer = os.path.expanduser("~/.config/altention/instance")
+        if not named and os.path.exists(pointer):
+            with open(pointer) as f:
+                named = f.readline().strip()
+        if named == "-":  # this machine has left its instance (as update_mode() and config.instance_dir() take it)
+            return "en"
+        inst = os.path.expanduser(named) if named else \
+            os.path.join(os.path.expanduser(os.environ.get("ALT_ROOT") or "~/altention"), "instance")
+        with open(os.path.join(inst, "plugins.json"), encoding="utf-8") as f:
+            said = json.load(f)["core"]["language"]
+        return said if said in ("zh-TW", "en", "ja") else "en"
+    except Exception:
+        return "en"
+
+
+def listed(things):
+    """Names one after the other, as the installation's language lists them (text.items), else with commas."""
+    try:
+        return importlib.import_module("altention.text").items(things)
+    except Exception:
+        return ", ".join(things)
 
 
 def bot_module(name):
@@ -723,13 +768,16 @@ def bot_module(name):
     return _loaded[name]
 
 
-def said_words(code, default, **data):
-    """A line of the bot's words (bot/messages.py CALLS), as the installation words it; `default` when they cannot be
-    read: what tells the owner the bot is down never depends on the bot's own code loading."""
+def said_words(code, **data):
+    """A line of the bot's words (bot/messages.py CALLS), as the installation words it; when the bot's code cannot
+    load, the engine's table of them (words()): what tells the owner the bot is down never depends on it."""
     try:
-        return bot_module("messages").call(code, **data)
+        messages = bot_module("messages")
+        messages.load()  # the installation's language and own words (#code-review on 82cf1d3b: never read, every line
+        # was zh-TW); read again only when plugins.json changed; never raises
+        return messages.call(code, **data)
     except Exception:
-        return default.format(**data)
+        return words("dcbot.calls." + code, **data)
 
 
 def as_program_env():
@@ -790,10 +838,9 @@ def restart_loop(crashes, now=None):
         return False
     write(RESTART_LOOP, str(int(now)))
     machine = this_machine()
-    where = said_words("restarting_where", "原因在 {machine} 的 {path}", machine=machine,
-                       path=os.path.join(STATE, "supervisor.out"))
+    where = said_words("restarting_where", machine=machine, path=os.path.join(STATE, "supervisor.out"))
     log("the bot keeps restarting (%d times in %d minutes): telling the owner" % (len(crashes), CRASH_WINDOW // 60))
-    ping(said_words("restarting", "🛠️ 機器人一直重啟，沒辦法上線") + "\n" + where)
+    ping(said_words("restarting") + "\n" + where)
     return True
 
 
@@ -805,7 +852,7 @@ def restart_over():
         os.remove(os.path.join(STATE, RESTART_LOOP))
     except OSError:
         pass
-    say_quietly(said_words("restarting_back", "✅ 機器人恢復了"))
+    say_quietly(said_words("restarting_back"))
     return True
 
 
@@ -833,7 +880,7 @@ def partial_reasons(good, top):
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=GIT_TIMEOUT)
             why += [p for p in r.stdout.split("\0") if p]
         except (subprocess.TimeoutExpired, OSError) as e:  # cannot tell: the careful way
-            why.append("（check-ignore 失敗：%s）" % e)
+            why.append(words("supervisor.check_ignore_failed", e=e))
     return sorted(set(why))
 
 
@@ -861,8 +908,7 @@ def rollback(good, reason, step=""):
     if not good:
         return False
     if git("cat-file", "-e", good + "^{commit}")[0] != 0:
-        notice("⚠️ %s，但最後一個正常版本 `%s` 在 git 裡找不到（可能被改寫了），沒有退回；請人處理"
-               "（照 dcbot/SUPERVISOR-RESCUE.md 看狀況，或手動 `git checkout <好的 commit> -- dcbot altention`）" % (reason, good[:7]))
+        notice(words("supervisor.good_missing", reason=reason, good=good[:7]))
         return False
     if tree(good) == tree():
         return False
@@ -892,9 +938,9 @@ def put_back(good, reason, lock, until, step=""):
         saved, ok = save_edits(overlap, top)
         if not ok:
             if attempt == "whole":
-                why = ["（沒提交的修改另存失敗）"]
+                why = [words("supervisor.save_failed_reason")]
                 continue
-            notice("⚠️ %s，但退回失敗：沒提交的修改另存失敗，沒有覆蓋它們（%s）" % (reason, "、".join(overlap[:10])))
+            notice(words("supervisor.save_failed", reason=reason, files=listed(overlap[:10])))
             return False
         break
     undone = [l.split("\t", 1) for l in git("log", "--format=%h\t%s", "%s..HEAD" % good)[1].splitlines() if l]
@@ -905,16 +951,16 @@ def put_back(good, reason, lock, until, step=""):
         git("checkout", good, "--", *[":(top)" + p for p in back[i:i + 200]])
     for i in range(0, len(sorted(added)), 200):
         git("rm", "-q", "-f", "--", *[":(top)" + p for p in sorted(added)[i:i + 200]])
-    lines = ["%s %s%s" % (h, s, "" if h in bot else "（不是 dcbot/altention 的修改%s）" % ("，要重新提交" if attempt == "whole" else "，沒有被退"))
-             for h, s in undone]
+    not_bot = words("supervisor.not_bot_commit_" + attempt)
+    lines = ["%s %s%s" % (h, s, "" if h in bot else not_bot) for h, s in undone]
     if attempt == "partial":
-        lines.insert(0, "部分退回：只退了 dcbot/ 和 altention/，引擎現在是沒有一起跑過的組合，需要人處理。原因：%s" % "、".join(why[:10]))
+        lines.insert(0, words("supervisor.partial", why=listed(why[:10])))
     subject = ("dcbot: step back to %s while packages install (%s)" % (good[:7], step[:7]) if step else
                "dcbot: roll back%s to %s (%s)" % (" (partial)" if attempt == "partial" else "", good[:7], reason))
     rc, _, err = git("commit", "-q", "-m", subject,
                      "-m", "Taken back:\n" + "\n".join(lines) if lines else "", "--", *[":(top)" + p for p in changed])
     if rc != 0:
-        notice("⚠️ %s，但退回失敗：%s" % (reason, err[:200]))
+        notice(words("supervisor.commit_failed", reason=reason, err=err[:200]))
         return False
     same = tree() == tree(good) if attempt == "whole" else version() == version(good)
     if not same:
@@ -926,29 +972,22 @@ def put_back(good, reason, lock, until, step=""):
         mode = "notify"
     below = steps_below() if mode == "branch" and not step else []
     pushed = put_on_remote(lock, until) if mode == "branch" and not step and not below else None
-    shown = lines[:15] + (["…還有 %d 個（git log 看）" % (len(lines) - 15)] if len(lines) > 15 else [])
-    scope = "整個引擎" if attempt == "whole" else " dcbot/ 和 altention/（部分退回）"
-    if step:
-        text = ("⚠️ %s，先把%s退回 `%s` 用舊版跑；套件裝好後會自己回到新版。這個退回只在這台，不要推。"
-                "要現在處理：在這台的引擎跑 dcbot/install.sh。暫時退掉的 commit：\n%s" % (reason, scope, good[:7], "\n".join(shown)))
-    else:
-        text = "⚠️ %s，已把%s退回 `%s`（壞掉的版本仍在 git 歷史裡）。被退掉的 commit：\n%s" % (reason, scope, good[:7], "\n".join(shown))
+    shown = lines[:15] + ([words("supervisor.more_commits", n=len(lines) - 15)] if len(lines) > 15 else [])
+    scope = words("supervisor.scope_" + attempt)
+    text = words("supervisor.stepped_back_notice" if step else "supervisor.rolled_back_notice", reason=reason, scope=scope,
+                 good=good[:7], commits="\n".join(shown))
     if saved:
-        text += ("\n別的頻道沒提交的修改（%s）另存在 `%s`：請自己把修改合併回去，不要整個複製回去"
-                 "（另存的是整個檔，複製回去等於把退回撤掉）" % ("、".join(overlap[:10]), saved))
+        text += words("supervisor.saved_edits", files=listed(overlap[:10]), path=saved)
     if step:
         pass  # pushed in no mode, said above
     elif below:  # rolled back here all the same; a step back must never reach the upstream
-        text += ("\n退路 commit（%s，套件裝不上時先用舊版跑）壓在下面，沒推：先在引擎跑 `bin/home-git rebase --onto %s^ %s` 拿掉退路"
-                 "（dcbot/SUPERVISOR-RESCUE.md），再推自己的 commit，不要直接推" % ("、".join(below), below[-1], below[-1]))
+        text += words("supervisor.steps_below", commits=listed(below), last=below[-1])
     elif pushed is None:
-        text += ("\n這台的 core.update 是 %s：退回的 commit 只留在這台，不推出去、也不拉上游的分支；"
-                 "之後更新到新的發佈版本時它會被丟掉（新版取代它），不用推" % mode)
+        text += words("supervisor.release_mode", mode=mode)
     elif not pushed:
-        text += ("\n退回的 commit 還沒推出去（網路或衝突），同步不會替你推：在這台的引擎跑 `bin/home-git push`，"
-                 "被拒的話先 `bin/home-pull` 再推（系統檢查會一直列著，直到推出去）；這台已經是退回後的版本")
+        text += words("supervisor.not_pushed")
     if not same:
-        text += "\n（退回後的樹和 `%s` 不完全相同，請人看一下）" % good[:7]
+        text += words("supervisor.tree_differs", good=good[:7])
     req = os.path.relpath(os.path.join(ROOT, "requirements.txt"), top)
     if not step and req in changed and os.path.exists(PY):  # the venv as the tree put back asks (C-44; install.sh's way)
         lock, why = deps_lock()
@@ -959,7 +998,7 @@ def put_back(good, reason, lock, until, step=""):
                 lock.close()
         log("rollback: packages for the tree put back: %s" % (why or "installed"))
         if why:
-            text += "\n退回後的套件沒裝上（%s）：在這台的引擎跑 dcbot/install.sh" % why
+            text += words("supervisor.packages_after", why=why)
     notice(text)
     return True
 
@@ -972,7 +1011,7 @@ def safe_rollback(good, reason, step=""):
     except Exception as e:
         log("rollback failed: %r" % e)
         try:
-            notice("⚠️ %s，但退回時出錯（%s），沒有退回；請照 dcbot/SUPERVISOR-RESCUE.md 處理" % (reason, str(e)[:200]))
+            notice(words("supervisor.rollback_error", reason=reason, e=str(e)[:200]))
         except OSError:
             pass
         return None
@@ -999,11 +1038,11 @@ def engine_verdict():
     here = os.path.realpath(ENGINE)
     dotgit = os.path.join(here, ".git")
     if os.path.isfile(dotgit):
-        return ("other", "%s 是 git worktree，不是這台的引擎" % here)
+        return ("other", words("supervisor.engine_worktree", path=here))
     if os.path.lexists(dotgit) and not os.path.isdir(dotgit):  # a link to somewhere not there
-        return ("wait", "%s 讀不到（還沒掛好？）" % dotgit)
+        return ("wait", words("supervisor.engine_unreadable", path=dotgit))
     if not os.path.lexists(dotgit) and not os.path.isfile(os.path.join(here, "altention", "engine_id.py")):
-        return ("wait", "%s 讀不到（還沒掛好？）" % dotgit)  # not an engine's folder (yet)
+        return ("wait", words("supervisor.engine_unreadable", path=dotgit))  # not an engine's folder (yet)
     # no .git but the engine's files: unpacked from an archive, decided by the places below like a clone
     try:  # the installer's pointer (altention/engine_id.py POINTER) first: it covers an engine the list names elsewhere
         with open(os.path.expanduser("~/.config/altention/engine")) as f:
@@ -1012,22 +1051,22 @@ def engine_verdict():
         named = ""
     if named and os.path.isdir(named):  # unreadable or naming nothing: as if there were none
         return ("ok", "") if os.path.realpath(named) == here else \
-            ("other", "這台的引擎在 %s，這份是 %s" % (os.path.realpath(named), here))
+            ("other", words("supervisor.engine_elsewhere", engine=os.path.realpath(named), here=here))
     root = os.path.expanduser(os.environ.get("ALT_ROOT") or "~/altention")
     # then the default place decides when it is there; the altention command's link only when it is not
     for place in (os.path.join(root, "engine"),):
         if os.path.islink(place) and not os.path.exists(place):
-            return ("wait", "%s 指到讀不到的地方（還沒掛好？）" % place)
+            return ("wait", words("supervisor.engine_dangling", path=place))
         if os.path.isdir(place):
             return ("ok", "") if os.path.realpath(place) == here else \
-                ("other", "這台的引擎在 %s，這份是 %s" % (os.path.realpath(place), here))
+                ("other", words("supervisor.engine_elsewhere", engine=os.path.realpath(place), here=here))
     cmd = os.path.expanduser("~/.local/bin/altention")
     if os.path.islink(cmd):
         if not os.path.exists(cmd):
-            return ("wait", "%s 指到讀不到的地方（還沒掛好？）" % cmd)
+            return ("wait", words("supervisor.engine_dangling", path=cmd))
         other = os.path.dirname(os.path.dirname(os.path.realpath(cmd)))
         if os.path.realpath(other) != here:
-            return ("other", "這台的引擎在 %s，這份是 %s" % (os.path.realpath(other), here))
+            return ("other", words("supervisor.engine_elsewhere", engine=os.path.realpath(other), here=here))
     return ("ok", "")
 
 
@@ -1040,7 +1079,7 @@ def not_this_machines_engine(wait=ENGINE_WAIT):
         if kind == "ok":
             return ""
         if kind == "other" or time.time() >= deadline:
-            return why if kind == "other" else "判斷不了這份是不是這台的引擎（%s，等了 %d 秒）" % (why, wait)
+            return why if kind == "other" else words("supervisor.engine_unknown", why=why, secs=wait)
         try:
             log("engine check: %s; trying again in %ds" % (why, ENGINE_POLL))
         except OSError:
@@ -1118,7 +1157,7 @@ def main(argv=()):
         print(__doc__)
         return 0
     if argv not in ([], ["--check-engine"]):  # anything else is a mistake, never a reason to start the bot
-        print("supervisor：不認得 %s（只有 --check-engine；-h 看說明），什麼都沒做" % " ".join(argv))
+        print(words("supervisor.unknown_args", args=" ".join(argv)))
         return 2
     if argv == ["--check-engine"]:  # the identity check alone, nothing started: for after a deploy
         kind, why = engine_verdict()
@@ -1126,7 +1165,7 @@ def main(argv=()):
         return 0 if kind == "ok" else 1
     why = not_this_machines_engine()
     if why:  # before the state folder, the lock or anything else of this checkout
-        print("supervisor：不啟動。這不是這台的正式引擎：%s" % why)
+        print(words("supervisor.not_starting", why=why))
         return 1
     os.makedirs(STATE, exist_ok=True)
     lock = open(os.path.join(STATE, "supervisor.lock"), "w")
@@ -1151,8 +1190,8 @@ def main(argv=()):
             continue
         if os.path.exists(os.path.join(STATE, "rollback-requested")):
             os.remove(os.path.join(STATE, "rollback-requested"))
-            if safe_rollback(good_here(), "使用者要求退回") is False:
-                notice("沒有可以退回的版本（目前就是最後一個正常版本）")
+            if safe_rollback(good_here(), words("supervisor.asked")) is False:
+                notice(words("supervisor.nothing_to_roll_back"))
         head = git("rev-parse", "HEAD")[1]
         ver, btree = version(), bot_tree()
         good = good_here()  # (this machine's last_good, or what the other machine's bot ran when newer)
@@ -1227,10 +1266,10 @@ def main(argv=()):
             why = step_forward(rec, False)
             log("old version down on a mixed venv: %s" % (why or "moved forward"))
             if why and why != "gone":
-                text = ("舊版 `%s` 起不來（套件是新舊混合的），試著回到新版 `%s`：%s。每 %d 分鐘會再試；"
-                        "要現在處理：在這台的引擎跑 dcbot/install.sh" % (head[:7], str(rec.get("target"))[:7], why, DEPS_RETRY // 60))
+                text = words("supervisor.mixed_down", head=head[:7], target=str(rec.get("target"))[:7], why=why,
+                             minutes=DEPS_RETRY // 60)
                 notice("⚠️ " + text)
-                tell_once("mixed-down:" + str(rec.get("target")), "⚠️ 機器人停著：" + text)
+                tell_once("mixed-down:" + str(rec.get("target")), words("supervisor.bot_down", text=text))
                 time.sleep(DEPS_RETRY)
             continue
         if trial and not marked and deps_why:
@@ -1239,11 +1278,10 @@ def main(argv=()):
             since = failing_since(head)
             if time.time() - since >= STEP_BACK_AFTER and step_back(good, head, deps_why):  # C-44
                 continue
-            text = ("新版本 `%s` 啟動不了，它要的套件還沒裝上（%s）：這不算新版壞掉，沒有退回。每 %d 分鐘會再裝一次，"
-                    "%d 分鐘後還裝不上就先退回上一個能跑的版本（只在這台）；要現在處理：在這台的引擎跑 dcbot/install.sh"
-                    % (head[:7], deps_why, DEPS_RETRY // 60, STEP_BACK_AFTER // 60))
+            text = words("supervisor.deps_pending", head=head[:7], why=deps_why, minutes=DEPS_RETRY // 60,
+                         after=STEP_BACK_AFTER // 60)
             notice(text)
-            tell_once(head, "⚠️ 機器人停著：" + text)
+            tell_once(head, words("supervisor.bot_down", text=text))
             time.sleep(DEPS_RETRY)
             continue
         if held and not marked:  # the held version down again: a line each time, no more mentions, no rollback
@@ -1262,10 +1300,10 @@ def main(argv=()):
             backoff = min(backoff * 2, 300)
             continue
         if trial and not marked:
-            if safe_rollback(good, "新版本 `%s` 啟動失敗（exit %s）" % (head[:7], code)):
+            if safe_rollback(good, words("supervisor.start_failed", head=head[:7], exit=code)):
                 # (C-103) a new version that did not come up, rolled back on its own: the owner is told (the details
                 # are in the notice). Not a rollback the owner asked for (!rollback): they are there already
-                ping(said_words("rollback", "🛠️ 機器人新版有問題，已退回上一版，照常運作"))
+                ping(said_words("rollback"))
                 continue
         if not marked:  # down before it was ever up STABLE_SECS: one more in a row (C-103)
             crashes.append(time.time())

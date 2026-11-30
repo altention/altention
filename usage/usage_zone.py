@@ -30,4 +30,4 @@ def zone():
             return Here(), None, problem
         return z, (config.setting("core.timezone") if source == "setting" else None), None
     except Exception as e:  # the engine's files beside this one cut short or missing: the boards go on
-        return Here(), None, "讀不到引擎的時區設定（%r）" % e
+        return Here(), None, "讀不到引擎的時區設定（%r）" % e  # i18n: keep (said only when the engine cannot load)

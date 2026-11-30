@@ -1,0 +1,5 @@
+{
+ "attachcore.not_discord_id": "不是 Discord 的 id：{id!r}",
+ "attachcore.unsafe_name": "檔名不安全：{name!r}",
+ "attachcore.outside_folder": "路徑不在附件資料夾底下：{path}"
+}

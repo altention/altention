@@ -1,0 +1,12 @@
+{
+ "tmuxref.bad_scheme": "Not an identifier starting with tmux://: {text}",
+ "tmuxref.bad_pane_id": "After # comes a pane id (like %12): {pane_id}",
+ "tmuxref.bad_shape": "An identifier is written tmux://machine[/socket]/session:window.pane: {text}",
+ "tmuxref.bad_place": "Write the place as session:window.pane (window and pane are numbers): {text}",
+ "tmuxref.bad_socket": "A socket name cannot contain /: {socket}",
+ "tmuxref.no_answer": "tmux did not answer",
+ "tmuxref.no_pane": "No pane at that place ({session}:{window}.{pane})",
+ "tmuxref.other_pane": "The pane at that place is now {now}, not {pane_id} (the windows were rearranged or tmux restarted): list again",
+ "tmuxref.cannot_read": "Cannot read it: {why}",
+ "tmuxref.exit_code": "tmux exit code {code}"
+}

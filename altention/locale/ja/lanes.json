@@ -1,0 +1,4 @@
+{
+ "lanes.timeout_new": "[lane] #{cid}：{what} は{lane_secs:d}秒応答がありません。再送しません（あとで届いても通常どおり残します）",
+ "lanes.timeout": "[lane] #{cid}：{what} は{lane_secs:d}秒応答がありません（{attempt:d}回目）"
+}

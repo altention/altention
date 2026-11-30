@@ -1,0 +1,19 @@
+{
+ "dcremote.refused": "dcremote: {why}",
+ "dcremote.not_a_transcript": "not a conversation file of this machine's Claude Code: not read",
+ "dcremote.start_not_number": "the start is not a number",
+ "dcremote.no_folder": "no such folder: not listed",
+ "dcremote.part_numbers": "the start, item, offset and length must be numbers not below zero",
+ "dcremote.unreadable": "dcremote {command}: could not be read ({error_type}: {error})",
+ "dcremote.attach_not_saved": "dcremote attach: not saved ({error})",
+ "dcremote.attachdir_not_made": "dcremote attachdir: not made ({error})",
+ "dcremote.arg_machine": "a machine name",
+ "dcremote.arg_id": "an identifier",
+ "dcremote.arg_pid": "a process id",
+ "dcremote.needs_arg": "{command} needs {what}",
+ "dcremote.lines_not_number": "The number of lines must be a number: {lines}",
+ "dcremote.no_pane": "No pane at that place",
+ "dcremote.other_pane": "The pane at that place is now {now}, not {pane_id}: list again",
+ "dcremote.stdin_not_object": "stdin must be a JSON object",
+ "dcremote.standby_on": "The standby is still on here, so this cannot be cleared. To clear it, first take the dcbot-standby role out of the machine list."
+}

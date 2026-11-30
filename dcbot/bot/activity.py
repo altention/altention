@@ -49,6 +49,7 @@ import discord
 
 from . import config, deliver
 from .util import split_message
+from altention import text as alt_text
 
 KEEP, KEEP_DAYS = 50, 7          # buttons remembered in a channel's state
 INTENTS_KEPT, INTENTS_SECS = 20, 600
@@ -59,7 +60,11 @@ embedded = {"on": None}          # are the application's Activities on: True, Fa
 FILE_BUTTONS = 5                 # buttons for posted files on one message: Discord's one row
 TOKEN = re.compile(r"^[0-9a-f]{32}$")
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
-NOT_SET_UP = "Activity 還沒設好，打不開：到 #setup 跟 Claude 說「幫我裝完 %s」。"
+
+
+def not_set_up(plugin):
+    """What a press is told while the application's Activities are known off (looked up when said: the language)."""
+    return alt_text.t("activity.not_set_up", plugin=plugin)
 
 
 def intents_path(plugin):
@@ -80,12 +85,19 @@ def pages(rows=None):
         for p in d["activity"].get("pages") or []:
             if isinstance(p, dict) and isinstance(p.get("id"), str):
                 access = p.get("access", "owner")
-                title = p.get("title") if isinstance(p.get("title"), str) and p["title"].strip() else p["id"]
+                title = said(d, "activity.pages.%s.title" % p["id"]) or p["id"]
                 out[(name, p["id"])] = {"title": title, "access": access if access in ("owner", "guild") else None,
                                         "opens_files": p.get("opens_files") is True and uses_v2(d),
-                                        "file_button": p["file_button"] if isinstance(p.get("file_button"), str)
-                                        and p["file_button"].strip() else title}
+                                        "file_button": said(d, "activity.pages.%s.file_button" % p["id"]) or title}
     return out
+
+
+def said(d, field):
+    """A page's words in plugin.json `d` (its "i18n" ones in the installation's language when it has them: ACT-58
+    item 3), or None when they are not words (not a string, or blank)."""
+    from altention import plugin
+    got = plugin.words(d, field)
+    return got if isinstance(got, str) and got.strip() else None
 
 
 def uses_v2(d):
@@ -103,7 +115,7 @@ def file_buttons(found, files):
     for name, where in files:
         for plugin, page in opening if isinstance(where, dict) else ():
             label = found[(plugin, page)]["file_button"]
-            out.append((plugin, page, label if len(files) == 1 else "%s：%s" % (label, name), where))
+            out.append((plugin, page, label if len(files) == 1 else alt_text.t("activity.file_label", label=label, name=name), where))
     return out[:FILE_BUTTONS]
 
 
@@ -143,7 +155,7 @@ def file_view(st, buttons):
 
 def button(title, token):
     v = discord.ui.View(timeout=None)
-    v.add_item(discord.ui.Button(label=("打開 %s" % title)[:80], style=discord.ButtonStyle.primary, custom_id="act:" + token))
+    v.add_item(discord.ui.Button(label=(alt_text.t("activity.open_button", title=title))[:80], style=discord.ButtonStyle.primary, custom_id="act:" + token))
     return v
 
 
@@ -219,13 +231,13 @@ class Activity(object):
         plugin, _, page = str(post.get("activity") or "").partition("/")
         args = post.get("args") if isinstance(post.get("args"), dict) else {}
         if not (NAME.match(plugin) and NAME.match(page)):
-            return "--activity 要寫成 <插件>/<頁>", None
+            return alt_text.t("activity.page_shape"), None
         found = await pages_now()
         if found is None:
-            return "讀不到插件的設定，沒有貼出", None
+            return alt_text.t("activity.unreadable_not_posted"), None
         spec = found.get((plugin, page))
         if spec is None:
-            return "沒有開著的插件 %s 宣告了 Activity 頁 %s" % (plugin, page), None
+            return alt_text.t("activity.no_page", plugin=plugin, page=page), None
         st = self.bot.chan(ch)
         token = remember(st, plugin, page, args)
         self.bot.save()
@@ -235,7 +247,7 @@ class Activity(object):
                 message = await (deliver.deliver(ch, embed=e, view=view, intent="card") if i == len(embeds) - 1
                                  else deliver.deliver(ch, embed=e, intent="card"))
         else:
-            parts = split_message(text) or ["打開 %s" % spec["title"]]
+            parts = split_message(text) or [alt_text.t("activity.open_button", title=spec["title"])]
             for i, part in enumerate(parts):
                 message = await deliver.deliver(ch, part, view=view if i == len(parts) - 1 else None,
                                                 allowed_mentions=discord.AllowedMentions.none(), intent="card")
@@ -258,28 +270,28 @@ class Activity(object):
         st = self.bot.channels_state.get(str(getattr(interaction.channel, "id", ""))) or {}
         b = (st.get("activity") or {}).get(token) if TOKEN.match(token) else None
         if not isinstance(b, dict) or not isinstance(b.get("at"), (int, float)) or time.time() - b["at"] > KEEP_DAYS * 86400:
-            return await alone("這顆按鈕已經失效了，請 Claude 再貼一次。")
+            return await alone(alt_text.t("activity.expired"))
         found = await pages_now()
         if found is None:
-            return await alone("現在讀不到插件的設定，沒有打開。等一下再按一次。")
+            return await alone(alt_text.t("activity.unreadable_now"))
         spec = found.get((b.get("plugin"), b.get("page")))
         if spec is None:
-            return await alone("這一頁已經不在了（插件關了，或不再提供這一頁）。")
+            return await alone(alt_text.t("activity.page_gone"))
         user = interaction.user.id
         if spec["access"] == "owner" and user != config.OWNER_ID:
-            return await alone("這一頁只有擁有者能打開。")
+            return await alone(alt_text.t("activity.owner_only"))
         if spec["access"] not in ("owner", "guild") or \
                 (spec["access"] == "guild" and getattr(interaction, "guild_id", None) != config.GUILD_ID):
-            return await alone("這一頁不能在這裡打開。")  # (a "guild" page: this server's people, in this server)
+            return await alone(alt_text.t("activity.not_here"))  # (a "guild" page: this server's people, in this server)
         if embedded["on"] is False:  # known before the one answer Discord takes (a refused LAUNCH_ACTIVITY ends the interaction)
-            return await alone(NOT_SET_UP % b["plugin"])
+            return await alone(not_set_up(b["plugin"]))
         intent = {"user": str(user), "channel": str(interaction.channel.id), "guild": str(getattr(interaction, "guild_id", "") or ""),
                   "page": b["page"], "args": b.get("args") or {}, "access": spec["access"], "at": time.time()}
         try:
             write_intent(b["plugin"], intent)
         except OSError as e:
             print("[activity] the intent for %s cannot be written (%s)" % (b["plugin"], e), flush=True)
-            return await alone("寫不進要打開哪一頁（%s），沒有打開。" % type(e).__name__)
+            return await alone(alt_text.t("activity.intent_failed", error=type(e).__name__))
         try:
             await interaction.response.launch_activity()
         except discord.HTTPException as e:  # no second answer: the interaction is gone (404), so nothing more is sent

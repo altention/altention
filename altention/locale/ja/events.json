@@ -1,0 +1,10 @@
+{
+ "events.failure_other": "APIエラー（{error}）",
+ "events.failure_rate_limit": "使用量の上限に達しました",
+ "events.failure_authentication_failed": "ログインの有効期限が切れました",
+ "events.failure_billing_error": "請求の問題",
+ "events.failure_invalid_request": "リクエストが拒否されました",
+ "events.failure_server_error": "APIサーバーのエラー",
+ "events.failure_max_output_tokens": "返信が長さの上限を超えました",
+ "events.failure_unknown": "APIエラー"
+}

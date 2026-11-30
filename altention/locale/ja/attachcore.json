@@ -1,0 +1,5 @@
+{
+ "attachcore.not_discord_id": "DiscordのIDではありません：{id!r}",
+ "attachcore.unsafe_name": "安全でないファイル名です：{name!r}",
+ "attachcore.outside_folder": "パスが添付ファイルのフォルダの中にありません：{path}"
+}

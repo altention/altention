@@ -35,9 +35,19 @@ import sys
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from altention import config  # noqa: E402
-from altention.text import t  # noqa: E402
+from altention.text import items, t  # noqa: E402
 
 OLD = config.BOT_OLD_SETTINGS
+
+
+class Said(str):
+    """A move's line for people, with `code` for a program (never its words): "moved", "copied" (written into the new
+    places now, the old file kept), "waiting" (nothing new to write: the old file only waits for proven()) or "kept"
+    (not moved)."""
+    def __new__(cls, words, code):
+        s = str.__new__(cls, words)
+        s.code = code
+        return s
 SECRETS = (("DISCORD_TOKEN", "discord-token"), ("OWNER_ID", "owner-id"), ("GUILD_ID", "guild-id"))
 SETTINGS = (("CLAUDE_BIN", "claude_bin", str), ("CLAUDE_MODEL", "model", str), ("MAX_PARALLEL", "max_parallel", int),
             ("TURN_TIMEOUT", "turn_timeout", int), ("BRIDGE", "bridge", str), ("USER_TMUX", "user_tmux", str),
@@ -113,7 +123,8 @@ def same(a, b):
 
 def write_settings(values):
     """values {dotted: value} into plugins.json's "dcbot", under the instance's git lock, committed. A key already
-    there with another value is left as it is. Returns the dotted keys left. Stop when it cannot be done."""
+    there with another value is left as it is. Returns (the dotted keys left, whether plugins.json was written). Stop
+    when it cannot be done."""
     from altention import sync
     inst = config.instance_dir()
     if not inst:
@@ -149,7 +160,7 @@ def write_settings(values):
                 node[parts[-1]] = value
                 changed = True
             if not changed:
-                return kept
+                return kept, False
             text = json.dumps(d, ensure_ascii=False, indent=2) + "\n"
             json.loads(text)  # what is written reads back
             tmp = path + ".tmp"
@@ -168,7 +179,7 @@ def write_settings(values):
         raise Stop(t("botmove.why_busy"), t("botmove.todo_again"))
     except OSError as e:
         raise Stop(t("botmove.why_settings", kind=type(e).__name__), t("botmove.todo_settings"))
-    return kept
+    return kept, True
 
 
 def digest(data):
@@ -178,8 +189,10 @@ def digest(data):
 def write_secrets(values):
     """values {name: text} into the core's store (one there already with the same value: left as it is; with another
     value: Stop, though checks() has stopped the move before that).
-    Each read back and compared by length and hash. Stop when one cannot be written."""
+    Each read back and compared by length and hash. Returns how many were written now. Stop when one cannot be
+    written."""
     from altention import secret_store
+    wrote = 0
     for name, value in values:
         data = value.encode("utf-8")
         try:
@@ -205,6 +218,8 @@ def write_secrets(values):
             raise Stop(t("botmove.why_store", kind=type(e).__name__), t("botmove.todo_again"))
         if digest(back) != digest(data):
             raise Stop(t("botmove.why_check"), t("botmove.todo_again"))
+        wrote += 1
+    return wrote
 
 
 AUDIT_TIMEOUT = 60
@@ -228,10 +243,11 @@ def tell_audit(line):
 
 def move(tell=False):
     """(code, line, done): 0, "" and True when there is no old file; 0, the line and True once it is moved; 0, the
-    line and False when copied but the old file still waits (proven()); 1, why not and False. tell: the line also
-    goes to #audit (install.sh; the bot posts its own)."""
+    line and False when copied but the old file still waits (proven()); 1, why not and False. The line is a Said
+    (its code: moved, copied, waiting, kept). tell: the line also goes to #audit (install.sh; the bot posts its own),
+    but not a "waiting" one: nothing happened (the copy was said when it was made)."""
     code, line, done = _move()
-    if line and tell:
+    if line and tell and getattr(line, "code", None) != "waiting":
         tell_audit(line)
     return code, line, done
 
@@ -264,7 +280,7 @@ def checks(path):
     known = set(k for k, _ in SECRETS) | set(k for k, _w, _k in SETTINGS)
     unknown = sorted(k for k in env if k not in known)
     if unknown:
-        raise Stop(t("botmove.why_unknown", keys="、".join(unknown)), t("botmove.todo_unknown"))
+        raise Stop(t("botmove.why_unknown", keys=items(unknown)), t("botmove.todo_unknown"))
     try:
         listed = any("dcbot" in (m or {}).get("roles", []) for m in (config.inventory().get("machines") or {}).values())
         # A list that names the bot's machine, and does not know this one by name: never a guess either way (not
@@ -277,10 +293,10 @@ def checks(path):
         raise Stop(t("botmove.why_list"), t("botmove.todo_list"))
     bad = [key for key, _w, kind in SETTINGS if key in env and typed(kind, env[key]) is None]
     if bad:
-        raise Stop(t("botmove.why_value", keys="、".join(bad)), t("botmove.todo_value"))
+        raise Stop(t("botmove.why_value", keys=items(bad)), t("botmove.todo_value"))
     differs = store_differs(env)
     if differs:
-        raise Stop(t("botmove.why_differs", keys="、".join(differs)), t("botmove.todo_differs"), uses_store=True)
+        raise Stop(t("botmove.why_differs", keys=items(differs)), t("botmove.todo_differs"), uses_store=True)
     return env, here
 
 
@@ -425,18 +441,19 @@ def _move():
     try:
         env, here = checks(path)
         settings = {where: typed(kind, env[key]) for key, where, kind in SETTINGS if key in env}
-        dropped, kept = [], []
+        dropped, kept, wrote = [], [], False
         if here:
-            kept += ["dcbot." + k for k in write_settings(settings)]
+            left, wrote = write_settings(settings)
+            kept += ["dcbot." + k for k in left]
         else:
             dropped = [key for key, _w, _k in SETTINGS if key in env]
-        write_secrets([(name, env[key]) for key, name in SECRETS if env.get(key, "").strip()])
+        wrote = write_secrets([(name, env[key]) for key, name in SECRETS if env.get(key, "").strip()]) > 0 or wrote
         if not proven(here):  # a rollback could still bring back a version that reads the old file alone
             remember(t("botmove.why_waiting"), t("botmove.todo_waiting"), waiting=True)
-            line = t("botmove.copied")
+            line = t("botmove.copied" if wrote else "botmove.waiting")  # waiting: copied before, nothing new now
             if kept:
-                line += t("botmove.kept_keys", items="、".join(kept))
-            return 0, line, False
+                line += t("botmove.kept_keys", items=items(kept))
+            return 0, Said(line, "copied" if wrote else "waiting"), False
         try:
             os.remove(path)
         except FileNotFoundError:
@@ -449,16 +466,16 @@ def _move():
             pass
     except Stop as e:
         remember(str(e), e.todo)
-        return 1, t("botmove.kept_store" if e.uses_store else "botmove.kept", why=str(e), todo=e.todo).strip(), False
+        return 1, Said(t("botmove.kept_store" if e.uses_store else "botmove.kept", why=str(e), todo=e.todo).strip(), "kept"), False
     except Exception as e:  # its kind only: an error's text may hold a line of the file
         why = t("botmove.why_error", kind=type(e).__name__)
         remember(why, t("botmove.todo_again"))
-        return 1, t("botmove.kept", why=why, todo=t("botmove.todo_again")).strip(), False
+        return 1, Said(t("botmove.kept", why=why, todo=t("botmove.todo_again")).strip(), "kept"), False
     remember()
-    line = t("botmove.moved") if here else t("botmove.moved_elsewhere", keys="、".join(dropped) or t("botmove.none"))
+    line = t("botmove.moved") if here else t("botmove.moved_elsewhere", keys=items(dropped) or t("botmove.none"))
     if kept:
-        line += t("botmove.kept_keys", items="、".join(kept))
-    return 0, line, True
+        line += t("botmove.kept_keys", items=items(kept))
+    return 0, Said(line, "moved"), True
 
 
 def main(argv):

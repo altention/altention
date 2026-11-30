@@ -18,6 +18,29 @@ class Menus(unittest.TestCase):
         self.assertLessEqual(len(v.children[0].label), 80)
 
 
+class DiscordLimits(unittest.TestCase):
+    """Every language's words fit where Discord puts them: the type modal's title and its text box's label at most
+    45 characters, a button's label at most 80 (Discord refuses the whole modal or message otherwise, and discord.py
+    does not check first: #code-review-2 on de45769d)."""
+
+    def test_modal_and_button_words_fit_in_every_language(self):
+        import asyncio
+        from unittest import mock
+        from altention import text as alt_text
+        for lang in alt_text.LANGUAGES:
+            with mock.patch.object(alt_text, "lang", lambda lang=lang: lang):
+                async def build():
+                    return menus.TypeModal(None, "77"), menus.Menus(None).view("77", [(1, "Yes")])
+                modal, v = asyncio.run(build())
+                self.assertLessEqual(len(modal.title), 45, (lang, modal.title))
+                self.assertLessEqual(len(modal.text.label), 45, (lang, modal.text.label))
+                for b in v.children:
+                    self.assertLessEqual(len(b.label), 80, (lang, b.label))
+                self.assertEqual(v.children[1].label, alt_text.t("menus.type_button"))
+                for key in menus.MOVES.values():  # (added to a panel's label, which cut() keeps to 80)
+                    self.assertLessEqual(len(alt_text.t(key)), 20, (lang, key))
+
+
 
 class Pressed(unittest.TestCase):
     """F3 (screen-change-impact.md, S9): a dialog's button presses its key only onto the dialog it was made for: read

@@ -160,7 +160,9 @@ class Startup(unittest.TestCase):
             bot.pumping = pumping
             bot.get_guild.return_value = None
             bot.audit = mock.AsyncMock()
-            bot.sync_menu = mock.AsyncMock()
+            order = []
+            bot.sync_menu = mock.AsyncMock(side_effect=lambda order=order: order.append("sync"))
+            bot.tmux.read_words = mock.AsyncMock(side_effect=lambda order=order: order.append("words"))
             bot.loop.create_task.side_effect = lambda coro: (coro.close() if asyncio.iscoroutine(coro) else None, mock.Mock())[1]
             with mock.patch.object(main, "git", return_value="abc"), \
                     mock.patch.object(main, "NOTICE", "/nonexistent/notice"), \
@@ -169,6 +171,8 @@ class Startup(unittest.TestCase):
                     mock.patch.object(main.catalog, "load", return_value={}):
                 asyncio.run(main.Bot.on_ready(bot))
             self.assertEqual(bot.perms.soon.call_count, times, "once with the pump; a reconnect: the role events say")
+            self.assertEqual(order, ["words", "sync"] if times else [],
+                             "the language read before the menu is first registered (v0.8.0 ja review A2)")
 
 
 class Events(unittest.TestCase):

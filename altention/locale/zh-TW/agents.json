@@ -1,0 +1,21 @@
+{
+ "agents.agent_head": "🤖 **子代理**{type_part} · {label}",
+ "agents.running": "\n⏳ 執行中，過程在討論串裡",
+ "agents.secs": "{secs:.0f} 秒",
+ "agents.failed_line": "\n❌ 失敗（{failed}） · ",
+ "agents.done_line": "\n✅ 完成 · ",
+ "agents.count": "{done:d}／{started:d} 個代理完成",
+ "agents.count_failed": "、{failed:d} 個失敗",
+ "agents.workflow_running": "{head}\n⏳ 執行中，{count}，過程在討論串裡",
+ "agents.workflow_done": "{head}\n✅ 完成 · {count} · {secs:.0f} 秒",
+ "agents.title_sep": "：",
+ "agents.task": "**任務**\n",
+ "agents.audit_failed": "#{channel}：子代理 {label} → 失敗（{what}）",
+ "agents.workflow_result": "{mark} **{label}**（{took}）\n{result}",
+ "agents.agent_result": "**{outcome}**（{took}）\n{result}",
+ "agents.cut_mark": " …（略）",
+ "agents.agent_type": "（{type}）",
+ "agents.no_result": "（沒有文字結果）",
+ "agents.failed_word": "失敗",
+ "agents.result_word": "結果"
+}

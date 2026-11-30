@@ -21,6 +21,7 @@ from tests import marks  # noqa: E402  (the quote's marks taken out: C-172a P1c)
 from unittest import mock
 
 from bot import posts
+from altention.text import lookup as alt_text_lookup  # noqa: E402
 from tests import tmuxguard  # noqa: F401,E402  (no test reaches a real tmux server)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -127,7 +128,7 @@ class Posts(unittest.TestCase):
         self.assertEqual(self.b.sent, ["📨 來自 #st-1\n我看完了"])
         (cid, text), = self.bot.tmux.given
         self.assertEqual(cid, 2)
-        self.assertIn("這是 #st-1 傳到這個頻道的訊息", text)
+        self.assertIn("This is a message #st-1 sent to this channel", text)
         self.assertIn("altention dc post 1 ", text, "the reply goes by ID: still right after a rename")
         self.assertTrue(marks.plain(text).endswith("我看完了"))
 
@@ -471,11 +472,11 @@ class Posts(unittest.TestCase):
         n = len(self.bot.guild.text_channels)
         said, asked, started = self.new_claude_on({"socket": "/s", "home": "/h", "folder": None},
                                                   channel="t/demo", new_claude="/h/nope", on="far")
-        self.assertEqual(said.split("）", 1)[1], "far 上找不到資料夾 /h/nope，頻道沒有建。")
+        self.assertEqual(said.split(") ", 1)[1], "far 上找不到資料夾 /h/nope，頻道沒有建。")
         self.assertEqual(len(self.bot.guild.text_channels), n, "checked before a channel is made")
         with mock.patch.dict("bot.remote.TRIED", {"far": ["FAR"]}):
             said, _, _ = self.new_claude_on({}, channel="t/demo", new_claude="/h/proj", on="far")
-        self.assertEqual(said.split("）", 1)[1], "連不上 far（ssh FAR），頻道沒有建。")
+        self.assertEqual(said.split(") ", 1)[1], "連不上 far（ssh FAR），頻道沒有建。")
         self.assertEqual(len(self.bot.guild.text_channels), n)
         self.assertFalse(started)
 
@@ -501,7 +502,7 @@ class Posts(unittest.TestCase):
         self.assertEqual((st["cwd"], st.get("home"), asked), (folder, None, []), "the bot's own tmux")
         self.assertIn("已建好 #here", said)
         said, _, _ = self.new_claude_on({}, channel="t/x", new_claude="/no/such/folder", on="botbox")
-        self.assertEqual(said.split("）", 1)[1],
+        self.assertEqual(said.split(") ", 1)[1],
                          "botbox 上找不到資料夾 /no/such/folder，頻道沒有建。資料夾在別台的話，加 --on <機器>。")
 
     def test_resume_and_history_requests(self):
@@ -514,8 +515,17 @@ class Posts(unittest.TestCase):
         self.post(channel="st-0", resume="eb106548", from_channel="1")
         self.assertEqual(asked, [(2, "eb106548")])
         self.assertIn("已切到對話", self.bot.tmux.given[-1][1])
-        self.post(channel="st-1", resume="eb106548", from_channel="2")
-        self.assertIn("不能從這裡換對話", self.bot.tmux.given[-1][1], "an attached pane is the owner's terminal")
+        moved = []
+
+        async def resume_by_agent(ch, sender_ch, post):
+            moved.append((ch.id, sender_ch.id, post["resume"]))
+            return True, "#st-1 開始換對話了"
+        self.bot.mover = types.SimpleNamespace(resume_by_agent=resume_by_agent)
+        self.post(channel="st-1", resume="eb106548", from_channel="2")  # (C-164 C1: the owner's pane, as /move does it)
+        self.assertEqual(moved, [(1, 2, "eb106548")])
+        self.assertIn("開始換對話了", self.bot.tmux.given[-1][1])
+        self.post(channel="st-1", history=True, from_channel="2")
+        self.assertIn("不能從這裡貼紀錄", self.bot.tmux.given[-1][1], "an attached pane is the owner's terminal")
         self.post(channel="notes", history=True, from_channel="2")
         self.assertIn("找不到有 Claude 的頻道", self.bot.tmux.given[-1][1])
 
@@ -562,7 +572,7 @@ class Posts(unittest.TestCase):
             self.assertIn("紀錄沒有貼成", self.bot.tmux.given[-1][1])
             self.bot.channels_state["2"] = {"cwd": "/far/proj", "pane": {"host": "lap", "socket": "/s", "id": "%1"}}
             self.post(channel="st-0", history=True, from_channel="1")
-            self.assertIn("不能從這裡換對話或貼紀錄", self.bot.tmux.given[-1][1], "a pane attached on another machine is the owner's terminal still")
+            self.assertIn("不能從這裡貼紀錄", self.bot.tmux.given[-1][1], "a pane attached on another machine is the owner's terminal still")
 
     def test_a_board_is_edited_in_place(self):
         class Msg(object):
@@ -612,6 +622,104 @@ class Posts(unittest.TestCase):
         mid = self.bot.channels_state["4"]["boards"]["圖表"][0]
         self.assertEqual(show.files[mid], ["chart.png"], "the picture is replaced in place")
         self.assertEqual(self.bot.tmux.given, [])
+
+    def test_a_board_s_updated_line_is_in_the_language_read_just_before(self):
+        """v0.8.0 ja review A8: `language set` redraws the boards at once, while the bot read the settings up to a
+        minute before: the line came out in the language before. The words are read (a stat) before each board."""
+        from bot import framewords, messages
+        sent = []
+
+        class BoardChan(Chan):
+            async def send(self, text, view=None, file=None, silent=False):
+                sent.append(text)
+                return types.SimpleNamespace(id=500 + len(sent))
+        show = BoardChan(4, "行程")
+        self.bot.chans[4] = show
+        self.bot.guild.text_channels.append(show)
+        self.bot.channels_state["4"] = {"plain": True}
+        read = []
+
+        async def read_words():
+            read.append(1)
+            messages.loaded.update(lang="ja", stamp=(1, 2))
+        self.bot.tmux.read_words = read_words
+        with mock.patch.dict(messages.loaded, {"lang": "en", "stamp": (0, 0)}):
+            self.post(channel="行程", board="本週", text="- 週一 開會")
+            self.assertEqual(read, [1])
+            head = framewords.said("updated", stamp="").strip()
+        self.assertEqual(head, alt_text_lookup("dcbot.frames.updated", "ja").replace("{stamp}", "").strip())
+        self.assertIn(head, sent[0])
+
+    def test_a_board_kept_by_its_title_is_taken_over_by_its_id_in_place(self):
+        """i18n 2b: altention dc post --board <id> --title sends board=title, board_id=id. A board kept by its title
+        (posted before) moves to its id, the same message edited, never posted anew; its title may change after;
+        an id and a title both on record: neither moved, the id's used."""
+        class Msg(object):
+            def __init__(self, ch, mid):
+                self.ch, self.id = ch, mid
+
+            async def edit(self, content=None, attachments=None):
+                self.ch.boards[self.id] = content
+                self.ch.files[self.id] = [a.filename for a in attachments] if attachments else self.ch.files.get(self.id)
+                return self
+
+            async def delete(self):
+                del self.ch.boards[self.id]
+
+        class BoardChan(Chan):
+            def __init__(self, cid, name):
+                Chan.__init__(self, cid, name)
+                self.boards, self.next, self.files = {}, 100, {}
+
+            async def send(self, text, view=None, file=None, silent=False):
+                self.next += 1
+                self.boards[self.next] = text
+                self.files[self.next] = [file.filename] if file else None
+                return Msg(self, self.next)
+
+            def get_partial_message(self, mid):
+                return Msg(self, mid)
+        show = BoardChan(4, "行程")
+        self.bot.chans[4] = show
+        self.bot.guild.text_channels.append(show)
+        self.bot.channels_state["4"] = {"plain": True}
+        st = self.bot.channels_state["4"]
+        self.post(channel="行程", board="本週", text="- 週一 開會")  # an engine of before: the title alone
+        with mock.patch.object(posts, "board_ids_safe", lambda: False):  # a rollback could reach a bot without ids
+            self.post(channel="行程", board="本週", board_id="week", text="- 週一 開會 2")
+        self.assertEqual((list(show.boards), st["boards"]), ([101], {"本週": [101]}), "by its title still, not anew")
+        self.assertIn("週一 開會 2", show.boards[101])
+        safe = mock.patch.object(posts, "board_ids_safe", lambda: True)
+        safe.start()
+        self.addCleanup(safe.stop)
+        self.assertEqual(st["boards"], {"本週": [101]})
+        st["board_fails"] = {"本週": 1}
+        with mock.patch("builtins.print") as said:
+            self.post(channel="行程", board="本週", board_id="week", text="- 週二 交報告")
+        self.assertEqual((list(show.boards), st["boards"]), ([101], {"week": [101]}), "the same message, by its id")
+        self.assertNotIn("本週", st.get("board_fails", {}))
+        self.assertIn("week", " ".join(str(c) for c in said.call_args_list))
+        self.post(channel="行程", board="This week", board_id="week", text="- Wed")  # its title in another language
+        self.assertEqual(list(show.boards), [101])
+        self.assertIn("📌 **This week**", show.boards[101])
+        self.assertEqual(st["boards"], {"week": [101]})
+        self.post(channel="行程", board="本週", text="- an old engine again")  # by its title alone: a board of its own
+        self.assertEqual(set(st["boards"]), {"week", "本週"})
+        both = dict(st["boards"])
+        with mock.patch("builtins.print") as said:
+            self.post(channel="行程", board="本週", board_id="week", text="- both on record")
+        self.assertEqual(st["boards"], both, "neither moved")
+        self.assertIn("- both on record", show.boards[101], "the id's board edited")
+        self.assertTrue(any("week" in str(c) for c in said.call_args_list), "said")
+        self.post(channel="行程", board="x", board_id="Not An Id", text="t")  # not an id's shape: by its title
+        self.assertIn("x", st["boards"])
+
+    def test_board_ids_safe_is_boardids_safe(self):
+        """The three facts are read in bot/boardids.py (tests/test_boardids.py); the handler asks it through here."""
+        from bot import boardids
+        for got in (True, False):
+            with mock.patch.object(boardids, "safe", lambda got=got: got):
+                self.assertIs(posts.board_ids_safe(), got)
 
     def test_a_board_is_posted_again_only_when_discord_says_it_is_gone(self):
         """Only NotFound posts a board message anew; a 5xx, a timeout or the network keeps its ID for next time
@@ -782,7 +890,7 @@ class Posts(unittest.TestCase):
         self.assertIn("<#2> 的 Claude 在等你回答問題", self.a.sent[-1])
         self.assertIn("/2/77", self.a.sent[-1])
         self.assertEqual(self.bot.tmux.given[-1][0], 1, "the busy sender is told not to wait")
-        asyncio.run(self.p.answered(self.b, "q1", "已回答"))
+        asyncio.run(self.p.answered(self.b, "q1", "answered"))
         self.assertIn("已回答", edits[-1][1])
         before = len(self.a.sent)
         self.p.owner_spoke(2)  # the owner talks there: later questions are the owner's own business
@@ -861,7 +969,7 @@ class Posts(unittest.TestCase):
         cid, text = self.bot.tmux.given[-1]
         self.assertEqual(cid, 1, "the sender is told")
         self.assertIn("#st-0", text)
-        self.assertIn("不要空等，也不要重送", text)
+        self.assertIn("Do not sit waiting, and do not send it again", text)
 
     def test_a_sender_not_in_a_turn_is_not_told(self):
         self.hold_once()
@@ -947,7 +1055,7 @@ class OwnChannel(unittest.TestCase):
         self.assertEqual(self.b.sent, ["📨 來自 #st-1\n看圖"])
         self.assertEqual(self.b.how[0]["files"], ["a.png", "b.png"])
         (cid, text), = self.bot.tmux.given
-        self.assertIn("（附件：a.png、b.png，在 Discord 的這則訊息上）", text)
+        self.assertIn("(Attachments: a.png, b.png, on this message in Discord)", text)
 
     def test_a_post_of_the_old_shape_one_file(self):
         import base64
@@ -1369,6 +1477,15 @@ class AgentAsks(unittest.TestCase):
             await self.p.handle(post)
         asyncio.run(go())
         return posts.receipt_of(got)
+
+    def test_a_channel_not_found_says_so_by_its_code(self):
+        """C-117 2a (#code-review of a38e3d23): the receipt of a post whose channel the bot cannot find carries
+        "code": "channel", which dcctl turns into exit 5 (not the words)."""
+        from unittest import mock
+        with mock.patch.object(self.p, "channel", mock.AsyncMock(return_value=None)):
+            r = self.handled({"channel": "gone", "text": "x", "from_channel": "1"})
+        self.assertEqual((r["ok"], r.get("code")), (False, "channel"))
+        self.assertIn("找不到頻道 gone", r["why"])
 
     def test_waiting_is_answered_not_shown(self):
         from unittest import mock

@@ -53,11 +53,12 @@ class Start(unittest.TestCase):
         class Bot:
             async def audit(self, text):
                 said.append(text)
-        results = [(0, "複製了", False), (0, "複製了", False), (0, "搬好了", True)]
+        results = [(0, botmove.Said("複製了", "copied"), False), (0, botmove.Said("等著", "waiting"), False),
+                   (0, botmove.Said("搬好了", "moved"), True)]
         with mock.patch.object(botmove, "move", side_effect=lambda: results.pop(0)), mock.patch("builtins.print"), \
                 mock.patch.object(main, "MOVE_EVERY", 0):
             asyncio.run(main.Bot.settle_settings(Bot()))
-        self.assertEqual(said, ["複製了", "搬好了"])
+        self.assertEqual(said, ["複製了", "搬好了"], "manager 11-21: the copy and the delete in #audit, the wait not")
         self.assertEqual(results, [])
 
 

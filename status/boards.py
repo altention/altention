@@ -63,7 +63,11 @@ VIEW_FRESH = 90  # with a standby: the bot's last good lease read (state/lease-v
 ALIVE = 150  # a machine's lease message edited this recently: it is up (dcbot/bot/lease.py ALIVE_SECS)
 SAY_AFTER = 5 * 60  # not posting for a reason other than "the bot is not here" this long: said in #audit
 MSG_MAX = 140  # characters of a doctor message shown
-ORDER = ("頻道", "機器和機器人", "需要注意的事", "在等你的事")
+ORDER = ("channels", "machines", "attention", "waiting")  # the boards' ids, in posting order: the bot keeps each by
+# its id (i18n 2b: the title is in the installation's language, status.board_<id>; one kept by its title before is
+# taken over in place, dcbot/bot/posts.py adopt())
+# the titles a board was kept by before it had an id (in status-posted.json and the bot's state): matched, any language
+OLD_TITLES = {"頻道": "channels", "機器和機器人": "machines", "需要注意的事": "attention", "在等你的事": "waiting"}  # i18n: keep (matched)
 ITEMS_MAX = 15  # items listed under 需要注意的事; the rest are counted in one line
 SETTLE = 150  # seconds the bot is given to put a handed-over board on Discord before it is looked at
 MAKING = 6 * 60  # seconds a board handed over for the first time may take to appear before it is handed over again
@@ -71,10 +75,46 @@ READ_BACK_EVERY = 10  # minutes: in rounds at these minutes of the hour the boar
 READ_BACK = 30  # messages of the channel read back (it holds boards only)
 HEAD = 300  # characters of a board's text compared with what the channel shows
 # seconds after which a board nobody could read back is handed over again though its text is the same
-FALLBACK = {"在等你的事": 30 * 60}
+FALLBACK = {"waiting": 30 * 60}
 FALLBACK_OTHER = 6 * 3600
 # doctor says these two from the same files this reads itself (fresher here): not listed twice
 READ_HERE = ("dcbot.posts-failed", "dcbot.ownerless-sessions")
+WORDS = []  # the plugin's own table of words (status/locale/<language>.json; C-117 1c), read once
+
+
+def words():
+    if not WORDS:
+        engine_on_path()  # (run by cron as a script: the engine is not on the path before this)
+        from altention import text as alt_text
+        WORDS.append(alt_text.for_plugin("status", HERE))
+    return WORDS[0]
+
+
+def t(key, **fields):
+    """Words for the boards, the cron log and #audit in the installation's language."""
+    return words().t(key, **fields)
+
+
+def titles():
+    """{board id: its title} in the installation's language, in posting order."""
+    return {bid: t("status.board_" + bid) for bid in ORDER}
+
+
+# lines once module constants, now looked up when said: (key, its fields), read as %-formats by __getattr__
+SAID = {"GAP_DOWN": ("status.gap_down", ("primary", "here")), "GAP_BACK": ("status.gap_back", ("primary", "here")),
+        "VIEW_SAY": ("status.view_say", ()), "TWO_SAY": ("status.two_say", ("machines",)),
+        "BACK_SAY": ("status.back_say", ()), "NO_LEASE_SAY": ("status.no_lease_say", ("channel", "commands"))}
+
+
+def __getattr__(name):  # TITLE, BOARDS and the SAID lines as before (the tests read them), looked up when read
+    if name == "TITLE":
+        return titles()
+    if name == "BOARDS":
+        return tuple(titles().items())
+    if name in SAID:
+        key, fields = SAID[name]
+        return t(key, **{f: "%s" for f in fields})
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 def bot_state():
@@ -133,11 +173,11 @@ def clock(ts, now):
     """17:05 for a time today, 10-08 17:05 for another day, 時間不明 for what is not a time."""
     ts = moment(ts)
     if ts is None:  # time.localtime(None) is now: what is not a time must not read as one
-        return "時間不明"
+        return t("status.time_unknown")
     try:
         then, today = time.localtime(ts), time.localtime(now)
     except (TypeError, ValueError, OverflowError, OSError):
-        return "時間不明"
+        return t("status.time_unknown")
     same_day = (then.tm_year, then.tm_yday) == (today.tm_year, today.tm_yday)
     return time.strftime("%H:%M" if same_day else "%m-%d %H:%M", then)
 
@@ -180,7 +220,7 @@ def context_share(ctx):
         tokens, size = number(ctx[0]), window(ctx[1])
         if tokens is not None and tokens >= 0 and size:
             return "context %d%%" % round(100.0 * tokens / size)
-    return "context 不明"
+    return t("status.context_unknown")
 
 
 def conversations(channels, here):
@@ -201,19 +241,22 @@ def conversations(channels, here):
 
 def channels_board(channels, here, now, top=TOP):
     if not isinstance(channels, dict):
-        return "讀不到機器人的頻道狀態（dcbot/state/channels.json）"
+        return t("status.no_channel_state")
     rows = conversations(channels, here)
     if not rows:
-        return "目前沒有對話頻道"
+        return t("status.no_conversations")
     lines = []
     for last, cid, st, machine in rows[:top]:
         bg = number(st.get("bg"))
-        doing = "__**在忙**__" if st.get("busy") else ("背景工作 %d" % bg if bg and bg > 0 else "閒著")
+        doing = t("status.busy") if st.get("busy") else (
+            t("status.background", bg=int(bg)) if bg and bg > 0 else t("status.idle"))
         lines.append("- %s · %s · %s · %s · %s" % (mention(cid), doing, context_share(st.get("context")),
-                                                   clock(last, now) if last else "時間不明",
-                                                   harmless(one_line(machine, 40)) if machine else "機器不明"))
+                                                   clock(last, now) if last else t("status.time_unknown"),
+                                                   harmless(one_line(machine, 40)) if machine else
+                                                   t("status.machine_unknown")))
     busy = sum(1 for r in rows if r[2].get("busy"))
-    lines.append("共 %d 個對話頻道，%d 個在忙%s" % (len(rows), busy, "；只列最近 %d 個" % top if len(rows) > top else ""))
+    lines.append(t("status.channels_total", n=len(rows), busy=busy,
+                   only=t("status.channels_only_top", top=top) if len(rows) > top else ""))
     return "\n".join(lines)
 
 
@@ -240,10 +283,10 @@ def doctor_records(path, now):
     recs = data.get("records") if isinstance(data, dict) else None
     at = moment(data.get("at")) if isinstance(data, dict) else None
     if not isinstance(recs, list) or at is None:
-        return [], None, "-# 系統檢查還沒跑完第一輪（每 15 分鐘一次），或結果檔讀不懂"
+        return [], None, t("status.doctor_not_yet")
     recs = [r for r in recs if isinstance(r, dict) and isinstance(r.get("id"), str)]
     if now - at > watch_stale():
-        return recs, at, "-# 機器的資料是 %s 的，之後沒有新的檢查結果" % clock(at, now)
+        return recs, at, t("status.doctor_old", at=clock(at, now))
     return recs, at, None
 
 
@@ -299,10 +342,6 @@ def lease_view(state, here):
             "no_lease": lost.strip().lstrip("#") if isinstance(lost, str) and lost.strip() else None}
 
 
-GAP_DOWN = "%s 沒有回應；系統檢查改由 %s 跑，接手後的第一輪還沒跑完（每 15 分鐘一次）"
-GAP_BACK = "%s 已經回來，還沒切回；系統檢查改由 %s 跑，接手後的第一輪還沒跑完（每 15 分鐘一次）"
-
-
 def standby_gap(state, here, lease, now):
     """On a standby machine that is the bot now (by its bot's lease read): the line said in place of doctor's records
     while none of its own are there since it took over (C-185: its watch runs from then on, every 15 minutes); None
@@ -312,7 +351,8 @@ def standby_gap(state, here, lease, now):
     if view is None or view["holder"] != here:
         return None
     name = harmless(one_line(primary, 40))
-    return (GAP_BACK if last_seen(view, primary, now)[0] else GAP_DOWN) % (name, harmless(one_line(here, 40)))
+    return t("status.gap_back" if last_seen(view, primary, now)[0] else "status.gap_down", primary=name,
+             here=harmless(one_line(here, 40)))
 
 
 def last_seen(view, name, now):
@@ -353,22 +393,23 @@ def bot_line(state, kept, now, here=None, lease=(set(), None)):
     view = lease_view(state, here) if name and here in standbys and primary and primary != here else None
     if view is not None and view["holder"] == here:  # (a standby waiting: the plain line, its bot not running)
         up, _ = last_seen(view, primary, now)
-        line = "機器人：%s（備援，%s 接手，%s %s）" % (name, clock(took_over_at(state), now), harmless(one_line(primary, 40)),
-                                             "已經回來，還沒切回" if up else "沒有回應")
+        line = t("status.bot_standby", name=name, took=clock(took_over_at(state), now),
+                 primary=harmless(one_line(primary, 40)), primary_state=t("status.primary_back") if up else t("status.primary_down"))
     elif since is None:
-        line = "機器人：%s沒有啟動紀錄（還沒通過啟動後的自我檢查，或沒在跑）" % (name + " " if name else "")
+        line = t("status.bot_no_start", name=name + " " if name else "")
     else:
-        inner = "%s 起來" % clock(since, now) + ("，記著 %d 個對話頻道" % kept if kept is not None else "")
-        line = "機器人：%s（%s）" % (name, inner) if name else "機器人：" + inner
+        inner = t("status.bot_up", since=clock(since, now)) + (
+            t("status.bot_keeps", kept=kept) if kept is not None else "")
+        line = t("status.bot_named", name=name, inner=inner) if name else t("status.bot_label") + inner
     try:
         with open(os.path.join(state, "heartbeat"), encoding="utf-8") as f:
             beat = moment(float(f.read().strip()))
     except (OSError, ValueError):
         beat = None
     if beat is None:
-        line += "；**讀不到心跳**"
+        line += t("status.no_heartbeat")
     elif now - beat > BEAT_LATE:
-        line += "；**心跳停了**（最後 %s）" % clock(beat, now)
+        line += t("status.heartbeat_stopped", at=clock(beat, now))
     return line
 
 
@@ -380,8 +421,9 @@ def standby_lines(state, now, here, lease):
     view, out = lease_view(state, here), []
     for s in sorted(standbys):
         up, seen = last_seen(view, s, now)
-        out.append("備援：%s 待命中" % harmless(one_line(s, 40)) if up else "備援：%s **沒有回應**（%s）" % (
-            harmless(one_line(s, 40)), "最後回應 %s" % clock(seen, now) if seen is not None else "查不到最後回應的時間"))
+        out.append(t("status.standby_ready", machine=harmless(one_line(s, 40))) if up else t(
+            "status.standby_down", machine=harmless(one_line(s, 40)),
+            seen=t("status.last_answer", at=clock(seen, now)) if seen is not None else t("status.last_answer_unknown")))
     return out
 
 
@@ -393,12 +435,12 @@ def machines_board(records, note, state, kept, now, here=None, lease=(set(), Non
         if reach is None:
             continue  # nothing said of reaching it: not a machine doctor looked at as one
         if reach.get("status") != "ok":
-            lines.append("- %s · **連不上**" % machine)
+            lines.append(t("status.unreachable", machine=machine))
             continue
         engine = (rs.get("core.engine") or {}).get("value")
         sync = (rs.get("core.last-sync-ok") or {}).get("value")
-        lines.append("- %s · 連得上 · 引擎 %s · 上次同步 %s" % (
-            machine, harmless(one_line(engine, 40)) if isinstance(engine, str) and engine else "不明", clock(sync, now)))
+        shown = harmless(one_line(engine, 40)) if isinstance(engine, str) and engine else t("status.unknown")
+        lines.append(t("status.reachable", machine=machine, engine=shown, sync=clock(sync, now)))
     lines.append(bot_line(state, kept, now, here, lease))
     lines += standby_lines(state, now, here, lease)
     if note:
@@ -407,16 +449,24 @@ def machines_board(records, note, state, kept, now, here=None, lease=(set(), Non
 
 
 # ------------------------------------------------------------------------------------------------ 需要注意的事
-ALERT_TIME = re.compile(r"最新一則（(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4})")
+STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}([+-]\d{4})?$")
+ALERT_TIME = re.compile(r"最新一則（(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4})")  # i18n: keep (a record of a
+# doctor before i18n 2b, with no "latest": its words say when)
 
 
 def alert_time(record):
-    """When the latest alert a core.alerts record speaks of was noted, or None when its message does not say."""
-    found = ALERT_TIME.search(str(record.get("msg") or ""))
-    if not found:
-        return None
+    """When the latest alert a core.alerts record speaks of was noted: its "latest" (i18n 2b), or in a record of
+    before, the time its words give; None when neither says."""
+    latest = record.get("latest")
+    if isinstance(latest, str) and STAMP.match(latest):
+        stamp = latest
+    else:
+        found = ALERT_TIME.search(str(record.get("msg") or ""))
+        if not found:
+            return None
+        stamp = found.group(1)
     try:
-        return time.mktime(time.strptime(found.group(1)[:19], "%Y-%m-%dT%H:%M:%S"))
+        return time.mktime(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S"))
     except (ValueError, OverflowError):
         return None
 
@@ -441,34 +491,37 @@ def attention_board(records, note, state, now):
                 old += int(n) if n and n > 0 else 1
                 newest_old = at if newest_old is None else max(newest_old, at)
                 continue
-        where = r.get("machine") if isinstance(r.get("machine"), str) and r.get("machine") else "全部機器"
-        line = "%s：%s" % (harmless(one_line(where, 40)), harmless(one_line(r.get("msg")) or r["id"]))
-        (fails if r["status"] == "fail" else warns).append("- **有問題** " + line if r["status"] == "fail" else "- " + line)
+        where = r.get("machine") if isinstance(r.get("machine"), str) and r.get("machine") else t("status.all_machines")
+        line = t("status.where_said", where=harmless(one_line(where, 40)),
+                 msg=harmless(one_line(r.get("msg")) or r["id"]))
+        (fails if r["status"] == "fail" else warns).append(
+            t("status.problem") + line if r["status"] == "fail" else "- " + line)
     lines = fails + warns  # what is wrong before what is only worth a look: the cut below takes from the end
     if old:
-        lines.append("- 另有 %d 則超過 3 天的舊提醒（最近一則 %s）" % (old, time.strftime("%m-%d", time.localtime(newest_old))))
+        lines.append(t("status.old_alerts", old=old, day=time.strftime("%m-%d", time.localtime(newest_old))))
     failed = count_json(os.path.join(state, "posts-failed"))
     if failed:
-        lines.append("- 有 %d 則通知送不出去，機器人會再試" % failed)
+        lines.append(t("status.posts_failed", failed=failed))
     ownerless = read_json(os.path.join(state, "ownerless-sessions.json"))
     kept = ownerless.get("kept") if isinstance(ownerless, dict) else None
     if isinstance(kept, list) and kept:
-        lines.append("- 有 %d 個對話的頻道已經不在，機器人沒有關掉它們" % len(kept))
+        lines.append(t("status.ownerless", n=len(kept)))
     away = read_json(os.path.join(state, "channels-unreachable.json"))
     away = away.get("channels") if isinstance(away, dict) else None
     if isinstance(away, list) and away:
         ids = [c.get("channel") for c in away if isinstance(c, dict) and c.get("channel")]
-        lines.append("- Discord 拿不到 %d 個頻道%s" % (len(away), "：" + "、".join(mention(i) for i in ids[:5]) if ids else ""))
+        which = t("status.channel_list", channels=words().items(mention(i) for i in ids[:5])) if ids else ""
+        lines.append(t("status.unreachable_channels", n=len(away), which=which))
     late = read_json(os.path.join(state, "turn-ends-late.json"))
     count = number(late.get("count")) if isinstance(late, dict) else None
     if count and count > 0:
-        lines.append("- 有 %d 次回覆等到上限才收尾（從 %s 算起）" % (count, clock(late.get("since"), now)))
+        lines.append(t("status.turn_ends_late", count=int(count), since=clock(late.get("since"), now)))
     if len(lines) > ITEMS_MAX:
-        lines = lines[:ITEMS_MAX] + ["另有 %d 項沒有列出" % (len(lines) - ITEMS_MAX)]
+        lines = lines[:ITEMS_MAX] + [t("status.more_items", more=len(lines) - ITEMS_MAX)]
     if note:
         lines.append(note)
     elif not lines:
-        return "目前沒有"
+        return t("status.none")
     return "\n".join(lines)
 
 
@@ -483,7 +536,8 @@ def setup_left():
         return False
 
 
-HELD = {"usage_limit": "用量上限", "login": "登入失效", "api_error": "API 錯誤"}  # (C-101; a kind not here: as written)
+HELD = {"usage_limit": "status.usage_limit", "login": "status.login", "api_error": "status.api_error"}  # (C-101; the
+# key of each kind's words; a kind not here: as written)
 
 
 def blocked_rows(channels, now):
@@ -497,19 +551,20 @@ def blocked_rows(channels, now):
         kind, since = b["kind"], moment(b.get("since"))
         machine = one_line(str(b.get("machine") or ""), 30)
         if kind == "dialog":
-            waiting.append((since or 0, cid, "- %s · 終端機有對話框等你按 · 從 %s 起" % (mention(cid), clock(since, now))))
+            waiting.append((since or 0, cid, t("status.dialog", channel=mention(cid), since=clock(since, now))))
             continue
         if kind == "usage_limit" and moment(b.get("until")):
-            what = "用量上限，<t:%d:t> 自己接著做" % int(b["until"])
+            what = t("status.usage_limit_until", until=int(b["until"]))
         elif kind == "login":
-            what = "%s登入失效，等你登入" % (machine + " " if machine else "")
+            what = t("status.login_expired", machine=machine + " " if machine else "")
         elif kind == "api_error":
-            what = "%s，等你按再試一次" % harmless(one_line(str(b.get("detail") or "API 錯誤"), 60))  # (the bot's words for it)
+            what = t("status.api_error_retry",  # (the detail: the bot's words for it)
+                     detail=harmless(one_line(str(b.get("detail") or t("status.api_error")), 60)))
         else:
-            what = HELD.get(kind) or harmless(one_line(kind, 30))
+            what = t(HELD[kind]) if kind in HELD else harmless(one_line(kind, 30))
         if machine and kind != "login":
-            what += "（%s）" % machine
-        held.append((since or 0, cid, "- %s · %s · 從 %s 起" % (mention(cid), what, clock(since, now))))
+            what += t("status.on_machine", machine=machine)
+        held.append((since or 0, cid, t("status.held_row", channel=mention(cid), what=what, since=clock(since, now))))
     return waiting, held
 
 
@@ -524,18 +579,19 @@ def paused_rows(channels, now):
             continue
         when = "<t:%d:%s>" % (int(until), "t" if until - now < 86400 else "f")
         if until <= now:
-            rows.append((until, cid, "- %s · 應該在 %s 恢復，機器人上線後會補叫" % (mention(cid), when)))
+            rows.append((until, cid, t("status.pause_owed", channel=mention(cid), when=when)))
             continue
         held = p.get("held") if isinstance(p.get("held"), list) else []
-        who = harmless(one_line("%s：%s" % (p.get("by") or "?", p.get("why") or ""), 80))
-        rows.append((until, cid, "- %s · 到 %s 恢復 · %s%s" % (mention(cid), when, who, " · 留著 %d 則" % len(held) if held else "")))
+        who = harmless(one_line(t("status.paused_by", by=p.get("by") or "?", why=p.get("why") or ""), 80))
+        rows.append((until, cid, t("status.paused_row", channel=mention(cid), when=when, who=who,
+                                   held=t("status.paused_held", held=len(held)) if held else "")))
     return rows
 
 
 def waiting_board(state, now, setup=False, channels=None):
     folder, rows = os.path.join(state, "asks"), []
     if setup:  # first: nothing else runs as chosen until it is done
-        rows.append((-1, "", "- 設定還沒做完：到 #setup 接著回答（在那裡打任何一句，Claude 會從還沒答的題目接著問）"))
+        rows.append((-1, "", t("status.setup_left")))
     try:
         names = sorted(n for n in os.listdir(folder) if n.endswith(".json") and not n.startswith("."))
     except OSError:
@@ -547,20 +603,21 @@ def waiting_board(state, now, setup=False, channels=None):
         if "owed" in ask:  # closed already; only its result is still owed to another machine (the bot's ask.load()
             continue       # takes it for not open too): nothing the owner can answer
         if ask.get("kind") == "plan":
-            what = "計畫等你核准"
+            what = t("status.plan_waits")
         else:
             asked, answered = ask.get("questions"), ask.get("answers")
             left = (len(asked) if isinstance(asked, list) else 0) - (len(answered) if isinstance(answered, dict) else 0)
-            what = "提問還有 %d 題沒回答" % left if left > 0 else "提問還沒回答完"
+            what = t("status.questions_left", left=left) if left > 0 else t("status.questions_open")
         since = moment(ask.get("ts"))
-        rows.append((since or 0, name, "- %s · %s · 從 %s 等到現在" % (mention(ask["channel"]), what, clock(since, now))))
+        rows.append((since or 0, name, t("status.ask_row", channel=mention(ask["channel"]), what=what,
+                                         since=clock(since, now))))
     dialogs, held = blocked_rows(channels, now)
-    text = "\n".join(r[2] for r in sorted(rows + dialogs)) or "目前沒有"
+    text = "\n".join(r[2] for r in sorted(rows + dialogs)) or t("status.none")
     if held:
-        text += "\n\n**卡住的頻道**\n" + "\n".join(r[2] for r in sorted(held))
+        text += t("status.held_head") + "\n".join(r[2] for r in sorted(held))
     paused = paused_rows(channels, now)
     if paused:
-        text += "\n\n**暫停中的頻道**\n" + "\n".join(r[2] for r in sorted(paused))
+        text += t("status.paused_head") + "\n".join(r[2] for r in sorted(paused))
     return text
 
 
@@ -590,22 +647,24 @@ def settings():
         from altention import config
         channel, here = config.setting("status.channel"), config.this_machine()
     except Exception as e:
-        return None, "實例設定讀不出來（%s: %s）" % (type(e).__name__, e)
+        return None, t("status.settings_unreadable", kind=type(e).__name__, e=e)
     if isinstance(channel, bool) or not isinstance(channel, (str, int)) or not str(channel).strip():
-        return None, "實例設定沒有 status.channel（看板頻道的 ID）"
+        return None, t("status.no_channel_setting")
     return str(channel).strip(), here if isinstance(here, str) else None
 
 
 def post(channel, name, text):
-    """One board through altention dc post; True when it took it."""
+    """One board (`name`: its id in ORDER) through altention dc post, with its title; True when it took it."""
     try:
-        r = subprocess.run([os.path.join(ENGINE, "bin", "altention"), "dc", "post", channel, "--board", name, text],
+        r = subprocess.run([os.path.join(ENGINE, "bin", "altention"), "dc", "post", channel, "--board", name,
+                            "--title", titles().get(name, name), text],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
-        print("status：「%s」貼不出去（%s）" % (name, e))
+        print(t("status.post_failed", title=titles().get(name, name), e=e))
         return False
     if r.returncode != 0:
-        print("status：「%s」貼不出去（altention dc post 結束碼 %d：%s）" % (name, r.returncode, one_line(r.stdout, 200)))
+        print(t("status.post_failed_exit", title=titles().get(name, name), code=r.returncode,
+                said=one_line(r.stdout, 200)))
     return r.returncode == 0
 
 
@@ -617,7 +676,7 @@ def write_posted(posted):
             json.dump(posted, f, ensure_ascii=False)
         os.replace(path + ".tmp", path)
     except OSError as e:
-        print("status：記不下這次貼了什麼（%s）；下一輪會再貼一次" % e)
+        print(t("status.posted_not_noted", e=e))
 
 
 def read_posted(channel):
@@ -627,10 +686,13 @@ def read_posted(channel):
     if not isinstance(was, dict) or was.get("channel") != channel or not isinstance(was.get("boards"), dict):
         return {}
     out = {}
+    ids = OLD_TITLES
     for name, rec in was["boards"].items():
         if isinstance(rec, dict) and isinstance(rec.get("text"), str) and moment(rec.get("at")) is not None:
-            out[name] = {"text": rec["text"], "at": moment(rec["at"]), "seen": moment(rec.get("seen")) or 0}
-    return out
+            if name in ids and ids[name] in was["boards"]:
+                continue  # (noted by its title before and by its id since: the id's)
+            out[ids.get(name, name)] = {"text": rec["text"], "at": moment(rec["at"]), "seen": moment(rec.get("seen")) or 0}
+    return out  # (by id: a file of before, by title, read as by id; written back by id)
 
 
 def bot_alive(state, now):
@@ -643,10 +705,6 @@ def bot_alive(state, now):
     return beat is not None and abs(now - beat) <= BEAT_LATE
 
 
-VIEW_SAY = "看板暫停：還不確定這台是不是正在當機器人（找不到機器人最近留下的紀錄 dcbot/state/lease-view.json），確定前先不貼"
-TWO_SAY = "看板暫停：%s 也認為自己是機器人，為了不重複，兩台都先不貼"
-BACK_SAY = "看板恢復，照常貼了"
-NO_LEASE_SAY = "設了備援，但找不到 #%s（兩台用來確認誰在當機器人的頻道）：看板先照沒有備援的方式貼，只看這台的機器人在不在。要補回這個頻道，在機器人那台跑 %s（跑完會重啟機器人一次；原本設成只通知的，auto 換成 notify）"
 
 
 def heartbeat(state):
@@ -670,15 +728,15 @@ def may_post(state, here, now, lease):
         # standby handing back after a failback told every machine)
     view = lease_view(state, here)
     if view is not None and view["no_lease"]:  # the bot runs as without a standby (no lease channel): as then
-        return True, NO_LEASE_SAY % (harmless(one_line(view["no_lease"], 40)), "、".join(
+        return True, t("status.no_lease_say", channel=harmless(one_line(view["no_lease"], 40)), commands=words().items(
             "altention standby setup %s auto" % harmless(one_line(s, 40)) for s in sorted(standbys)))
     if view is None or abs(now - view["at"]) > VIEW_FRESH:
-        return False, VIEW_SAY
+        return False, t("status.view_say")
     if view["holder"] != here:
         return False, None  # another machine is the bot: its own boards post (this bot is stepping down)
     others = [n for n in view["leaders"] if n != here]
     if others:
-        return False, TWO_SAY % "、".join(harmless(one_line(n, 40)) for n in others)
+        return False, t("status.two_say", machines=words().items(harmless(one_line(n, 40)) for n in others))
     return True, None
 
 
@@ -689,12 +747,12 @@ def say_audit(line):
         subprocess.run([os.path.join(ENGINE, "bin", "altention"), "dc", "notify", "-c", "@audit", line],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
     except Exception as e:
-        print("status：#audit 說不出去（%s）" % e)
+        print(t("status.audit_failed", e=e))
 
 
 def told(posting, why, now):
     """#audit only when the state changes (C-181): `why` (may_post()) said once it has lasted SAY_AFTER, and
-    BACK_SAY once posting again after it was said. Kept in gate_path()."""
+    status.back_say once posting again after it was said. Kept in gate_path()."""
     was = read_json(gate_path())
     was = was if isinstance(was, dict) else {}
     if posting and why is not None:  # posting all the same, with a note (no lease channel): said once, at once
@@ -706,7 +764,7 @@ def told(posting, why, now):
         if not was:
             return
         if posting and was.get("said") is True and was.get("note") is not True:
-            say_audit(BACK_SAY)
+            say_audit(t("status.back_say"))
         new = {}
     elif was.get("why") != why or moment(was.get("since")) is None:
         new = {"why": why, "since": now, "said": False}
@@ -722,7 +780,7 @@ def told(posting, why, now):
             json.dump(new, f, ensure_ascii=False)
         os.replace(path + ".tmp", path)
     except OSError as e:
-        print("status：記不下這輪為什麼沒貼（%s）" % e)
+        print(t("status.gate_not_noted", e=e))
 
 
 def waiting_in_spool(state, channel):
@@ -735,7 +793,7 @@ def waiting_in_spool(state, channel):
     for n in files:
         post = read_json(os.path.join(folder, n))
         if isinstance(post, dict) and isinstance(post.get("board"), str) and str(post.get("channel")).lstrip("#") == channel:
-            names.add(post["board"])
+            names.add(post["board_id"] if isinstance(post.get("board_id"), str) else by_id(post["board"]))
     return names
 
 
@@ -750,8 +808,15 @@ def made(state, channel):
     out = {}
     for name, ids in (kept.items() if isinstance(kept, dict) else ()):
         if isinstance(ids, list) and ids and str(ids[0]).isdigit():
-            out[name] = str(ids[0])
-    return out
+            if by_id(name) != name and by_id(name) in kept:
+                continue  # (kept by its title and by its id: the bot goes by the id's, dcbot/bot/posts.py adopt())
+            out[by_id(name)] = str(ids[0])
+    return out  # (by id: a board the bot still keeps by its title, posted before it had an id, as its id's)
+
+
+def by_id(name):
+    """A board's id from the title it was kept by before it had an id (OLD_TITLES), or the name as it is."""
+    return OLD_TITLES.get(name, name)
 
 
 SHOWN = re.compile(r"^\[\d\d-\d\d \d\d:\d\d:\d\d\] .* \(id (\d+)\)$")
@@ -787,7 +852,8 @@ def says(shown, text, entry=None):
         head = "board_head" in (entry.get("framed") or ())
         body = lines[2:] if head and len(lines) >= 2 else lines
         return "\n".join(body).strip().startswith(text.strip()[:HEAD].rstrip())
-    if len(lines) < 2 or not lines[0].startswith("📌") or "更新於" not in lines[1]:
+    if len(lines) < 2 or not lines[0].startswith("📌") or "更新於" not in lines[1]:  # i18n: keep (only a message with no
+        # ledger entry: posted before C-172a by a bot that wrote this heading in Chinese; every board since has one)
         return False
     return "\n".join(lines[2:]).strip().startswith(text.strip()[:HEAD].rstrip())
 
@@ -852,7 +918,7 @@ def main(argv):
         return 0
     show = "--print" in argv
     if [a for a in argv if a != "--print"]:
-        print("status：只認得 --print")
+        print(t("status.only_print"))
         return 2
     channel, here = settings()
     if show:
@@ -860,7 +926,7 @@ def main(argv):
             print("📌 %s\n%s\n" % (name, text))
         return 0
     if channel is None:
-        print("status：%s，這一輪跳過" % here)
+        print(t("status.skipped", why=here))
         return 0
     round_(channel, here, time.time())
     return 0

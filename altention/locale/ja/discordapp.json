@@ -1,0 +1,12 @@
+{
+ "discordapp.forbidden": "DiscordがHTTP 403（禁止）を返しました",
+ "discordapp.redirect": "Discordがリダイレクト（HTTP {code:d}）を返しました。たどっていません",
+ "discordapp.rate_wait": "Discordがリクエストが多すぎると言っています。もう一度確認するには{minutes:d}分待つ必要があります（429）",
+ "discordapp.http": "DiscordがHTTP {code:d}を返しました",
+ "discordapp.not_json": "Discordの応答がJSONではありません",
+ "discordapp.rate_always": "Discordがリクエストが多すぎると言い続けています（429）",
+ "discordapp.message_content": "「Bot」ページの「Message Content Intent」がまだオンになっていません（オンにしてから「Save Changes」を押します）",
+ "discordapp.public_bot": "「Bot」ページの「Public Bot」がまだオンです：オフにして「Save Changes」を押します（Discordがオフにさせない場合は、先に「Installation」ページで「Install Link」を「None」にして保存してから、戻ってオフにします）",
+ "discordapp.code_grant": "「Bot」ページの「Requires OAuth2 Code Grant」がオンです：オフにして「Save Changes」を押します（オンのままだと招待リンクが失敗します）",
+ "discordapp.guild_install": "「Installation」ページの「Installation Contexts」で「Guild Install」にチェックが入っていません：チェックして「Save Changes」を押します"
+}

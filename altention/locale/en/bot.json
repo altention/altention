@@ -1,0 +1,3 @@
+{
+ "bot.not_found": "No machine looks after the Discord bot: this one has no bot token (~/.config/altention/secrets/core/discord-token), and no machine in the list has the dcbot role"
+}

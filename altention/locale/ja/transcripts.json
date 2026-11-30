@@ -1,0 +1,10 @@
+{
+ "transcripts.bad_id": "会話IDが正しくありません（{sid!r}）",
+ "transcripts.no_record": "この会話の記録が見つかりません（{record}）",
+ "transcripts.unexpected_file": "記録に含まれるべきでないファイルがあります：{name!r}",
+ "transcripts.not_regular": "記録の{name}は通常のファイルではありません",
+ "transcripts.link_or_special": "記録にリンクまたは特殊なファイルがあります：{name!r}",
+ "transcripts.unreadable": "記録を読み取れません（{error}）",
+ "transcripts.wrong_size": "{name}のサイズが正しくありません（{got:d}、正しくは{size:d}）",
+ "transcripts.no_jsonl": "記録に{sid}.jsonlがありません"
+}

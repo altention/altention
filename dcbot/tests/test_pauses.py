@@ -141,7 +141,7 @@ class WhilePaused(Base):
     def test_a_sender_that_does_not_wait_is_told_in_its_channel(self):
         self.handled({"channel": "st-0", "text": "x", "from_channel": "1"})
         told, = self.given_to(1)
-        self.assertTrue(told.startswith("（機器人通知）#st-0 暫停到"), told)
+        self.assertTrue(told.startswith("(Bot notice) #st-0 暫停到"), told)
 
     def test_answer_and_talk_continue_are_refused_waiting_is_not(self):
         for post in ({"answer": "q-1", "pick": ["A"], "why": "w"}, {"talk_continue": True, "why": "w"}):
@@ -184,8 +184,8 @@ class Resuming(Base):
         self.assertTrue(self.b.edits[-1][1].endswith("（已恢復）"))
         given = [marks.plain(t) for t in self.given_to(2)]
         self.assertEqual(given[0], resumed)
-        self.assertIn("（暫停期間 @%d 由 #st-1 傳來）\n> 第一則" % NOW, given[1])
-        self.assertIn("（暫停期間 @%d 由 #st-1 傳來）\n> 第二則" % (NOW + 60), given[2])
+        self.assertIn("(Sent by #st-1 at @%d, while this channel was paused)\n> 第一則" % NOW, given[1])
+        self.assertIn("(Sent by #st-1 at @%d, while this channel was paused)\n> 第二則" % (NOW + 60), given[2])
         self.assertEqual(len(given), 3)
         self.assertNotIn("paused", self.bot.channels_state["2"])
         self.assertIn("#st-0 恢復了", self.bot.audits[-1])
@@ -224,14 +224,14 @@ class Resuming(Base):
         p = self.bot.channels_state["2"].get("paused")
         self.assertEqual((p or {}).get("until"), NOW + 7200, "the new pause is kept")
         self.assertFalse(p.get("resumed"))
-        went = [t for t in self.given_to(2) if "暫停期間" in t]
+        went = [t for t in self.given_to(2) if "while this channel was paused" in t]
         self.assertEqual(len(went), 1, "the one going in when it was paused again")
         self.assertIn("第一則", went[0])
         self.assertEqual([h["text"] for h in p["held"]], ["第二則", "新留的"], "the rest is the new pause's, in order")
         self.now = NOW + 7200
         self.chores()
         self.assertTrue(self.b.sent[-1].startswith("▶️ 恢復了：#st-0"), self.b.sent[-1])
-        went = [t for t in self.given_to(2) if "暫停期間" in t]
+        went = [t for t in self.given_to(2) if "while this channel was paused" in t]
         self.assertEqual([("第二則" in t, "新留的" in t) for t in went[1:]], [(True, False), (False, True)], "each once, in order")
         self.assertNotIn("paused", self.bot.channels_state["2"])
 
@@ -261,7 +261,7 @@ class Resuming(Base):
         self.assertEqual([h["text"] for h in p["held"]], ["第一則", "第二則"], "not lost, still first")
         self.now = NOW + 7200
         self.chores()
-        went = [t for t in self.given_to(2) if "暫停期間" in t]
+        went = [t for t in self.given_to(2) if "while this channel was paused" in t]
         self.assertEqual([("第一則" in t, "第二則" in t) for t in went], [(True, False), (False, True)])
         self.assertNotIn("paused", self.bot.channels_state["2"])
 
@@ -310,7 +310,7 @@ class Resuming(Base):
         self.now += 60
         self.chores()
         given = self.given_to(2)
-        self.assertTrue(given[0].startswith("▶️ 恢復了") and given[0].endswith("（重送）"), given[0])
+        self.assertTrue(given[0].startswith("▶️ 恢復了") and given[0].endswith(" (sent again)"), given[0])
         self.assertEqual(len(given), 3)
         self.assertEqual(sum(t.startswith("▶️") for t in self.b.sent), 1, "one card on Discord")
 
@@ -322,7 +322,7 @@ class Resuming(Base):
         self.now = NOW + 3700
         self.chores()
         given = self.given_to(2)
-        self.assertEqual(given[0], "▶️ 恢復了：…（重送）")
+        self.assertEqual(given[0], "▶️ 恢復了：… (sent again)")
         self.assertEqual(len(given), 3)
         self.assertEqual(self.b.sent[-1], "📨 來自 #st-1\n第二則", "no second card")
 
@@ -365,7 +365,7 @@ class Resuming(Base):
 
     def test_a_failure_that_lasts_is_said_once(self):
         async def submit(origin, text, **kw):
-            if "暫停期間" in text:
+            if "while this channel was paused" in text:
                 raise Fails("a dialog")
         self.bot.tmux.submit = submit
         for i in range(4):
@@ -391,7 +391,7 @@ class Woken(Resuming):
         self.wake()
         given = [marks.plain(t) for t in self.given_to(2)]
         self.assertEqual(len(given), 2)
-        self.assertIn("（暫停期間 @%d 由 #st-1 傳來）\n> 第一則" % NOW, given[0])
+        self.assertIn("(Sent by #st-1 at @%d, while this channel was paused)\n> 第一則" % NOW, given[0])
         self.assertIn("> 第二則", given[1])
         self.assertEqual(self.held(), [])
         self.assertIsNotNone(self.p.pauses.of(2), "the pause goes on")

@@ -24,6 +24,7 @@ import os
 import shutil
 import sys
 import tempfile
+from altention import text as alt_text
 
 RUNTIME = {"sync.json", "bot.json", "global.last", "global.lock", "handback.json", "allow-delete.json",
            # 3a.10: what the real sync, update.py and their launchers write every round (they may run during the tests).
@@ -54,7 +55,7 @@ LIVE_FOLDERS = ("plugin-src", "usage-guard")
 # words ({"machine", "epoch"}: dcbot/bot/main.py); a test that writes other words there is caught as before
 BY_CONTENT = ("bot-host",)
 _started = None
-LIVE_LINE = "✓ 正式程序在測試期間改了"  # deploy.sh shows these lines of a run that passed
+LIVE_LINE = "✓ 正式程序在測試期間改了"  # deploy.sh shows these lines of a run that passed  # i18n: keep (dcbot/deploy.sh greps lines starting with it)
 
 
 def plugin_names():
@@ -129,15 +130,71 @@ def _check(home, before, plugins=()):
     from altention import statefile  # standard library only, nothing read at import
     live = [k for k in new + changed if not k.endswith("/") and statefile.written_live(k)]
     for item in live:
-        sys.stderr.write("%s：%s（不是測試寫的，放行）\n" % (LIVE_LINE, item))
+        sys.stderr.write(alt_text.t("testing.live_changed", live_line=LIVE_LINE, item=item))
     new, changed = [k for k in new if k not in live], [k for k in changed if k not in live]
     if new or gone or changed:
-        sys.stderr.write("\n✗ 測試動到了真的家目錄（%s）：\n" % home)
-        for label, items in (("新增", new), ("不見", gone), ("改過", changed)):
+        sys.stderr.write(alt_text.t("testing.home_touched", home=home))
+        for label, items in ((alt_text.t("testing.added"), new), (alt_text.t("testing.gone"), gone), (alt_text.t("testing.changed"), changed)):
             for item in items[:20]:
-                sys.stderr.write("  %s：%s\n" % (label, item))
+                sys.stderr.write(alt_text.t("testing.home_line", label=label, item=item))
         sys.stderr.flush()
         os._exit(1)
+
+
+def engine_files(root):
+    """The files of the engine at `root` (relative, with /): those git tracks; where it is not a git checkout (an
+    archive, a tarball: manager 11-30, 12-01) every file found by walking it, leaving out what its .gitignore files
+    leave out (runtime state such as dcbot/state/, links the sync makes: #code-review on a3286a2d, 3284 lines of
+    dcbot/state* on an engine in use). The .gitignore reading covers what this engine's files use: a name or glob,
+    a trailing / for a folder only, a leading or inner / anchoring it to that file's folder; ! lines are passed over."""
+    import fnmatch
+    import subprocess
+    r = subprocess.run(["git", "-C", root, "ls-files", "-z"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                       timeout=60)
+    if r.returncode == 0 and r.stdout:
+        return [p for p in r.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
+    rules = {}  # folder (relative, "" for root) -> [(pattern, anchored, folder_only)]
+
+    def read_rules(rel):
+        try:
+            with open(os.path.join(root, rel, ".gitignore"), encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            return []
+        out = []
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith(("#", "!")):
+                continue
+            folder_only = line.endswith("/")
+            line = line.rstrip("/")
+            out.append((line.lstrip("/"), "/" in line, folder_only))
+        return out
+
+    def ignored(rel, is_dir):
+        name = rel.rsplit("/", 1)[-1]
+        if name == ".git" or (is_dir and name in (".venv", "node_modules", "__pycache__")):
+            return True
+        for base, pats in rules.items():
+            if base and not rel.startswith(base + "/"):
+                continue
+            inside = rel[len(base) + 1:] if base else rel
+            for pat, anchored, folder_only in pats:
+                if folder_only and not is_dir:
+                    continue
+                if fnmatch.fnmatchcase(inside if anchored else name, pat):
+                    return True
+        return False
+
+    out = []
+    for top, dirs, names in os.walk(root):
+        rel_top = os.path.relpath(top, root).replace(os.sep, "/")
+        rel_top = "" if rel_top == "." else rel_top
+        rules[rel_top] = read_rules(rel_top)
+        head = rel_top + "/" if rel_top else ""
+        dirs[:] = sorted(d for d in dirs if not ignored(head + d, True))
+        out += [head + n for n in sorted(names) if not ignored(head + n, False)]
+    return out
 
 
 def guard_home():
@@ -227,10 +284,9 @@ def golden(case, actual, spec, folder=None):
             json.dump({"case": case, "folder": folder, "spec": spec,
                        "ext": ".txt" if isinstance(actual, str) else ".json", "text": text}, f, ensure_ascii=False)
     if path is None:
-        raise AssertionError("golden %s 還沒有（spec %s）：確定這就是介面之後，跑 tools/golden update %s" % (case, spec, case))
+        raise AssertionError(alt_text.t("testing.golden_missing", case=case, spec=spec))
     with open(path, encoding="utf-8") as f:
         want = "".join(line for i, line in enumerate(f) if not line.startswith(GOLDEN_HEAD))
     if want != text:
         diff = "".join(difflib.unified_diff(want.splitlines(True), text.splitlines(True), "golden", "now"))
-        raise AssertionError("golden %s 變了（spec %s）：\n%s\n介面真的要改：tools/golden update %s，commit 訊息寫一行 "
-                             "golden: %s — <為什麼>" % (case, spec, diff, case, case))
+        raise AssertionError(alt_text.t("testing.golden_changed", case=case, spec=spec, diff=diff))

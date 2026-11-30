@@ -1,0 +1,23 @@
+{
+ "catalog.newer_engine": "{tag} 要比較新的引擎（plugin.json 用了 v0.6.0 起的寫法），先更新引擎",
+ "catalog.github_status": "GitHub 回 {status}",
+ "catalog.github_unreadable": "GitHub 的回應讀不懂",
+ "catalog.github_not_list": "GitHub 的回應不是清單",
+ "catalog.raw_status": "raw.githubusercontent.com 回 {status}",
+ "catalog.json_unreadable": "{tag} 的 plugin.json 讀不懂：{error}",
+ "catalog.wrong_name": "{tag} 的 plugin.json 的 name 是 {got!r}，不是 {name!r}",
+ "catalog.limited": "GitHub 限流，{at} 之後再看官方插件清單",
+ "catalog.unreached": "連不上 GitHub，官方插件清單用上次的（{e}）",
+ "catalog.same": "官方插件清單沒有變",
+ "catalog.look_failed": "官方插件清單沒看成（{name}: {error}），用上次的",
+ "catalog.not_there": "{tag} 沒有 plugin.json（或太大）",
+ "catalog.count.one": "官方插件清單：{n} 個{partial}",
+ "catalog.count.other": "官方插件清單：{n} 個{partial}",
+ "catalog.partial": "（時間到了，其他的下一輪看）",
+ "catalog.news": "🧩 官方插件清單多了：{plugins}。要裝的話，到 #setup 跟 Claude 說{how}。",
+ "catalog.news_sep": "；",
+ "catalog.news_item": "{title}（{name}）",
+ "catalog.news_item_pitch": "{title}（{name}）：{pitch}",
+ "catalog.news_how_one": "「裝 {name}」",
+ "catalog.news_how_many": "「裝」加上括號裡的名稱"
+}

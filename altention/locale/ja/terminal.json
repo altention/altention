@@ -1,0 +1,14 @@
+{
+ "terminal.no_shell_why": "tmux `{session}`でシェルを開けません（{why}）",
+ "terminal.no_shell": "tmux `{session}`でシェルを開けません",
+ "terminal.rerun": "🔁 もう一度実行",
+ "terminal.screen": "📺 画面",
+ "terminal.error": "エラーが発生しました：{error}",
+ "terminal.running": "\n-# ⏳ 実行中",
+ "terminal.finished": "\n-# {mark} 終了コード{code} · {secs:.0f}秒",
+ "terminal.running_for": "\n-# ⏳ 実行中 {secs:.0f}秒",
+ "terminal.full_output": "出力全体：",
+ "terminal.owner_only": "オーナーだけが使えます。",
+ "terminal.no_shell_open": "（開いているシェルはありません）",
+ "terminal.command_gone": "このコマンドはもう見つかりません。"
+}

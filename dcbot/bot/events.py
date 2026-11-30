@@ -5,6 +5,7 @@ import re
 
 from altention.connectors.claude_code import transcript
 from altention.connectors.claude_code.screen import BTW_MAX  # how long a line Claude Code takes for a paste
+from . import toclaude, wordscore
 
 
 def waiting(spool):
@@ -140,16 +141,15 @@ def btw_prompt(pairs, question, limit=BTW_MAX, fresh=False):
     within `limit` characters. A question longer than that alone is returned as it is: btw_ask refuses it."""
     question = " ".join(question.split())
     earlier = []
-    frame = len("（接續這段旁支對話；其他 /btw 的問答與這裡無關。這段對話先前的問答：）現在的問題：")
+    frame = len(toclaude.BTW_THREAD % ("", ""))  # (in English, as every frame Claude is handed: toclaude.py)
     for q, a in reversed(pairs):
-        item = "問：%s → 答：%s" % (" ".join(q.split())[:80], " ".join(a.split())[:160])
-        if frame + len("；".join([item] + earlier)) + len(question) > limit:
+        item = toclaude.BTW_ITEM % (" ".join(q.split())[:80], " ".join(a.split())[:160])
+        if frame + len(toclaude.BTW_SEP.join([item] + earlier)) + len(question) > limit:
             break
         earlier.insert(0, item)
     if not earlier:  # `fresh`: the last /btw came from another thread, and /btw may still remember it
-        return "（這是新的旁支問題，和先前其他 /btw 的問答無關）%s" % question if fresh else question
-    return "（接續這段旁支對話；其他 /btw 的問答與這裡無關。這段對話先前的問答：%s）現在的問題：%s" % (
-        "；".join(earlier), question)
+        return toclaude.BTW_FRESH % question if fresh else question
+    return toclaude.BTW_THREAD % (toclaude.BTW_SEP.join(earlier), question)
 
 
 
@@ -191,30 +191,50 @@ def posted_ids(texts):
     return out
 
 
-def footer(tools, seconds, background=0, ctx=None, tail=""):
+def footer(tools, seconds, background=0, ctx=None, tail="", info=None):
     """The small grey line under a reply: tools used, time taken, background work still running, how full
-    the context window is; `tail` last (footer_tail(): with a standby, the machine and the turn's id)."""
+    the context window is, the model and how hard it reasoned (`info`: the event's dc_turn_info, any harness's:
+    what it lacks is not said, C-177); `tail` last (footer_tail(): with a standby, the machine and the turn's id)."""
+    from . import framewords  # (here: dcremote takes this module with the standard library alone)
     bits = []
     if tools:
         bits.append(", ".join("%s×%d" % kv for kv in sorted(tools.items(), key=lambda kv: -kv[1])))
     if seconds is not None:
-        bits.append("%.0f 秒" % seconds)
+        bits.append(framewords.said("seconds", n="%.0f" % seconds))
     if background:
-        bits.append("背景工作 %d 個進行中" % background)
+        bits.append(framewords.said("background", n=background))
     if ctx:
         bits.append(context_share(ctx))
+    info = info if isinstance(info, dict) else {}
+    for key, field in (("model", "name"), ("reasoning", "level")):
+        value = info.get(key)
+        if isinstance(value, str) and value.strip():
+            from . import messages
+            bits.append(messages.footer(key, **{field: " ".join(value.split())[:40]}))
     if tail:
         bits.append(tail)
     return "-# " + " · ".join(bits) if bits else ""
 
 
-FAILURES = {"rate_limit": "用量達到上限", "authentication_failed": "登入失效", "billing_error": "帳務問題",
-            "invalid_request": "請求被拒", "server_error": "API 伺服器錯誤", "max_output_tokens": "回覆超過長度上限",
-            "unknown": "API 錯誤"}
+class _Failures(dict):
+    """The API's error code -> the key of its words; looked up when asked ([] and get() give the words, in the
+    installation's language at that moment), so tmux_bridge.FAILURES and its callers read it as the dict of words
+    it was."""
+
+    def __getitem__(self, code):
+        return wordscore.t(dict.__getitem__(self, code))
+
+    def get(self, code, default=None):
+        return self[code] if code in self else default
+
+
+FAILURES = _Failures({code: "events.failure_" + code for code in (
+    "rate_limit", "authentication_failed", "billing_error", "invalid_request", "server_error", "max_output_tokens",
+    "unknown")})
 
 
 def failure(ev):
     """The words for why a request of Claude's failed (a StopFailure, as the connector sorted it: `dc_why` is the
     API's error code), and what the API said of it: (what, detail)."""
-    what = FAILURES.get(ev.get("dc_why") or "unknown", "API 錯誤（%s）" % ev.get("error"))
+    what = FAILURES.get(ev.get("dc_why") or "unknown", wordscore.t("events.failure_other", error=ev.get("error")))
     return what, (ev.get("last_assistant_message") or ev.get("error_details") or "").strip()

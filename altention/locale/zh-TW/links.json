@@ -1,0 +1,6 @@
+{
+ "links.foreign": "略過 {name}：{path} 是別的程式的連結（→ {points}），請用 altention",
+ "links.not_link": "略過 {name}：{path} 已存在而且不是連結，請手動處理",
+ "links.alt_taken": "略過 alt：這台已經有別的 alt（{path}），請用 altention",
+ "links.failed": "略過 {name}：建不起來（{e}），其他照常"
+}

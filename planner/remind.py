@@ -49,12 +49,45 @@ STATE = os.path.expanduser("~/.cache/remind-state.json")
 LATE = 3
 EMPTY = {"items": []}
 FOLDER = "{data}/planner"  # the secretary's folder: its CLAUDE.md, plan.md and the default reminders.json
-PLAN_EMPTY = "# 短期計畫\n\n## 今天\n\n## 這週\n\n## 之後\n\n## 做完了\n"
-BRIEFINGS = [  # (name, the time when planner.briefings does not say, the message)
-    ("morning", {"at": "08:00", "days": "daily"}, "⏰ 每日早報：照 CLAUDE.md 寫今天的早報。"),
-    ("evening", {"at": "22:00", "days": "daily"}, "🌙 晚間回顧：照 CLAUDE.md 問我今天做完了什麼，更新短期計畫。"),
-    ("weekly", {"at": "21:00", "days": ["sun"]}, "📅 每週回顧：照 CLAUDE.md 整理這週、規劃下週。"),
+_BRIEFINGS = [  # (name, the time when planner.briefings does not say, the key of the message)
+    ("morning", {"at": "08:00", "days": "daily"}, "planner.morning_message"),
+    ("evening", {"at": "22:00", "days": "daily"}, "planner.evening_message"),
+    ("weekly", {"at": "21:00", "days": ["sun"]}, "planner.weekly_message"),
 ]
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # scheduler's day numbers 0-6, as keys planner.day_<day>
+WORDS = []  # the plugin's own table of words (planner/locale/<language>.json; C-117 1c), read once
+
+
+def words():
+    if not WORDS:
+        if HOME_REPO not in sys.path:  # run by cron as a script: the engine is not on the path before main()
+            sys.path.insert(0, HOME_REPO)
+        from altention import text as alt_text
+        WORDS.append(alt_text.for_plugin("planner", HERE))
+    return WORDS[0]
+
+
+def t(key, **fields):
+    return words().t(key, **fields)
+
+
+def briefings():
+    """[(name, its default time, the message)] in the installation's language: the message is written into the
+    schedule file once (add_briefings) and from then on is the file's own words."""
+    return [(name, when, t(key)) for name, when, key in _BRIEFINGS]
+
+
+def plan_empty():
+    """The empty plan.md put into the secretary's folder."""
+    return t("planner.plan_empty")
+
+
+def __getattr__(name):  # BRIEFINGS and PLAN_EMPTY as before (ops/plugins.py and the tests read them), looked up when read
+    if name == "BRIEFINGS":
+        return briefings()
+    if name == "PLAN_EMPTY":
+        return plan_empty()
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 def write_new(path, text):
@@ -85,7 +118,7 @@ def secretary_folder(folder=None, seed=None):
         named = named_folder()
         if named is not None:
             if not os.path.isdir(named):
-                raise OSError("planner.folder 指定的 %s 不是一個資料夾" % named)
+                raise OSError(t("planner.folder_not_dir", named=named))
             if seed:
                 seed(named)  # nothing of planner's is committed in an owner's own folder
             return named
@@ -100,7 +133,7 @@ def secretary_folder(folder=None, seed=None):
         cloned = clone_back(folder, remote)
     with open(os.path.join(HERE, "CLAUDE.template.md"), encoding="utf-8") as f:
         write_new(os.path.join(folder, "CLAUDE.md"), f.read())
-    write_new(os.path.join(folder, "plan.md"), PLAN_EMPTY)
+    write_new(os.path.join(folder, "plan.md"), plan_empty())
     changed = seed(folder) if seed else None
     make_repo(folder, cloned)
     inside = changed and os.path.dirname(os.path.abspath(changed)) == os.path.abspath(folder)
@@ -147,7 +180,7 @@ def clone_back(folder, remote):
     except Exception as e:
         ok, text = False, "%s: %s" % (type(e).__name__, e)
     if not ok:
-        print("remind：%s，先在這台建新的" % text, file=sys.stderr)
+        print(t("planner.clone_failed", text=text), file=sys.stderr)
     return ok
 
 
@@ -168,12 +201,12 @@ def make_repo(folder, cloned=False):
     for args in steps:
         r = git_in(folder, *args)
         if r.returncode != 0:
-            print("remind：秘書的資料夾做不成 git repo（git %s：%s）" % (args[0], said(r)), file=sys.stderr)
+            print(t("planner.repo_failed", step=args[0], said=said(r)), file=sys.stderr)
             return
     who = [] if git_in(folder, "config", "user.email").stdout.strip() else ["-c", "user.name=altention", "-c", "user.email=altention@localhost"]
     r = git_in(folder, *(who + ["commit", "-q", "-m", "secretary: the folder as it was made on this machine"]))
     if r.returncode != 0:
-        print("remind：秘書的資料夾第一次 commit 失敗（%s）" % said(r), file=sys.stderr)
+        print(t("planner.first_commit_failed", said=said(r)), file=sys.stderr)
 
 
 def commit_file(folder, path, message):
@@ -182,7 +215,7 @@ def commit_file(folder, path, message):
     for args in (["add", "--", os.path.basename(path)], who + ["commit", "-q", "-m", message, "--", os.path.basename(path)]):
         r = git_in(folder, *args)
         if r.returncode != 0:
-            print("remind：%s 沒有 commit（%s）" % (os.path.basename(path), said(r)), file=sys.stderr)
+            print(t("planner.not_committed", file=os.path.basename(path), said=said(r)), file=sys.stderr)
             return
 
 
@@ -198,7 +231,7 @@ def attach_remote(folder, remote):
     except Exception as e:
         what, text = "error", "%s: %s" % (type(e).__name__, e)
     if what not in ("same", "none"):
-        print("remind：%s" % text, file=sys.stderr)
+        print(t("planner.remind_said", text=text), file=sys.stderr)
 
 
 def own_files():
@@ -232,16 +265,16 @@ def briefing_times():
     if chosen is None:
         chosen = {}
     if not isinstance(chosen, dict):
-        raise ValueError("planner.briefings 要是物件，例如 {\"morning\": {\"at\": \"07:30\", \"days\": \"daily\"}}")
+        raise ValueError(t("planner.briefings_not_object"))
     out = {}
-    for name, default, _ in BRIEFINGS:
+    for name, default, _ in _BRIEFINGS:
         when = chosen.get(name, default)
         try:
             scheduler.parse({"items": [{"name": name, "when": when, "do": {"message": "x"}}]})
         except scheduler.ScheduleError as e:
-            raise ValueError("planner.briefings.%s 讀不懂（%s）" % (name, e))
+            raise ValueError(t("planner.briefing_unreadable", name=name, e=e))
         if "at" not in when:
-            raise ValueError("planner.briefings.%s 要寫 at 和 days（每天或每週的時間）" % name)
+            raise ValueError(t("planner.briefing_needs_at", name=name))
         out[name] = when
     return out
 
@@ -257,7 +290,7 @@ def add_briefings(path, default=None):
     path = os.path.expanduser(path)
     if not os.path.exists(path):
         if path != default:
-            raise ValueError("%s 不存在，沒有加早報和回顧" % path)
+            raise ValueError(t("planner.file_missing", path=path))
         if os.path.isdir(os.path.dirname(path)):  # the secretary's folder being made (--secretary): before its commit
             write_new(path, json.dumps(EMPTY) + "\n")
         else:
@@ -266,15 +299,15 @@ def add_briefings(path, default=None):
         try:
             data = json.load(f)
         except ValueError as e:
-            raise ValueError("%s 讀不懂（%s），沒有加早報和回顧" % (path, e))
+            raise ValueError(t("planner.file_unreadable", path=path, e=e))
     items = data if isinstance(data, list) else data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
-        raise ValueError("%s 沒有 items 清單，沒有加早報和回顧" % path)
+        raise ValueError(t("planner.no_items", path=path))
     there = {it.get("name") for it in items if isinstance(it, dict)}
-    added = [name for name, _, _ in BRIEFINGS if name not in there]
+    added = [name for name, _, _ in _BRIEFINGS if name not in there]
     if not added:
         return []
-    items.extend({"name": name, "when": times[name], "do": {"message": text}} for name, _, text in BRIEFINGS if name in added)
+    items.extend({"name": name, "when": times[name], "do": {"message": text}} for name, _, text in briefings() if name in added)
     tmp = "%s.tmp-%d" % (path, os.getpid())
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
@@ -294,7 +327,7 @@ def zone_now():
     from altention import scheduler
     zone, _, problem = scheduler.timezone()
     if zone is None:  # a setting that cannot be used: this machine's own zone, and why
-        print("remind：時區設定不能用，照這台機器的時區：%s" % problem, file=sys.stderr)
+        print(t("planner.zone_unusable", problem=problem), file=sys.stderr)
         zone = scheduler.SystemZone()
     return zone, zone.local(time.time())
 
@@ -329,15 +362,16 @@ def own_channel():
 
 
 def when_text(item):
-    """An item's time as a person reads it: 每天 21:00, 每週日 21:00, 2026-10-20 09:00 (one time), 每 10 分鐘."""
+    """An item's time as a person reads it (planner.when_*): daily at 21:00, every Sun at 21:00, 2026-10-20 09:00
+    (once), every 10 minutes."""
     if item["kind"] == "once":
-        return "%s（一次）" % item["once"].strftime("%Y-%m-%d %H:%M")
+        return t("planner.when_once", time=item["once"].strftime("%Y-%m-%d %H:%M"))
     if item["kind"] == "at":
         clock = "%02d:%02d" % (item["at"] // 60, item["at"] % 60)
         if item["days"] is None:
-            return "每天 " + clock
-        return "每週%s %s" % ("、".join("一二三四五六日"[d] for d in item["days"]), clock)
-    return "每 %d 分鐘（這裡不送，只有訊息的定時和一次性提醒會送）" % (item["every"] // 60)
+            return t("planner.when_daily", clock=clock)
+        return t("planner.when_weekly", days=t("planner.days_sep").join(t("planner.day_" + DAYS[d]) for d in item["days"]), clock=clock)
+    return t("planner.when_every", minutes=item["every"] // 60)
 
 
 def load(path):
@@ -380,23 +414,23 @@ def main(argv):
         try:
             folder = secretary_folder(seed=seed)
         except Exception as e:  # settings not readable, a folder that cannot be made: said
-            print("remind：秘書的資料夾建不起來或找不到（%s）" % e, file=sys.stderr)
+            print(t("planner.folder_failed", e=e), file=sys.stderr)
             return 1
         for e in problems:  # the folder printed all the same: the secretary works without them
-            print("remind：早報和回顧沒有加進排程檔（%s）" % e, file=sys.stderr)
+            print(t("planner.briefings_not_added", e=e), file=sys.stderr)
         print(folder)
         return 1 if problems else 0
     if not files:
         try:
             files, default = own_files()
         except Exception as e:  # settings or plugin.json not readable: said, nothing sent
-            print("remind：讀不到要看哪些排程檔（%s）" % e, file=sys.stderr)
+            print(t("planner.files_unknown", e=e), file=sys.stderr)
             return 1
         if default and not check:  # --where makes it: the Claude asking is about to write into it
             try:
                 make_default(default)
             except OSError as e:
-                print("remind：建不起來預設的排程檔 %s（%s）" % (default, e), file=sys.stderr)
+                print(t("planner.default_failed", default=default, e=e), file=sys.stderr)
     if where:
         for path in files:
             print(path)
@@ -410,21 +444,21 @@ def main(argv):
     zone, now = zone_now()
     for path in files:
         if not os.path.exists(os.path.expanduser(path)):  # nobody has written one yet
-            print("%s：還沒有提醒（檔案還不存在）" % path)
+            print(t("planner.no_reminders_yet", path=path))
             continue
         try:
             data = load(path)
         except (OSError, ValueError, scheduler.ScheduleError) as e:
-            print("%s：讀不懂（%s）" % (path, e))
+            print(t("planner.unreadable", path=path, e=e))
             continue
         for it in data["items"]:
             key = "%s#%s" % (os.path.abspath(os.path.expanduser(path)), it["name"])
             if check:
-                print("%s · %s：%s %s" % (path, it["name"], "開" if it.get("enabled", True) else "關", when_text(it)))
+                print(t("planner.check_line", path=path, name=it["name"], state=t("planner.on") if it.get("enabled", True) else t("planner.off"), when=when_text(it)))
             elif due(it, now, state.get(key)):
                 channel = it["do"].get("channel") or own_channel()
                 if not channel:
-                    print("%s · %s：沒有寫 channel，planner.channel 也沒設，不知道送去哪個頻道" % (path, it["name"]), file=sys.stderr)
+                    print(t("planner.no_channel", path=path, name=it["name"]), file=sys.stderr)
                     continue
                 r = subprocess.run([os.path.join(HOME_REPO, "bin", "altention"), "dc", "post", channel, it["do"]["message"]])
                 if r.returncode == 0:

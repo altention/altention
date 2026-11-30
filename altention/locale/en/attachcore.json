@@ -1,0 +1,5 @@
+{
+ "attachcore.not_discord_id": "Not a Discord id: {id!r}",
+ "attachcore.unsafe_name": "Unsafe file name: {name!r}",
+ "attachcore.outside_folder": "The path is not inside the attachments folder: {path}"
+}

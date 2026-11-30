@@ -1,0 +1,9 @@
+{
+ "unsent.resend": "Send again",
+ "unsent.owner_only": "Only the owner can use this.",
+ "unsent.auto_dialog": "It will be sent by itself once the dialog closes",
+ "unsent.auto_box": "It will be sent by itself once the terminal is back at the plain input box",
+ "unsent.press_resend": "press Send again below",
+ "unsent.when_done": "Once that is done, {said}",
+ "unsent.auto_short": "it will be sent by itself"
+}

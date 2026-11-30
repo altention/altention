@@ -130,13 +130,14 @@ class Kept(unittest.TestCase):
             await asyncio.sleep(0)
             return task.cancelled()
         self.assertTrue(asyncio.run(go()), "the tasks are cancelled after it is said")
-        self.assertEqual(said, [tmux_bridge.LANE_KEPT_RESTART % "#lab 2 則（含回覆）、#notes 1 則" + tmux_bridge.LANE_KEPT_REPLY_GONE])
+        self.assertEqual(said, ["重啟時，別台傳來的事件還有沒處理完的，丟掉了：#lab 2 則（含回覆）、#notes 1 則；含回覆的頻道少貼了那則回覆，"
+                                "可以在那個頻道用 /screen 看 Claude 的終端機畫面（已經捲走的話，要到那台的 tmux 看）"])
 
     def test_without_a_reply_no_word_of_one(self):
         b, said = self.bridge()
         del b.lane_held["1"]
         asyncio.run(b.say_lane_kept())
-        self.assertEqual(said, [tmux_bridge.LANE_KEPT_RESTART % "#notes 1 則"])
+        self.assertEqual(said, ["重啟時，別台傳來的事件還有沒處理完的，丟掉了：#notes 1 則"])
 
     def test_nothing_kept_nothing_said(self):
         b, said = self.bridge()
@@ -160,7 +161,7 @@ class Kept(unittest.TestCase):
                                         lease=types.SimpleNamespace(write=mock.AsyncMock()), held_back=None, exit_code=0)
             with mock.patch.object(main, "stepped_down_note", lambda bot: ""):
                 asyncio.run(main.Bot.fenced_out(bot, 5) if name == "fenced_out" else main.Bot.give_up(bot))
-            self.assertEqual(order, [tmux_bridge.LANE_KEPT_HANDOVER % "#lab 2 則（含回覆）、#notes 1 則", "close"], name)
+            self.assertEqual(order, ["交出機器人時，別台傳來的事件還有沒處理完的：#lab 2 則（含回覆）、#notes 1 則；回覆由接手的機器人補上", "close"], name)
 
     def test_discord_hanging_does_not_hold_the_restart(self):
         """#code-review-2 on ba1bfa21: an audit that never answers. shutdown() goes on after LANE_KEPT_SAY_SECS and

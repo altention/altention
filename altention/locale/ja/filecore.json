@@ -1,0 +1,18 @@
+{
+ "filecore.not_regular": "通常のファイルではありません",
+ "filecore.blocked_file_short": "このファイルは表示できません",
+ "filecore.blocked_place": "この場所は表示できません（鍵やトークンを置く場所です）",
+ "filecore.folder_not_found": "フォルダが見つかりません：{path}",
+ "filecore.cannot_read": "読めません：{error}",
+ "filecore.blocked_file": "このファイルは表示できません（鍵やトークン）",
+ "filecore.is_folder": "これはフォルダです",
+ "filecore.offset_not_int": "offsetとlengthは整数にしてください",
+ "filecore.offset_negative": "offsetとlengthは負の数にできません",
+ "filecore.changed_while_reading": "読んでいる途中でファイルが置き換えられたか変更されました。最初から読み直してください",
+ "filecore.too_big_size": "ファイルが大きすぎて（{size}）、Discordで送れません",
+ "filecore.too_big": "ファイルが大きすぎて、Discordで送れません",
+ "filecore.file_not_found": "ファイルが見つかりません：{path}",
+ "filecore.not_regular_view": "通常のファイルではないため、表示できません",
+ "filecore.unknown_op": "不明な操作です：{what}",
+ "filecore.went_wrong": "エラーが発生しました：{error}"
+}

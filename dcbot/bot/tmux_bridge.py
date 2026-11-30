@@ -26,11 +26,13 @@ from altention.connectors.claude_code import launch as cc_launch
 from altention.connectors.claude_code import typist as cc_typing
 
 from . import posts as posts_mod
-from . import agents, ask, attachments, awaiting, calls, cc_btw, cc_health, cc_probe, cc_watch, config, deliver, events, frames, history, lanes, ledger, masking, menus, messages, blocked, peers, process, quota, remote, routes, sessions, rewrite, sources, startup_ask, tables, tmuxio, unsent as unsent_mod
+from . import agents, ask, attachments, awaiting, calls, cc_btw, cc_health, cc_probe, cc_watch, config, deliver, events, frames, framewords, history, lanes, ledger, masking, menus, messages, blocked, models, peers, process, quota, remote, routes, sessions, rewrite, sources, startup_ask, tables, tmuxio, toclaude, unsent as unsent_mod
+from .childwait import reap
 from .claude_bridge import deny
 from .posts import Origin
 from .util import same_socket, split_message, target
 from . import where as where_mod
+from altention import text as alt_text
 
 SPOOL = os.path.join(config.STATE, "events")
 SETTINGS_FILE = os.path.join(config.STATE, "claude-settings.json")
@@ -50,10 +52,10 @@ STREAM_MIN_GAP = 5     # shortest time between two reconnects, woken or not (cod
 LATE_SECS = 600        # how long a message whose receipt did not come is still matched by a late one
 BUSY_MARK = screen.BUSY_MARK  # on screen while Claude works: asked through screen.busy_shown(), never looked for in a whole screen
 MACHINE_DOWN_SECS = 300         # another machine's stream down this long, with channels on it: the owner is told (C-103)
-RETRY = "繼續。（上一輪因為 API 錯誤中斷了，請從中斷的地方接著做。）"
+RETRY = toclaude.RETRY  # (in English, as everything the bot frames for a Claude: 3b'-frames)
 FAILURES = events.FAILURES  # the words for why a request failed (events.failure())
-NOW_OWNER = "#%s：你要求立刻送出，已經按了 Ctrl+X Ctrl+S"  # (C-176; words #release)
-NOW_CLAUDE = "#%s：%s要求立刻送出，已經按了 Ctrl+X Ctrl+S"
+NOW_OWNER = "tmuxb.now_owner"  # (C-176; words #release; i18n 3b': the key of its words, filled with where=)
+NOW_CLAUDE = "tmuxb.now_claude"  # (where=, who=)
 
 
 def now_said(message):
@@ -61,9 +63,9 @@ def now_said(message):
     post's stand-in message says who sent it: "#st-1" is "#st-1 的 Claude", a name off a channel is said as it is)."""
     where = getattr(getattr(message, "channel", None), "name", None) or "DM"
     if not getattr(message, "auto", False):
-        return NOW_OWNER % where
-    who = getattr(message, "sender_name", None) or "別的地方的 Claude"
-    return NOW_CLAUDE % (where, who + " 的 Claude " if who.startswith("#") else who)
+        return alt_text.t(NOW_OWNER, where=where)
+    who = getattr(message, "sender_name", None) or alt_text.t("tmuxb.claude_elsewhere")
+    return alt_text.t(NOW_CLAUDE, where=where, who=who + alt_text.t("tmuxb.s_claude") if who.startswith("#") else who)
 
 
 KEPT_SECS, KEPT_MAX = 600, 500  # events of a channel Discord does not hand out just now: how long, how many (keep())
@@ -75,30 +77,30 @@ LANE_KINDS = (cc_hooks.PROGRESS, cc_hooks.PEER_SENT)  # what only adds to the ch
 SLOW_ROUND = 2           # seconds: a pump round longer than this is said in supervisor.out, with its slow parts (C-73)
 # Slash commands that do harm when typed from Discord: refused outright, or sent only after a button press. Which
 # commands, and what kind of harm, the connector says (commands.REFUSED, commands.CONFIRM: a code for each); the words
-# for each harm are here. A code with no words here (a connector ahead of the bot) is shown as it is.
-HARM = {cc_commands.LOGS_OUT: "會登出這台機器上所有的 Claude Code 對話",
-        cc_commands.ENDS: "會結束這個對話（頻道會對著一個空的終端機）",
-        cc_commands.LEAVES_PANE: "對話會離開這個 tmux 窗格，頻道會對著一個空的終端機",
-        cc_commands.RESTORE_PANEL: "會打開「還原對話和程式碼」的面板（選錯會蓋掉檔案）"}
+# for each harm are here (the keys of the words: i18n 3b', looked up when asked, in the language of then). A code
+# with no words here (a connector ahead of the bot) is shown as it is.
+HARM = {cc_commands.LOGS_OUT: "tmuxb.harm_logs_out",
+        cc_commands.ENDS: "tmuxb.harm_ends",
+        cc_commands.LEAVES_PANE: "tmuxb.harm_leaves_pane",
+        cc_commands.RESTORE_PANEL: "tmuxb.harm_restore_panel"}
 
 
 def harm_tables():
     """(the commands refused, the commands asked about first): each with the words for its harm."""
-    worded = lambda table: dict((cmd, HARM.get(code, "（%s）" % code)) for cmd, code in table.items())  # noqa: E731
+    def worded(table):
+        return dict((cmd, alt_text.t(HARM[code]) if code in HARM else alt_text.t("tmuxb.harm_code", code=code))
+                    for cmd, code in table.items())
     return worded(cc_commands.REFUSED), worded(cc_commands.CONFIRM)
-
-
-BLOCKED, CONFIRM = harm_tables()
 
 
 # The kinds of event (the connector's hooks.normalize) with which a turn has moved: a dialog still on the screen is
 # then the turn's own and not one the bot opened; and those with which the session has moved on, so that the buttons
 # of a dialog shown earlier would mislead. (Until stage 3b step 2.2b these were lists of hook names; a tool call from
 # inside a subagent counted for the first, and does.)
-LANE_KEPT_RESTART = "重啟時，別台傳來的事件還有沒處理完的，丟掉了：%s"  # (C-174; words #release)
-LANE_KEPT_REPLY_GONE = "；含回覆的頻道少貼了那則回覆，可以在那個頻道用 /screen 看 Claude 的終端機畫面（已經捲走的話，要到那台的 tmux 看）"  # (!recap reads this
-# machine's files only; these channels are another machine's)
-LANE_KEPT_HANDOVER = "交出機器人時，別台傳來的事件還有沒處理完的：%s；回覆由接手的機器人補上"
+LANE_KEPT_RESTART = "tmuxb.lane_kept_restart"  # (C-174; words #release; i18n 3b': keys, filled with listed=)
+LANE_KEPT_REPLY_GONE = "tmuxb.lane_kept_reply_gone"  # (!recap reads this machine's files only; these channels are
+# another machine's)
+LANE_KEPT_HANDOVER = "tmuxb.lane_kept_handover"
 LANE_KEPT_SAY_SECS = 5
 TURN_MOVED = (cc_hooks.INPUT, cc_hooks.PROGRESS, cc_hooks.PEER_SENT, cc_hooks.AGENT_PROGRESS, cc_hooks.TURN_END, cc_hooks.READY,
               cc_hooks.SESSION_CHANGED, cc_hooks.COMPACTED, cc_hooks.SESSION_ENDED, cc_hooks.SESSION_LEAVING)
@@ -345,14 +347,13 @@ def from_elsewhere(st, opening, ev, closed=None):
     if not isinstance(src, dict) or not src.get("pane") or not src.get("socket"):
         return False
     far = ev.get("host") or None
-    if ev.get("dc_routed") and not st.get("home"):
-        return False  # by the route table (tools/dchook --global), for a pane that was attached: the table says whose
-        # it is. (The same event of a window the bot opened on another machine, which reports by the table too, is
-        # judged as below: #issues 35.)
     if far and not ev.get("dc_routed"):
         return False  # another machine's, and not by its route table: as it always was, not judged
     same = lambda pane: isinstance(pane, dict) and (pane.get("host") or None) == far and str(pane.get("id")) == str(src["pane"]) and \
         same_socket(pane.get("socket"), src["socket"], here=not far)  # noqa: E731
+    attached = ev.get("dc_routed") and not st.get("home")  # by the route table (tools/dchook --global), for a pane
+    # that was attached: the table says whose it is, past a window the bot closed there (below). (The same event of a
+    # window the bot opened on another machine, which reports by the table too, is judged as below: #issues 35.)
     if closed:
         # A window the bot closed a moment ago (`closed`: Runtime.closed, kept by close() with the conversation the
         # channel had in it). Its end comes after, and may come while the next window is being opened, when every
@@ -382,6 +383,8 @@ def from_elsewhere(st, opening, ev, closed=None):
             closed[:] = [p for p in closed if p not in hit]
         elif hit and ev.get("hook_event_name") == "SessionEnd":
             return CLOSED_END  # (not the channel's, and nothing to say of it: the bot closed it and said so)
+    if attached:
+        return False
     if opening is True:
         return False
     if same(opening) or same(st.get("pane")):
@@ -435,6 +438,7 @@ class Runtime(object):
         self.unanswered = False  # the last opening gave up waiting on the owner's answer to a startup dialog (wait_ready)
         self.lane = None      # what its turns show along the way, posted in order outside the round of events (lanes.py)
         self.ready_why = None  # why the last wait_ready() gave up, when it ran out of time
+        self.end_signal = ""  # the signal that ended the Claude of the last opening that ended, as tmux gave it (C-112b)
 
 
 def write_settings():
@@ -471,9 +475,9 @@ def chosen(st, key, setting, last):
     return (value, "installation") if value else (last, None)
 
 
-UNSET = ("這個安裝還沒選權限模式，所以沒有開對話。到 #setup 回答「權限」那一題；沒有這一題的話，到 #chat 跟 Claude 說"
-         "「權限模式設成 auto」（auto、manual、bypassPermissions 三選一）。選好再傳一則訊息就會開。"
-         "（設定在 plugins.json 的 dcbot.default_permission）")
+def unset_words():
+    """What a channel is told when the installation has no permission mode (C-121)."""
+    return alt_text.t("tmuxb.permission_unset")
 
 
 def permission_of(st):
@@ -486,15 +490,13 @@ def permission_of(st):
         value, whose = chosen(st, "permission", "dcbot.default_permission", None)
     except Exception as e:  # what the installation says of permissions is not known: not opened, and said
         traceback.print_exc()
-        raise NotOpened(NotOpened.SETTINGS, "讀不到這個安裝的設定（%s），不知道要用哪個權限模式，沒有開對話。"
-                        "那是實例資料夾裡的 `plugins.json`；修好之後再傳一則訊息就會開。" % e, error=str(e))
+        raise NotOpened(NotOpened.SETTINGS, alt_text.t("tmuxb.settings_unreadable", e=e), error=str(e))
     if whose is None:
-        raise NotOpened(NotOpened.PERMISSION_UNSET, UNSET)
+        raise NotOpened(NotOpened.PERMISSION_UNSET, unset_words())
     valid = cc_launch.permissions()
     if not isinstance(value, str) or value not in valid:
-        where = "這個頻道設定的權限模式" if whose == "channel" else "這個安裝設定的預設權限模式（plugins.json 的 dcbot.default_permission）"
-        raise NotOpened(NotOpened.PERMISSION, "%s「%s」不是可以用的值，沒有開對話。可以用的：%s。"
-                        % (where, value, "、".join(valid)), value=value, valid=list(valid), whose=whose)
+        where = alt_text.t("tmuxb.permission_channel") if whose == "channel" else alt_text.t("tmuxb.permission_default")
+        raise NotOpened(NotOpened.PERMISSION, alt_text.t("tmuxb.value_not_valid", where=where, value=value, v1=alt_text.t("tmuxb.list_sep").join(valid)), value=value, valid=list(valid), whose=whose)
     return value
 
 
@@ -511,7 +513,7 @@ def ended_words(end, limit=1200):
     """What tmuxio.ended() read, as words for the channel (keys masked first); None for nothing read."""
     if not end:
         return None
-    how = ("結束碼 %s" % end["status"]) if end["status"] else ("被訊號 %s 結束" % end["signal"]) if end["signal"] else "結束了"
+    how = (alt_text.t("tmuxb.end_status", status=end["status"])) if end["status"] else (alt_text.t("tmuxb.end_signal", signal=end["signal"])) if end["signal"] else alt_text.t("tmuxb.end_plain")
     rows = "\n".join(r.rstrip() for r in end["screen"].split("\n") if r.strip())  # what it wrote, without the blank rows
     return "\n" + messages.note("claude_code.resume_ended", how=how) + "\n" + fence(rows, limit)
 
@@ -519,7 +521,7 @@ def ended_words(end, limit=1200):
 def fence(text, limit=1500):
     """A screen in a code block, its last `limit` characters, keys masked first (C-127)."""
     shown, said = masking.screen(text)
-    return "```\n%s\n```%s" % (shown.replace("```", "'''")[-limit:] or "（空白）", said)
+    return "```\n%s\n```%s" % (shown.replace("```", "'''")[-limit:] or alt_text.t("tmuxb.screen_empty"), said)
 
 
 def events_cut(text, n):
@@ -530,10 +532,12 @@ def events_cut(text, n):
 def gist(words, most=160):
     """The first sentence of a not-sent notice, as plain words (C-202: what the sender's channel is told)."""
     text = re.sub(r"[*`]", "", words).strip()
-    text = re.sub(r"^[^\w（(/]+", "", text)  # (its mark in front)
-    first = re.split(r"(?<=[。！？])", text.split("\n")[0], maxsplit=1)[0].strip()
-    first = re.sub(r"[，,、]?\s*(?:這則|所以|因此|就)?\s*(?:沒有|沒)送出[。.]?$", "。", first)  # (#discord-lab: said already)
-    first = first if first.endswith(("。", "！", "？", "…")) else first + "。"
+    text = re.sub(r"^[^\w（(/]+", "", text)  # i18n: keep (punctuation: its mark in front, up to a bracket of any language)
+    first = re.split(r"(?<=[。！？])|(?<=[.!?])\s", text.split("\n")[0], maxsplit=1)[0].strip()  # i18n: keep (punctuation: sentence ends of all three)
+    # (#discord-lab: said already) "所以這則也沒有送出" whole: "所以" alone was left ("…打到一半的，所以。", 11-21 test)
+    first = re.sub(r"[，,、]?\s*(?:所以|因此|就)?\s*(?:這則)?\s*也?\s*(?:沒有|沒)送出[。.]?$", "。", first)  # i18n: keep (zh-TW words read back, as before)
+    ends = ("。", "！", "？", "…", ".", "!", "?")  # i18n: keep (punctuation: the sentence ends of all three languages)
+    first = first if first.endswith(ends) else first + alt_text.t("text.full_stop")
     return first if len(first) <= most else first[:most - 1] + "…"
 
 
@@ -682,8 +686,8 @@ class TmuxBridge(object):
             model, whose_model = config.MODEL, None
         value = permission_of(st)
         if not isinstance(model, str):  # a number, a list (a file edited by hand): nothing a command line can hold
-            where = "這個頻道設定的模型" if whose_model == "channel" else "這個安裝設定的預設模型（plugins.json 的 dcbot.default_model）"
-            raise NotOpened(NotOpened.MODEL, "%s「%s」不是可以用的值（要是一個名稱，例如 opus），沒有開對話。" % (where, model),
+            where = alt_text.t("tmuxb.model_channel") if whose_model == "channel" else alt_text.t("tmuxb.model_default")
+            raise NotOpened(NotOpened.MODEL, alt_text.t("tmuxb.model_not_valid", where=where, model=model),
                             value=model, whose=whose_model)
         return model, value
 
@@ -779,15 +783,11 @@ class TmuxBridge(object):
                 return
             if str(ch.id) in self.not_known_yet:  # (a new Claude Code there, not yet known to be this channel's)
                 self.not_known_yet.discard(str(ch.id))
-                raise NotOpened(NotOpened.PANE_GONE, "這個頻道的窗格剛重開（%s），還在確認是不是同一個對話，訊息沒有送出，"
-                                "等一下再試。" % attached.label, where=attached.label)
+                raise NotOpened(NotOpened.PANE_GONE, alt_text.t("tmuxb.pane_restarting", label=attached.label), where=attached.label)
             if st.pop("bg", None):  # what ran under it ended with it
                 self.host.save()
             resume = resume_command(st)
-            raise NotOpened(NotOpened.PANE_GONE, "這個頻道接的 tmux 窗格已經沒有在跑 Claude Code 了（%s）。"
-                            "訊息沒有送出。窗格還在的話，在那裡跑 `%s` 就會自動接回。窗格不在了（例如機器重開過）："
-                            "在 tmux 開一個視窗，到 `%s` 跑同一行，再用 `/attach` 選它，會接回這個頻道。不要了就用 `!detach` 卸下。"
-                            % (attached.label, resume, st.get("cwd")), where=attached.label)
+            raise NotOpened(NotOpened.PANE_GONE, alt_text.t("tmuxb.pane_no_claude", label=attached.label, resume=resume, v1=st.get("cwd")), where=attached.label)
         if "tmux" not in st:
             where_mod.put(st, getattr(ch, "name", None), tmux=tmuxio.session_name(getattr(ch, "name", "dm"), ch.id))
         name = st["tmux"]
@@ -800,8 +800,7 @@ class TmuxBridge(object):
                 where_mod.put(st, tmux=renamed)
                 own = tmuxio.pane(name)
                 self.host.save()
-                await self.host.audit("#%s 的 tmux 對話 `%s` 在 tmux 被改名為 `%s`：照用改名後的，沒有另開"
-                                      % (getattr(ch, "name", ch.id), was, renamed))
+                await self.host.audit(alt_text.t("tmuxb.session_renamed", v1=getattr(ch, "name", ch.id), was=was, renamed=renamed))
                 alive = await own.alive()
         if alive:
             if not st.get("cc_stale") and await self.foreign_window(name):
@@ -821,7 +820,7 @@ class TmuxBridge(object):
             try:
                 started = await tmuxio.start(name, st["cwd"], self.argv(ch, st, resume, dirs, how), self.env(ch))
             except OSError as e:
-                raise NotOpened(NotOpened.NO_TMUX, "無法執行 tmux：%s" % e, error=str(e))
+                raise NotOpened(NotOpened.NO_TMUX, alt_text.t("tmuxb.tmux_cannot_run", e=e), error=str(e))
             return own if started else None
 
         async def kept(pane, fresh):
@@ -831,6 +830,8 @@ class TmuxBridge(object):
 
         async def failed(pane):
             end = await tmuxio.ended(name)  # its Claude ended: why, read once and the dead session closed (C-161)
+            if end:
+                rt.end_signal = str(end.get("signal") or "")  # (open(): cc.failed is given it as it is, C-112b)
             seen["view"] = end["screen"] if end else (await own.screen(15) if await own.alive() else "")
             await own.close()
             return ended_words(end)
@@ -838,7 +839,7 @@ class TmuxBridge(object):
         if await self.open(ch, st, rt, start, kept, failed, None):  # this machine's (the bot's own tmux)
             return
         view = seen.get("view")
-        raise NotOpened(NotOpened.NOT_STARTED, "Claude 沒有啟動成功。%s" % (("最後的畫面：\n" + fence(view)) if view else ""),
+        raise NotOpened(NotOpened.NOT_STARTED, alt_text.t("tmuxb.claude_not_started", v1=(alt_text.t("tmuxb.last_screen_nl") + fence(view)) if view else ""),
                         screen=view or "")
 
     def reopen_off(self, version):
@@ -877,7 +878,7 @@ class TmuxBridge(object):
                 screen.startup_choice(view) is not None:  # numbered options, a panel's keys, a startup dialog: known
             return
         if cc_health.applies(st):
-            await self.cc.failed("tmux", ch.id, st.get("cc_version"), why="畫面上找不到輸入框", text=view)
+            await self.cc.failed("tmux", ch.id, st.get("cc_version"), why=alt_text.t("tmuxb.no_input_box"), text=view)
         elif st.get("pane") and not st.get("home") and not st["pane"].get("host"):
             if time.time() - (st.get("cc_pane_said") or 0) > PANE_SAID_SECS:
                 st["cc_pane_said"] = time.time()
@@ -922,6 +923,7 @@ class TmuxBridge(object):
         clears away one that did not (pane: what start gave, None too), and gives what is known of why (words to
         add when the saved one could not be taken up; None: nothing known). The folder is made once the conversation is
         to be opened at all (not when the permission mode says no), once for both tries."""
+        rt.end_signal = ""  # (set by `failed` from what tmux read: the signal as data, not read back from words)
         rt.opens += 1  # (before anything is awaited: a look_again() asking meanwhile leaves this channel alone)
         how = await self.chosen_for(st)
         dirs = await attachments.folders(host, ch.id)
@@ -930,7 +932,15 @@ class TmuxBridge(object):
         local = host is None and cc_health.applies(st) and getattr(self, "cc", None) is not None  # C-162: failures of
         # this machine's own Claude Code counted (a bridge made without one, as some tests make it: none)
         version = cc_health.version_of(cc_health.binary()) if local else None  # (the file as it is started: section 2.1)
+        taken = None  # the model set for the next new conversation (altention dc post --model), when this one took it
         for resume in ([saved, None] if saved else [None]):
+            if resume is None and taken is None:  # a new conversation: the model set for it is the channel's from now
+                taken = models.take_next(st)
+                if taken is not None:
+                    st["model_unsaid"] = {"value": taken.get("value")}  # said once a window is up: this one, or a
+                    # later one when this one does not come up (#code-review on cf86dc01)
+                    self.host.save()
+                    how = await self.chosen_for(st)
             rt.ready.clear()
             rt.unanswered = False
             st["busy"] = False
@@ -949,6 +959,9 @@ class TmuxBridge(object):
                         await self.call_done(ch, prefix="not_started:")
                     if saved and not resume:
                         await self.say(ch, messages.note("claude_code.new_conversation", session=saved) + (why or ""))
+                    unsaid = st.pop("model_unsaid", None)
+                    if isinstance(unsaid, dict):
+                        await self.say(ch, models.taken_words(unsaid.get("value")), silent=True)
                     return True
             finally:
                 rt.opening = None
@@ -959,8 +972,8 @@ class TmuxBridge(object):
                 break          # one, which would ask the same again (#code-review of 5b4d448); the next message opens it
         if local and not rt.unanswered:  # (a or b of section 2.1: it did not come up, or its claude ended at once)
             words = said or why or ""
-            await self.cc.failed("tmux", ch.id, version, why="開不起來", text=words,
-                                    signal="9" if "被訊號 9" in words else "")
+            await self.cc.failed("tmux", ch.id, version, why=alt_text.t("tmuxb.would_not_open"), text=words,
+                                    signal=rt.end_signal)  # (what tmux read, not words: the same in every language)
         return False
 
     async def renamed_session(self, ch):
@@ -1023,7 +1036,7 @@ class TmuxBridge(object):
                         # a secret cut in two would not look like one; #code-review-2 on 60a8796, manager)
                         tail = [l for l in shown.splitlines() if l.strip()][-3:]
                         if tail:
-                            why.append("最後的畫面：" + " / ".join(t.strip()[:120] for t in tail))
+                            why.append(alt_text.t("tmuxb.last_screen") + " / ".join(t.strip()[:120] for t in tail))
                     except Exception:
                         pass
                 await pane.close()
@@ -1032,7 +1045,7 @@ class TmuxBridge(object):
             return
         if remote_host:  # (that machine's claude asked again next time: it may have moved; #code-review-2 on 7cc6236)
             remote.CLAUDE_AT.pop(remote_host, None)
-        raise NotOpened(NotOpened.NO_WINDOW, "在 tmux `%s` 裡開不起 Claude。%s" % (home["session"], ("\n-# %s" % why[-1]) if why else ""),
+        raise NotOpened(NotOpened.NO_WINDOW, alt_text.t("tmuxb.cannot_open_in", session=home["session"], v1=("\n-# %s" % why[-1]) if why else ""),
                         session=home["session"], said=why[-1] if why else "")
 
     async def start_now(self, ch):
@@ -1097,7 +1110,7 @@ class TmuxBridge(object):
             return False
         finally:
             if token not in (None, "-"):
-                await self.startup.done(token, "" if ok else "等太久了，這次沒有開起來；再發一則訊息會重新開，問題會再出現一次。")
+                await self.startup.done(token, "" if ok else alt_text.t("tmuxb.waited_too_long"))
 
     # ------------------------------------------------------------------ input
     async def submit(self, message, text, out=None, now=False, confirmed=False, typed=None):
@@ -1127,11 +1140,12 @@ class TmuxBridge(object):
         if text == "/btw" or text.startswith("/btw "):
             return await self.btw_open(ch, text[4:].strip(), out)
         cmd = cc_commands.command_of(text)  # " /exit" too
-        if cmd in BLOCKED:
-            return await say(messages.not_sent("claude_code.blocked_command", command=cmd, why=BLOCKED[cmd]))
-        if cmd in CONFIRM and not confirmed:
+        refused, asked_first = harm_tables()
+        if cmd in refused:
+            return await say(messages.not_sent("claude_code.blocked_command", command=cmd, why=refused[cmd]))
+        if cmd in asked_first and not confirmed:
             if out:  # the "/" menu waits for an answer of its own
-                await out("⚠️ `%s` 要先確認，按鈕在頻道裡。" % cmd)
+                await out(alt_text.t("tmuxb.confirm_first", cmd=cmd))
             return await self.confirm(message, text)
         note = st.get("note_next") if not text.startswith("/") else None  # something Claude should know, said with
         if note:                                                            # the next message (dropped once it went)
@@ -1199,12 +1213,12 @@ class TmuxBridge(object):
                     if st["own_panel"] and await self.menus.show_panel(
                             ch, name, lambda body, view=None: deliver.deliver(ch, body, view=view, intent="card"), text.split()[0]):
                         if out:
-                            await out("▶️ `%s` 的面板貼在頻道裡，用按鈕操作。" % text.split()[0])
+                            await out(alt_text.t("tmuxb.panel_posted", v1=text.split()[0]))
                         return
-                    hint = "\n-# 面板還開著：用 `!key` 操作，或直接發下一則訊息（會自動關掉）" if await self.panel_open(name) else ""
+                    hint = alt_text.t("tmuxb.panel_open") if await self.panel_open(name) else ""
                     await say(fence(await tmuxio.screen(name, 45), 3600) + hint)
                 elif out:
-                    await out("▶️ `%s` 已交給 Claude，結果會貼在這個頻道。" % text[:300])
+                    await out(alt_text.t("tmuxb.handed", v1=text[:300]))
                 elif hasattr(message, "add_reaction"):  # a skill typed as a message: it started a turn
                     try:
                         await message.add_reaction("👀")
@@ -1259,15 +1273,15 @@ class TmuxBridge(object):
         """/btw: a side question that does not touch the turn in progress. It gets a thread of its own; what
         is typed in that thread later is a follow-up (main.py sends it to btw_ask)."""
         if not question:
-            return await (out or (lambda t: self.say(ch, t)))("用法：`/btw <問題>`")
+            return await (out or (lambda t: self.say(ch, t)))(alt_text.t("tmuxb.btw_usage"))
         try:
-            starter = await deliver.deliver(ch, "💬 **/btw**　%s" % question[:1800], intent="status")
+            starter = await deliver.deliver(ch, alt_text.t("tmuxb.btw_title", v1=question[:1800]), intent="status")
             thread = await starter.create_thread(name=events_cut("💬 " + question, 95), auto_archive_duration=60)
         except Exception:
             traceback.print_exc()
             thread = None
         if out:
-            await out("💬 答案在討論串裡：<#%d>，在那裡可以繼續追問。" % thread.id if thread else "💬 開不了討論串，答案會貼在這裡。")
+            await out(alt_text.t("tmuxb.btw_in_thread", id=thread.id) if thread else alt_text.t("tmuxb.btw_no_thread"))
         await self.btw_ask(ch, thread, question)
 
     async def btw_ask(self, ch, thread, question):
@@ -1395,18 +1409,29 @@ class TmuxBridge(object):
             if not getattr(message, "auto", False) or not sender.isdigit() or r:
                 return
             entered = getattr(r, "state", None) == "typed_not_entered"
-            if not entered and messages.retry(r.code) != messages.PERMANENT:
-                return
+            held = not entered and messages.retry(r.code) != messages.PERMANENT  # kept and handed again (C-74)
+            if held and isinstance(message, unsent_mod.Again):
+                return  # held again (handed by itself or by the button): its sender was told the first time (manager 11-21)
             to = getattr(message.channel, "name", "?")
+            why = None if entered else gist(messages.not_sent(r.code, **r.data))
             text = messages.note("post.not_entered", to=to) if entered else \
-                messages.note("post.refused", to=to, why=gist(messages.not_sent(r.code, **r.data)))
-            ch = self.host.get_channel(int(sender))
+                messages.note("post.held", to=to, why=why) if held else messages.note("post.refused", to=to, why=why)
+            await self.inform_sender(sender, text)
+        except Exception:
+            traceback.print_exc()
+
+    async def inform_sender(self, sender, text):
+        """`text` in the channel `sender` (an ID) and told to the Claude there, as tell_sender() says; a channel that
+        is gone: #audit. Never raises."""
+        try:
+            sender = str(sender or "")
+            ch = self.host.get_channel(int(sender)) if sender.isdigit() else None
             if ch is None:
                 return await self.host.audit(text)
             await deliver.deliver(ch, text, silent=True, intent="status")
             posts = getattr(self.host, "posts", None)
             if posts is not None and posts_mod.listens(self.host.channels_state.get(sender) or {}):
-                task = asyncio.ensure_future(posts.tell(ch, "（機器人通知）" + text))  # (its own queue: not waited on here)
+                task = asyncio.ensure_future(posts.tell(ch, toclaude.NOTICE + text))  # (its own queue: not waited on here)
                 self.tell_tasks.add(task)  # (#code-review on b8fbb3fd)
                 task.add_done_callback(self.tell_tasks.discard)
         except Exception:
@@ -1527,17 +1552,17 @@ class TmuxBridge(object):
         def answer(go):
             async def press(interaction):
                 if interaction.user.id != config.OWNER_ID:
-                    return await interaction.response.send_message("只有擁有者可以按。", ephemeral=True)
+                    return await interaction.response.send_message(alt_text.t("tmuxb.owner_only_press"), ephemeral=True)
                 await interaction.response.edit_message(
-                    content="%s `%s`" % ("▶️ 已送出" if go else "已取消，沒有送出", text[:300]), view=None)
+                    content="%s `%s`" % (alt_text.t("tmuxb.sent") if go else alt_text.t("tmuxb.cancelled"), text[:300]), view=None)
                 if go:
                     await self.submit(message, text, confirmed=True)
             return press
-        for label, style, go in (("送出", discord.ButtonStyle.danger, True), ("取消", discord.ButtonStyle.secondary, False)):
+        for label, style, go in ((alt_text.t("tmuxb.button_send"), discord.ButtonStyle.danger, True), (alt_text.t("tmuxb.button_cancel"), discord.ButtonStyle.secondary, False)):
             button = discord.ui.Button(label=label, style=style)
             button.callback = answer(go)
             view.add_item(button)
-        await deliver.deliver(message.channel, "⚠️ `%s` %s。確定要送進這個對話嗎？" % (cmd, CONFIRM[cmd]), view=view, intent="card")
+        await deliver.deliver(message.channel, alt_text.t("tmuxb.confirm_send", cmd=cmd, v1=harm_tables()[1][cmd]), view=view, intent="card")
 
     async def btw_copy(self, name):
         """Press "c" in the /btw answer and read what Claude Code copied: the full answer, in its own
@@ -1636,14 +1661,12 @@ class TmuxBridge(object):
             if st.get("busy"):  # of: watch() finds out once the machine answers again)
                 self.watch(ch, st, self.rt(ch))  # a turn kept running while the bot was down
             return
-        lost = [w for w, on in (("進行中的工作", st.get("busy")), ("背景工作", st.get("bg"))) if on]
+        lost = [w for w, on in ((alt_text.t("tmuxb.work_running"), st.get("busy")), (alt_text.t("tmuxb.work_background"), st.get("bg"))) if on]
         st["busy"] = False
         st.pop("bg", None)
         if ch is not None:  # the machine rebooted, or someone killed the tmux server
-            await self.say(ch, "⚠️ 這個頻道的 tmux 對話不見了（機器重開過？），%s已中斷。%s" % ("和".join(lost), (
-                "對話內容還在：在 tmux 開一個視窗，到 `%s` 跑 `%s`，再用 `/attach` 選它，會接回這個頻道。" % (
-                    st.get("cwd"), resume_command(st)) if st.get("pane") and not st.get("home")
-                else "對話內容還在，下一則訊息會自動接回。")))
+            await self.say(ch, alt_text.t("tmuxb.tmux_lost", v1=alt_text.t("tmuxb.and").join(lost), v2=alt_text.t("tmuxb.tmux_lost_kept", v1=st.get("cwd"), v2=resume_command(st)) if st.get("pane") and not st.get("home")
+                else alt_text.t("tmuxb.tmux_lost_back")))
 
     def waits(self, ev):
         """Is this event of this machine to be left in the spool for now? A tool call whose own row is not written
@@ -1714,6 +1737,9 @@ class TmuxBridge(object):
             async def read():
                 try:
                     await asyncio.get_running_loop().run_in_executor(None, messages.load)
+                    menu = getattr(self.host, "menu_language", None)  # v0.8.0 C-117 4b: the "/" menu follows
+                    if menu is not None:
+                        await menu()
                 except Exception:
                     traceback.print_exc()
             self.words_read = task = asyncio.ensure_future(read())
@@ -1733,7 +1759,7 @@ class TmuxBridge(object):
         p = remote.problem
         if p and (getattr(self, "problem_said", None) != p[1] or time.time() - getattr(self, "problem_said_at", 0) > 600):
             self.problem_said, self.problem_said_at = p[1], time.time()
-            await self.host.audit("⚠️ 機器清單讀不出來，機器人先當成只有這台在跑（別台的頻道暫時收不到東西）：%s" % p[1])
+            await self.host.audit(alt_text.t("tmuxb.machines_unreadable", v1=p[1]))
 
     async def pump_once(self):
         """One round of pump(): the waiting hook events, then subagents, dcpost and the hourly chores. A round
@@ -1745,7 +1771,7 @@ class TmuxBridge(object):
         finally:
             took = time.time() - began
             if took > SLOW_ROUND:
-                print("[pump] 一圈 %.1f 秒：%s" % (took, "、".join("%s %.1f" % lap for lap in self.laps) or "（沒有單一段超過 0.2 秒）"),
+                print(alt_text.t("tmuxb.pump_lap", took=took, v1=alt_text.t("tmuxb.list_sep").join("%s %.1f" % lap for lap in self.laps) or alt_text.t("tmuxb.lap_none_slow")),
                       flush=True)
 
     def lap(self, what, since):
@@ -1769,7 +1795,7 @@ class TmuxBridge(object):
                     pauses.chores()  # C-184: a pause whose time has come (in a task of its own; also at the first round)
             except Exception:
                 traceback.print_exc()
-            self.lap("每分鐘的檢查", t)
+            self.lap(alt_text.t("tmuxb.lap_minute"), t)
         self.held = set()  # channels with an event left in the spool this round (waits())
         for path, ev in events.waiting(SPOOL):
             if ev.get("channel") == cc_probe.PROBE:  # the probe's own conversation (C-162): its, and nowhere else's
@@ -1799,7 +1825,7 @@ class TmuxBridge(object):
                     traceback.print_exc()
             finally:
                 self.handling = False
-                self.lap("事件 %s %s" % (ev.get("channel"), ev.get("dc_kind") or ev.get("hook_event_name")), t)
+                self.lap(alt_text.t("tmuxb.lap_event", v1=ev.get("channel"), v2=ev.get("dc_kind") or ev.get("hook_event_name")), t)
         if self.held and time.time() - self.ticked < 0.45:
             return  # a round come early because an event waits for its row: the rest keeps its own pace
         self.ticked = time.time()
@@ -1812,7 +1838,7 @@ class TmuxBridge(object):
                 self.start_resends()  # (only started here: nothing in this round waits on another machine)
             t = time.time()
             await self.agents.tick()
-            self.lap("子代理", t)
+            self.lap(alt_text.t("tmuxb.lap_subagents"), t)
             if time.time() - getattr(self, "machines_at", 0) > 60:
                 self.machines_at = time.time()
                 await self.machine_watch()  # another machine down for long, with channels on it (C-103)
@@ -1834,7 +1860,7 @@ class TmuxBridge(object):
                 rewrite.prune()
             except Exception:
                 traceback.print_exc()
-            self.lap("閒置回收", t)
+            self.lap(alt_text.t("tmuxb.lap_idle"), t)
 
     async def stream(self, host):
         """Forever: the hook events of another machine, over one SSH line, handled like the local ones. The
@@ -1881,7 +1907,7 @@ class TmuxBridge(object):
                         await self.from_stream(ev)  # (only that channel waits on its lane: C-174)
                     except Exception:
                         traceback.print_exc()
-                if await proc.wait() == remote.OLD and remote.EPOCH is not None and remote.on_old is not None:
+                if await reap(proc, kill=False) == remote.OLD and remote.EPOCH is not None and remote.on_old is not None:
                     remote.on_old(host)  # C-163: that machine has seen a newer bot: this one is old
             except ConnectionError as e:
                 print("stream %s: %s" % (host, e), flush=True)
@@ -2032,16 +2058,14 @@ class TmuxBridge(object):
                 # The conversation ended where it had been moved to; the Claude Code in the window is still there, at
                 # its agents list: "the window was closed" or "start Claude again in the same pane" would be wrong.
                 attached = st.get("pane") and not st.get("home")
-                await self.say(ch, "ℹ️ 這個頻道的對話先前被搬到背景（終端機按了 ←），現在它結束了。%s裡的 Claude Code 還開著，"
-                                   "停在背景對話的清單：在那裡開的新對話這個頻道收不到。要繼續用這個頻道：%s" % (
-                                       ("窗格", "在終端機離開 Claude Code，再在同一個窗格重新開；不再需要這個頻道的話用 `!detach`。") if attached
-                                       else ("視窗", "用 `!reset` 重開這個頻道的對話。")))
+                await self.say(ch, alt_text.t("tmuxb.ended_parked", kind=alt_text.t("tmuxb.kind_pane"),
+                                              how=alt_text.t("tmuxb.ended_pane_how")) if attached
+                               else alt_text.t("tmuxb.ended_parked", kind=alt_text.t("tmuxb.kind_window"),
+                                               how=alt_text.t("tmuxb.ended_window_how")))
             elif st.get("home") and ended:
-                await self.say(ch, "ℹ️ 這個頻道的 Claude 結束了（tmux 視窗被關掉了？）。下一則訊息會在 tmux `%s` "
-                                   "重新開一個視窗，接回同一個對話。" % st["home"]["session"])
+                await self.say(ch, alt_text.t("tmuxb.ended_window", session=st["home"]["session"]))
             elif st.get("pane") and ended:
-                await self.say(ch, "ℹ️ 這個對話在終端機那邊結束了。在同一個窗格重新開 Claude 就會自動接回這個頻道；"
-                                   "不再需要這個頻道的話用 `!detach`。")
+                await self.say(ch, alt_text.t("tmuxb.ended_pane"))
         elif ev.get("session_id"):
             switched = st.get("session_id") != ev["session_id"]
             if switched:
@@ -2091,7 +2115,7 @@ class TmuxBridge(object):
                     traceback.print_exc()
             elif not ours and ev.get("dc_from") == cc_hooks.TYPED and prompt.strip() \
                     and not any(events.matches(prompt, t) for t in rt.typed):  # typed at the terminal, not in Discord
-                await self.say(ch, "⌨️ **終端機那邊輸入**\n" + events.quote(masking.masked(prompt), 1500), silent=True)
+                await self.say(ch, "⌨️ **%s**\n" % framewords.said("typed") + events.quote(masking.masked(prompt), 1500), silent=True)
             if st.get("reset_after"):  # (dc post --reset asked in a turn that did not end well: dropped)
                 await self.host.posts.resets.new_turn(ch, st, ev.get("prompt_id"))
             if st.get("move_after"):  # (a tmux move waiting on a turn that did not end well: dropped; C-201 2c1)
@@ -2106,13 +2130,12 @@ class TmuxBridge(object):
             # request held every channel's events, 11-10)
             lane = self.lane(ch, rt)
             if config.INTERIM and texts:
-                lane.put("送引言", lambda texts=texts: self.interim(ch, rt, texts=texts, lane=lane))
+                lane.put(alt_text.t("tmuxb.lane_quote"), lambda texts=texts: self.interim(ch, rt, texts=texts, lane=lane))
             if what == cc_hooks.PEER_SENT and ev.get("send_to") in peers.directory(self.host.channels_state):
                 # (a message with words in it, to a conversation that has a channel: not a bare "tell me when idle")
-                words = "📤 **傳給 %s**\n%s" % (peers.who(ev["send_to"], self.host.channels_state),
-                                              events.quote(masking.masked(ev.get("send_text") or ""), 1800))
-                lane.put("送📤", lambda words=words: self.lane_say(lane, ch, words))
-            lane.put("處理中", lambda turn=turn: self.progress(ch, turn, lane), progress=True)
+                words = alt_text.t("tmuxb.sent_to", v1=peers.who(ev["send_to"], self.host.channels_state), v2=events.quote(masking.masked(ev.get("send_text") or ""), 1800))
+                lane.put(alt_text.t("tmuxb.lane_sent_to"), lambda words=words: self.lane_say(lane, ch, words))
+            lane.put(alt_text.t("tmuxb.lane_working"), lambda turn=turn: self.progress(ch, turn, lane), progress=True)
         elif what == cc_hooks.TURN_END:
             turn = rt.turn
             st["bg"] = len(ev.get("background_tasks") or []) + len(ev.get("session_crons") or [])
@@ -2127,11 +2150,12 @@ class TmuxBridge(object):
             # events' host; this one when they come from this machine's own spool), not the bot's as such
             foot = events.footer(turn.tools if turn else {}, time.time() - turn.t0 if turn else None, st["bg"],
                                  st["context"], tail=events.footer_tail(ran_on, ev.get("prompt_id"))
-                                 if getattr(self.host, "lease", None) is not None else "")  # (C-163 1.4: with a standby)
+                                 if getattr(self.host, "lease", None) is not None else "",  # (C-163 1.4: with a standby)
+                                 info=ev.get("dc_turn_info"))  # (C-177: the connector's, whatever the harness)
             if turn is None and ev.get("host") and ev.get("host") == remote.old_bot_machine():  # a turn begun under the
                 # bot before the takeover, its Stop read from that machine's spool: marked as a replay is (drill 11-08)
                 foot = messages.lease("replayed_footer", tail=events.footer_tail(ran_on, ev.get("prompt_id")))
-            reply = masking.masked(ev.get("last_assistant_message") or "（沒有文字回覆）")
+            reply = masking.masked(ev.get("last_assistant_message") or alt_text.t("tmuxb.no_text_reply"))
             src = turn.src if turn else rt.where  # no turn begun: a queued message, sent in with no event until its Stop
             # where this turn begins in the transcript, for 📋. Its end is looked for when asked, by the turn's id in
             # the file; a Claude Code that sends no prompt_id: the file's size now, as before (another machine's
@@ -2240,8 +2264,7 @@ class TmuxBridge(object):
         if src and (not job.get("host") or job.get("pid")):
             process.remember(st, [m.id for m in sent if hasattr(m, "id")], src[0], src[1],
                              None if job.get("host") else job.get("end"), job.get("pid"), host=job.get("host"))
-        await self.host.audit("#%s：%s → 完成%s" % (getattr(ch, "name", "DM"), job.get("prompt") or "…",
-                                                 "（%s）" % foot[3:] if foot else ""))
+        await self.host.audit(alt_text.t("tmuxb.job_done", v1=getattr(ch, "name", "DM"), v2=job.get("prompt") or "…", v3=alt_text.t("tmuxb.job_foot", v1=foot[3:]) if foot else ""))
         return sent
 
     async def rewrite_and_post(self, ch, st, spec):
@@ -2256,7 +2279,7 @@ class TmuxBridge(object):
         async def tell():
             await asyncio.sleep(rewrite.SHOW_AFTER)
             try:
-                shown.append(await deliver.deliver(ch, "-# ⏳ 整理排版中…", silent=True, intent="status", keep=False))  # (deleted soon: not kept)
+                shown.append(await deliver.deliver(ch, alt_text.t("tmuxb.rewriting"), silent=True, intent="status", keep=False))  # (deleted soon: not kept)
             except Exception:
                 traceback.print_exc()
         teller = asyncio.ensure_future(tell())
@@ -2266,7 +2289,7 @@ class TmuxBridge(object):
                 self.host.save()
             msgs, why, token = await rewrite.run(spec, job.get("reply") or "", started)
             if msgs is None:
-                print("[rewrite] %s，#%s：照原本的貼法（%s）" % (spec.get("plugin"), getattr(ch, "name", cid), why), flush=True)
+                print(alt_text.t("tmuxb.rewrite_plain", v1=spec.get("plugin"), v2=getattr(ch, "name", cid), why=why), flush=True)
             if msgs is None or rewrite.unchanged(msgs):
                 msgs = self.plain_reply(job.get("reply") or "")
             teller.cancel()
@@ -2397,8 +2420,7 @@ class TmuxBridge(object):
         """The channels not to be had for longer than KEPT_SECS whose state is still here: for each, since when, how
         many events were kept for it in all, and why it is listed."""
         return [{"channel": cid, "since": rec[0], "events": rec[1],
-                 "why": "Discord 拿不到這個頻道超過 %d 秒，頻道狀態還在（Discord 連不上時正在用的頻道也會這樣；機器人不在時被刪的頻道也是）；"
-                        "它的事件沒有地方貼，留過的都丟了" % KEPT_SECS}
+                 "why": alt_text.t("tmuxb.channel_gone", kept_secs=KEPT_SECS)}
                 for cid, rec in sorted(self.away.items())]
 
     def note_away(self):
@@ -2517,9 +2539,8 @@ class TmuxBridge(object):
         if said not in self.let_go_said:
             self.let_go_said.add(said)
             await self.host.audit(
-                "#%s 收到別的視窗（%s）的事件：那個視窗是這個頻道以前的對話，現在不是，之後它的事件不再處理（它在終端機照常跑）"
-                % (getattr(ch, "name", "DM"), said[1]) if elsewhere else
-                "#%s 已卸下，之後它的事件不再處理（那個對話在終端機照常跑；接回或重新 attach 就恢復）" % getattr(ch, "name", "DM"))
+                alt_text.t("tmuxb.other_window", v1=getattr(ch, "name", "DM"), v2=said[1]) if elsewhere else
+                alt_text.t("tmuxb.detached", v1=getattr(ch, "name", "DM")))
 
     async def let_be(self, ev, why=None):
         """An event of a background process that is not the channel's conversation (unplaced()): nothing is posted,
@@ -2555,8 +2576,7 @@ class TmuxBridge(object):
         self.bad_count = getattr(self, "bad_count", 0) + 1
         if now - getattr(self, "bad_said", 0) >= 60:
             self.bad_said = now
-            await self.host.audit("⚠️ 有事件處理失敗（%s，頻道 %s），已移到 `state/events-bad/`；這次啟動以來共 %d 個。詳情在 supervisor.out。"
-                                  % (ev.get("hook_event_name"), ev.get("channel"), self.bad_count))
+            await self.host.audit(alt_text.t("tmuxb.event_bad", v1=ev.get("hook_event_name"), v2=ev.get("channel"), bad_count=self.bad_count))
 
     async def failed(self, ch, ev, turn):
         """A StopFailure: what went wrong, with a button that asks Claude to carry on."""
@@ -2564,11 +2584,10 @@ class TmuxBridge(object):
         st = self.host.channels_state.get(str(ch.id))
         b = blocked.put(st, "api_error", self.machine_of(st), detail=what, why=ev.get("dc_why")) if st is not None else None
         view = discord.ui.View(timeout=None)
-        view.add_item(discord.ui.Button(label="再試一次", custom_id="retry:%d" % ch.id, style=discord.ButtonStyle.primary))
+        view.add_item(discord.ui.Button(label=alt_text.t("tmuxb.button_retry"), custom_id="retry:%d" % ch.id, style=discord.ButtonStyle.primary))
         msg = None
         try:
-            msg = await deliver.deliver(ch, ("⚠️ **這一輪中斷了：%s**%s%s" % (what, "\n" + events.quote(detail, 1500) if detail else "",
-                                                                        "\n-# 按「再試一次」會請 Claude 從中斷的地方接著做")),
+            msg = await deliver.deliver(ch, (alt_text.t("tmuxb.turn_broken", what=what, v1="\n" + events.quote(detail, 1500) if detail else "", v2=alt_text.t("tmuxb.retry_how"))),
                                         view=view, intent="card")
             view.stop()
         except Exception:
@@ -2584,7 +2603,7 @@ class TmuxBridge(object):
                 await self.call(ch, "failed:%d" % int(b["since"] * 1000), "turn_failed", what, about=getattr(msg, "id", None))
         except Exception:
             traceback.print_exc()
-        await self.host.audit("#%s：%s → 失敗（%s）" % (getattr(ch, "name", "DM"), turn.prompt if turn else "…", what))
+        await self.host.audit(alt_text.t("tmuxb.job_failed", v1=getattr(ch, "name", "DM"), v2=turn.prompt if turn else "…", what=what))
 
     @staticmethod
     def machine_of(st):
@@ -2729,7 +2748,7 @@ class TmuxBridge(object):
         if not cid.startswith("retry:"):
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("tmuxb.owner_only"), ephemeral=True)
             return True
         await interaction.response.edit_message(view=None)
         await self.submit(Origin(interaction.channel), RETRY)
@@ -2777,7 +2796,7 @@ class TmuxBridge(object):
         prompt_id of the event (the turn's own id)."""
         if rt.turn is None:
             first = prompt.strip().splitlines()[0][:80] if prompt.strip() else "…"
-            rt.turn = Turn("（背景工作完成）" if task else first, rt.where or (None, 0))
+            rt.turn = Turn(alt_text.t("tmuxb.task_done") if task else first, rt.where or (None, 0))
         rt.turn.pid = rt.turn.pid or pid
         rt.turn.quiet = False
         st["busy"] = True
@@ -2812,14 +2831,14 @@ class TmuxBridge(object):
         if rt.turn and rt.turn.msg is not None:
             msg, rt.turn.msg = rt.turn.msg, None
             try:
-                await (lane.call("刪掉處理中", lambda: deliver.remove(None, msg)) if lane is not None else deliver.remove(None, msg))
+                await (lane.call(alt_text.t("tmuxb.lane_delete_working"), lambda: deliver.remove(None, msg)) if lane is not None else deliver.remove(None, msg))
             except Exception:
                 pass
         for t in texts:
             for part in split_message(masking.masked(t), 1890):
                 try:
                     if lane is not None:
-                        await lane.call("送引言", lambda part=part: deliver.deliver(ch, ">>> " + part, silent=True, intent="status",
+                        await lane.call(alt_text.t("tmuxb.lane_quote"), lambda part=part: deliver.deliver(ch, ">>> " + part, silent=True, intent="status",
                                                                                 framed=("interim",)), new=True)
                     else:
                         await deliver.deliver(ch, ">>> " + part, silent=True, intent="status", framed=("interim",))
@@ -2832,7 +2851,7 @@ class TmuxBridge(object):
         """say(), silent, from the channel's lane."""
         for part in split_message(text):
             try:
-                await lane.call("送訊息", lambda part=part: deliver.deliver(ch, part, silent=True, intent="status"), new=True)
+                await lane.call(alt_text.t("tmuxb.lane_message"), lambda part=part: deliver.deliver(ch, part, silent=True, intent="status"), new=True)
             except lanes.TimedOut:
                 pass
             except Exception:
@@ -2901,10 +2920,10 @@ class TmuxBridge(object):
                 return getattr(self.host.get_channel(int(key)), "name", None) or key
             except Exception:
                 return key
-        listed = "、".join("#%s %d 則%s" % (name(key), n, "（含回覆）" if end else "") for key, n, end in rows)
+        listed = alt_text.t("tmuxb.list_sep").join(alt_text.t("tmuxb.dropped_in", v1=name(key), n=n, v2=alt_text.t("tmuxb.with_reply") if end else "") for key, n, end in rows)
         try:
-            text = LANE_KEPT_HANDOVER % listed if handover else \
-                LANE_KEPT_RESTART % listed + (LANE_KEPT_REPLY_GONE if any(end for _, _, end in rows) else "")
+            text = alt_text.t(LANE_KEPT_HANDOVER, listed=listed) if handover else \
+                alt_text.t(LANE_KEPT_RESTART, listed=listed) + (alt_text.t(LANE_KEPT_REPLY_GONE) if any(end for _, _, end in rows) else "")
             await asyncio.wait_for(self.host.audit(text), LANE_KEPT_SAY_SECS)
         except Exception:
             traceback.print_exc()
@@ -2954,11 +2973,11 @@ class TmuxBridge(object):
         if turn.closed or turn.sending is not None or now - turn.t0 < 15 or now - turn.last < 5:
             return
         turn.last = now
-        body = "處理中…（%d 秒）\n```\n%s\n```" % (now - turn.t0, "\n".join(masking.mask(line, cut=True)[0] for line in turn.lines))  # (cut to 80 already)
+        body = framewords.said("working", n="%d" % (now - turn.t0)) + "\n```\n%s\n```" % ("\n".join(masking.mask(line, cut=True)[0] for line in turn.lines))  # (cut to 80 already)
         if turn.msg is not None:
             msg = turn.msg
             try:
-                await lane.call("更新處理中", lambda: deliver.deliver(ch, content=body, intent="status", edit=msg, keep=False))  # (not kept)
+                await lane.call(alt_text.t("tmuxb.lane_update_working"), lambda: deliver.deliver(ch, content=body, intent="status", edit=msg, keep=False))  # (not kept)
             except discord.NotFound:  # (taken away meanwhile, C-205's --delete or by hand: posted anew next round)
                 if turn.msg is msg:
                     turn.msg = None
@@ -2972,7 +2991,7 @@ class TmuxBridge(object):
             turn.sending = None
             self.working_came(turn, gen, msg)
         try:
-            msg = await lane.call("送處理中", lambda: deliver.deliver(ch, body, silent=True, intent="status", keep=False), new=True, on_late=came)
+            msg = await lane.call(alt_text.t("tmuxb.lane_send_working"), lambda: deliver.deliver(ch, body, silent=True, intent="status", keep=False), new=True, on_late=came)
         except lanes.TimedOut:
             return  # (turn.sending stays until it comes: no second "working…" message meanwhile)
         except Exception:
@@ -3035,8 +3054,8 @@ class TmuxBridge(object):
                 await self.end_turn(st, rt)
                 st.pop("bg", None)  # what ran under it ended with it
                 self.host.save()
-                return await self.say(ch, "⚠️ Claude 的行程結束了，這一輪沒有完成。" + (
-                    "" if st.get("pane") and not st.get("home") else "下一則訊息會自動接回同一個對話。"))
+                return await self.say(ch, alt_text.t("tmuxb.process_ended") + (
+                    "" if st.get("pane") and not st.get("home") else alt_text.t("tmuxb.comes_back")))
             idle = 0 if screen.busy_shown(await tmuxio.raw_screen(target(st))) else idle + 1
             if idle >= 3:
                 await self.rest(st, rt)
@@ -3124,7 +3143,7 @@ class TmuxBridge(object):
         await asyncio.sleep(1)
         shown = await tmuxio.screen(target(st), 20)
         if any(tmuxio.key_name(k) == "Escape" for k in names):
-            shown += "\n（提醒：輸入框是空的時候，連按兩次 Esc（一秒內）會打開「還原對話和程式碼」的面板）"
+            shown += alt_text.t("tmuxb.esc_note")
         return shown
 
     async def reap(self):
@@ -3135,7 +3154,7 @@ class TmuxBridge(object):
                 continue  # (a usage-limit wait: closing Claude Code ends it for good, C-99a)
             if time.time() - st.get("last_active", 0) > config.IDLE_HOURS * 3600 and await tmuxio.alive(name):
                 await tmuxio.kill(name)
-                await self.host.audit("關閉閒置的 tmux 對話 `%s`（下一則訊息會自動接回）" % name)
+                await self.host.audit(alt_text.t("tmuxb.close_idle", name=name))
         await self.reap_ownerless()
 
     async def reap_ownerless(self):
@@ -3177,8 +3196,7 @@ class TmuxBridge(object):
                 if why:
                     kept.append({"name": s["name"], "channel": cid, "idle_hours": round(idle, 1), "why": why})
                     continue
-                await self.host.audit("關閉沒有頻道的 tmux 對話 `%s`（它的頻道 %s 已經不在，閒置 %d 小時、沒有背景工作；對話內容還在，"
-                                      "要接回：在它的資料夾 `claude --resume`）" % (s["name"], cid, idle))
+                await self.host.audit(alt_text.t("tmuxb.close_orphan", name=s["name"], cid=cid, idle=int(idle)))  # (%d took a float; {:d} does not)
                 for ask_id, asked in ask.waiting(cid):
                     await self.asks.hand(ask_id, asked, {"reason": "The conversation was closed: its Discord channel no longer exists."})
                 await tmuxio.kill(s["name"])
@@ -3201,22 +3219,22 @@ class TmuxBridge(object):
         cids = sorted(set(cid for _, cid in mine))
         if any(cid in self.host.channels_state or self.host.get_channel(int(cid)) is not None for cid in cids):
             return None, None  # a channel of it is there (its state names another session now, or none yet)
-        cid = "、".join(cids)
+        cid = alt_text.t("tmuxb.list_sep").join(cids)
         if s["attached"] or time.time() - s["at"] <= config.IDLE_HOURS * 3600:
             return WAIT, cid  # someone is at it, or it was used not long ago: nothing to decide yet
         if len(cids) > 1:
-            return "裡面的 Claude 是為不同的頻道開的（%s）" % cid, cid
+            return alt_text.t("tmuxb.for_other_channel", cid=cid), cid
         others = len(s["panes"]) - len(mine)
         if others:  # a pane someone added beside it (a shell, an editor): theirs, so the session is not closed
-            return "它還有 %d 個別的窗格（不是機器人為這個頻道開的 Claude）" % others, cid
+            return alt_text.t("tmuxb.other_panes", others=others), cid
         if screen.busy_shown(await tmuxio.raw_screen(s["name"])):
-            return "有一輪在跑", cid
+            return alt_text.t("tmuxb.turn_running"), cid
         for pid, _ in mine:
             under = tmuxio.children(pid)
             if under is None:
-                return "讀不到它底下有沒有行程在跑（背景工作）", cid
+                return alt_text.t("tmuxb.children_unknown"), cid
             if under:
-                return "它底下還有行程在跑（背景工作？pid %s）" % "、".join(str(p) for p in under[:5]), cid
+                return alt_text.t("tmuxb.children_running", v1=alt_text.t("tmuxb.list_sep").join(str(p) for p in under[:5])), cid
         return "", cid
 
     async def shutdown(self):
@@ -3238,7 +3256,7 @@ class TmuxBridge(object):
             if rt.turn:
                 rt.turn.closed = True
         if dropped:
-            print("[lane] 重啟：%d 則還沒送的進度丟掉了（%s）" % (sum(dropped.values()), "、".join(
+            print(alt_text.t("tmuxb.lane_dropped", v1=sum(dropped.values()), v2=alt_text.t("tmuxb.list_sep").join(
                 "#%s %d" % kv for kv in sorted(dropped.items()))), flush=True)
         for rt in self.rts.values():
             if rt.typing is not None:

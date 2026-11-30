@@ -1,0 +1,20 @@
+{
+ "card.button_dict": "按鈕要是 dict：{b!r}",
+ "card.button_id": "按鈕的 id 只能是英數和 .-_，最多 20 字：{id!r}",
+ "card.button_label": "按鈕 {id} 的 label 要有字，最多 {label_max:d} 字",
+ "card.button_style": "按鈕 {id} 的 style 只能是 {styles}",
+ "card.button_action": "按鈕 {id} 的 action 只能是 {actions}",
+ "card.update_go_arg": "update_go 的 arg 要是版本（vX.Y.Z）：{arg!r}",
+ "card.ask_claude_arg": "ask_claude 的 arg 要有字",
+ "card.card_id": "card_id 只能是英數和 .-_，最多 40 字：{card_id!r}",
+ "card.no_text": "卡片要有內容",
+ "card.text_str": "text 要是字串",
+ "card.cut": "\n…（太長，後面截掉了）",
+ "card.buttons_max": "按鈕最多 {buttons_max:d} 顆",
+ "card.button_id_twice": "按鈕的 id 重複了",
+ "card.details": "details 要是字串，最多 {details_max:d} 字",
+ "card.from_name": "{host} 上的 altention update",
+ "card.not_sent": "送不出去：{name}: {e}",
+ "card.not_sent_said": "送不出去：{said}",
+ "card.exit_code": "結束碼 {code:d}"
+}

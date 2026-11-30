@@ -14,39 +14,18 @@ import time
 from altention import background
 from altention.connectors.claude_code import commands as cc_commands
 
-from . import cc_health, config
+from . import cc_health, config, messages
 
 CACHE = os.path.join(config.STATE, "catalog.json")
 MAX_AGE = 24 * 3600
 NAME = re.compile(r"^[a-z0-9_-]{1,32}$")  # what Discord accepts as a command name
 MAX_DYNAMIC = 70                          # Discord allows 100 commands per server; the bot's own come first
 
-# Built-in commands worth a menu entry of their own (the rest are reachable through /cc). name -> description.
-BUILTIN = {
-    "model": "Claude Code：切換模型（直接給名稱，例如 opus、sonnet、haiku）",
-    "effort": "Claude Code：調整思考深度",
-    "fast": "Claude Code：切換 Fast mode",
-    "init": "Claude Code：為這個專案產生 CLAUDE.md",
-    "security-review": "Claude Code：對目前的修改做安全性檢查",
-    "rename": "Claude Code：幫這個對話取名字",
-    "goal": "Claude Code：設定這個對話的目標",
-    "insights": "Claude Code：分析最近的使用情況",
-    "mcp": "Claude Code：看 MCP 伺服器的狀態",
-    "agents": "Claude Code：管理子代理的設定",
-}
-# Skills that ship inside Claude Code have no SKILL.md on disk to read a description from.
-KNOWN = {
-    "deep-research": "多來源的深入研究，產出一份完整報告（會派出多個子代理）",
-    "code-review": "審查目前的修改，或指定的 PR、分支、路徑",
-    "simplify": "整理剛改過的程式碼：重用、簡化、效率",
-    "loop": "每隔一段時間重複執行一個提示或指令",
-    "schedule": "建立、查看、執行排程的雲端代理",
-    "run": "啟動並操作這個專案的 app，確認修改真的有效",
-    "doctor": "Claude Code 自己的安裝檢查（Altention 的系統檢查請跟 Claude 說「跑系統檢查」）",
-    "fewer-permission-prompts": "掃描紀錄，把常用的唯讀指令加進允許清單",
-    "morning": "晨間簡報",
-    "skill-creator": "建立、修改或評估 skill",
-}
+# Built-in commands worth a menu entry of their own (the rest are reachable through /cc); described by
+# "dcbot.slash.builtin.<name>" in the table of words (v0.8.0 C-117 4b).
+BUILTIN = ("model", "effort", "fast", "init", "security-review", "rename", "goal", "insights", "mcp", "agents")
+# Skills that ship inside Claude Code have no SKILL.md on disk to read a description from: "dcbot.slash.known.<name>".
+KNOWN = ("deep-research", "code-review", "simplify", "loop", "schedule", "run", "doctor", "fewer-permission-prompts", "morning", "skill-creator")
 # Skills that are reference material Claude reads on its own, not something the owner would start.
 HIDDEN = {"built-in-browser", "chrome-browser", "computer-use", "docs", "docx", "pdf", "pptx", "xlsx", "google-workspace",
           "dataviz", "claude-api", "workflow-authoring", "plugin-authoring", "design-sync", "import-memory",
@@ -72,27 +51,44 @@ def build(found, descriptions, reserved=()):
     all_names = found.get("slash_commands") or []
     entries, seen = [], set(reserved)
 
-    def add(run, description):
+    def add(run, kind, own, description):
         name = cc_commands.short(run)
         if name in seen or not NAME.match(name):
             return
         seen.add(name)
         entries.append({"name": name, "run": cc_commands.short(run) if cc_commands.short(run) in all_names else run,
-                        "description": cut(description, 100)})
+                        "description": description, "kind": kind, "text": own})
 
     for run in found.get("skills") or []:
         if cc_commands.short(run) not in HIDDEN:
-            desc = KNOWN.get(cc_commands.short(run)) or descriptions.get(cc_commands.short(run)) or descriptions.get(run) or "Claude Code 內建的 skill"
-            add(run, "Skill：" + first_sentence(desc))
-    for run, desc in BUILTIN.items():
+            short = cc_commands.short(run)
+            own = "" if short in KNOWN else first_sentence(descriptions.get(short) or descriptions.get(run) or "")
+            add(run, "skill", own, describe({"name": short, "kind": "skill", "text": own}))
+    for run in BUILTIN:
         if run in all_names:
-            add(run, desc)
+            add(run, "builtin", "", describe({"name": run, "kind": "builtin"}))
     return entries[:MAX_DYNAMIC]
+
+
+def describe(e):
+    """An entry's description in the bot's language (v0.8.0 C-117 4b): ours for a built-in command and a skill
+    shipped in Claude Code, the skill's own first sentence else (its SKILL.md, in whatever language it is written).
+    An entry cached by an older bot (no "kind") keeps the description it was written with."""
+    name = e.get("name") or ""
+    if e.get("kind") == "builtin" and name in BUILTIN:
+        said = messages.words("slash", "builtin." + name, {})
+    elif e.get("kind") == "skill":
+        own = messages.words("slash", "known." + name, {}) if name in KNOWN else e.get("text") or \
+            messages.words("slash", "skill_builtin", {})
+        said = messages.words("slash", "skill", {"text": own})
+    else:
+        said = e.get("description") or name
+    return cut(said, 100)
 
 
 def first_sentence(text):
     text = " ".join(text.split())
-    for found in re.finditer(r"[。！？]|[.!?](?=\s|$)", text):
+    for found in re.finditer(r"[。！？]|[.!?](?=\s|$)", text):  # i18n: keep (sentence ends of any language, found in a skill's own text)
         if found.start() > 12:  # not a full stop inside "e.g." or after a two-word opener
             return text[:found.start() + 1]
     return text

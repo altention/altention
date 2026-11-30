@@ -123,6 +123,20 @@ class Table(unittest.TestCase):
         self.assertIsNone(routes.archived_channel(chans, "OtherHost", PANE, "proj"))
         self.assertIsNone(routes.archived_channel([], "H", PANE, "proj"))
 
+    def test_a_topic_written_in_another_language_is_still_ours(self):
+        from altention import text as alt_text
+        written = {}
+        for lang in alt_text.LANGUAGES:
+            with mock.patch.object(alt_text, "lang", lambda lang=lang: lang):
+                written[lang] = routes.topic("H", PANE)
+        self.assertEqual(len(set(written.values())), len(alt_text.LANGUAGES))
+        C = lambda name, topic: type("C", (), {"name": name, "topic": topic})()  # noqa: E731
+        for lang, text in written.items():
+            self.assertTrue(routes.topic_of_attach(text, "H", PANE["cwd"]), lang)
+            self.assertFalse(routes.topic_of_attach(text, "OtherHost", PANE["cwd"]), lang)
+            mine = C("work-2", text)
+            self.assertIs(routes.archived_channel([mine], "H", PANE, "proj"), mine, lang)
+
     def test_a_channel_put_in_the_archive_is_recognised_under_its_note(self):
         """/archive puts 「📦 原分類…」 in front of the topic: a pane attached again after its channel was really archived
         gets that channel back, not a new one (a test channel, 11-02); of two, the one archived last."""

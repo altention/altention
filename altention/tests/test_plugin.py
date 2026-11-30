@@ -488,7 +488,7 @@ class ExternalHere(unittest.TestCase):
         self.settings({"demo": {"source": "https://example.org/demo.git", "version": "v0.1.0"}})
         here, rows, problems = self.rows()
         self.assertEqual(here["demo"], ("on", ""))
-        self.assertEqual(here["draw"], ("draft", plugin.DRAFT_WHY % "draw"))
+        self.assertEqual(here["draw"], ("draft", plugin.draft_why("draw")))
         self.assertEqual(rows[-1][0], "draw")
         self.assertEqual(problems, [])
 
@@ -497,6 +497,7 @@ class ExternalHere(unittest.TestCase):
         here, _, _ = self.rows()
         self.assertEqual(here["demo"][0], "unknown")
         self.assertIn("plugins.demo 的來源不能用：version 要寫標籤", here["demo"][1])
+        self.assertEqual(getattr(here["demo"][1], "code", None), "source-unusable", "what doctor goes by (i18n 2b)")
         self.assertIn("local 只能寫 true", here["draw"][1])
 
     def test_channel_folder_fields_checked(self):
@@ -541,7 +542,7 @@ class ExternalHere(unittest.TestCase):
     def test_uses_not_offered_is_blocked_with_why_c94(self):
         offered = plugin.interfaces()
         cases = (({"dc.post": offered["dc.post"]["version"]}, "on", ""),
-                 ({"dc.post": 99}, "blocked", "它需要 dc.post v99，這版引擎提供的是 v1"),
+                 ({"dc.post": 99}, "blocked", "它需要 dc.post v99，這版引擎提供的是 v2、v1"),
                  ({"no.such": 1, "dc.post": 1}, "blocked", "它需要的介面 no.such，這版引擎沒有"))
         self.settings({"demo": {"local": True}})
         for uses, where, words in cases:
@@ -593,7 +594,7 @@ class ExternalHere(unittest.TestCase):
         self.assertEqual((here["demo"], problems), (("on", ""), []))
         lines = dict(plugin.optional_lines(rows))
         self.assertEqual(sorted(w for n, w in plugin.optional_lines(rows) if n == "demo"),
-                         ["選用的 dc.post 不能用：它需要 dc.post v99，這版引擎提供的是 v1",
+                         ["選用的 dc.post 不能用：它需要 dc.post v99，這版引擎提供的是 v2、v1",
                           "選用的 no.such 不能用：它需要的介面 no.such，這版引擎沒有",
                           "選用的 rig.spend 不能用：rig.spend 由插件 rigp 提供，但 rigp 在這台沒開"])
         self.assertIn("demo", lines)
@@ -647,7 +648,7 @@ class ExternalHere(unittest.TestCase):
         _, got = plugin.uses_now("demo", "host-a", root=self.root)
         maybe = "它需要的介面 rig.spend 可能是 plugin.json 讀不出來的插件（rigp）提供的"
         self.assertIn(maybe, got["rig.spend"]["why"])
-        self.assertIn("這版引擎提供的是 v1", got["dc.post"]["why"], "the engine's own interface: its words, as before")
+        self.assertIn("這版引擎提供的是 v2、v1", got["dc.post"]["why"], "the engine's own interface: its words, as before")
         lines = [w for n, w in plugin.optional_lines(rows) if n == "demo"]
         self.assertTrue(any(maybe in w for w in lines), lines)
         self.assertFalse(any("這版引擎沒有" in w for w in lines), lines)
@@ -737,7 +738,10 @@ class ExternalHere(unittest.TestCase):
                                   "far": {"source": "https://example.org/far.git", "version": "v1.0.0"},
                                   "progress": {"on": "host-a"}, "odd": {"source": "x"}})
         _, rows, _ = self.rows()
-        notes = dict(plugin.external_notes(rows, settings, self.root))
+        said = plugin.external_notes(rows, settings, self.root)
+        lang = plugin.language_notes({})[0]
+        self.assertEqual(sorted(n for n, w in said if w == lang), ["demo", "draw"], "no language said (#release 11-20)")
+        notes = dict((n, w) for n, w in said if w != lang)
         self.assertEqual(sorted(notes), ["draw", "far"])
         self.assertIn("資料夾叫 sketch，plugin.json 的 name 是 draw", notes["draw"])
         self.assertIn("plugins/draw", notes["draw"])

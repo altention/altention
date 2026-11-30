@@ -5,10 +5,13 @@
 
 ## 在用
 
-- 頂層：`format`、`name`、`title`、`description`、`machines`、`standby`、`order`、`pitch`、`keep`、`lose`、`engine`、`test`、`schedule_files`、`schedule_files_default`
+- 頂層：`format`、`name`、`title`、`description`、`language`、`machines`、`standby`、`order`、`pitch`、`keep`、`lose`、`engine`、`test`、`schedule_files`、`schedule_files_default`、`i18n`
+- `language`、`i18n`（v0.8.0 C-117，介面 `text` v1）：`language` 寫 plugin.json 裡給人看的字是哪個語言（`zh-TW`、`en`、`ja`）；沒寫就當 zh-TW，plugins.py list 和 check-plugin 會提醒（不擋），**請一定寫上**。`i18n` 給其他語言的字：`{"<語言>": {"<欄位>": "字"}}`。安裝的語言跟 `language` 不同、而且 i18n 裡有那一項時，引擎顯示 i18n 的字，否則照原本的欄位。欄位：頂層的 `title`、`description`、`pitch`、`keep`、`lose`；清單裡的那一筆用它自己的 id／name／key 指定（不用位置）：`guide.<id>.title|why|do|ask`（`do` 寫成文字的清單）、`needs.<name>.hint|why|ask`、`secrets.<name>.label`、`asks.<key>.question`、`activity.pages.<id>.title|file_button`、`offer.cost`。欄位指不到、字是空的或種類不同，算 plugin.json 寫錯；寫了這版引擎不認得的語言（之後的版本才加的）不算錯，只提醒：`language` 不認得就當 zh-TW，`i18n` 裡不認得的語言不顯示。要用之後才加的語言，請在 `engine` 寫上認得它的引擎版本。舊引擎會略過這兩個欄位，所以不用升 `plugin.format`。插件程式裡的字見 interfaces.md 的 `text`。例如：
+  `{"format": 1, "name": "notes", "language": "en", "title": "Notes", "description": "Keeps notes", "guide": [{"id": "token", "title": "Make a token", "check": null, "ask": "Done?"}], "i18n": {"zh-TW": {"title": "筆記", "guide.token.title": "建立 token"}, "ja": {"title": "ノート"}}}`
 - `standby`：`true` 只配 `"machines": "one"`：實例沒寫 `on` 時，插件除了機器人那台，也在機器清單裡有 `dcbot-standby` 角色的機器上跑。插件自己要判斷這台現在是不是機器人（例如看板只在當下是機器人的那台貼）。更早的引擎不認得這個欄位，照舊只在機器人那台跑。用到這個欄位，`uses` 要加 `"plugin.format": 4`（check-plugin 會擋），例如 `"machines": "one", "standby": true, "uses": {"plugin.format": 4}`。寫了 `"standby": true` 但不是 `"machines": "one"`，plugins.py list 和 check-plugin 都會說這個 plugin.json 寫錯了。
 - `hooks[]`：`event`、`matcher`、`command`、`timeout`
-- `schedules[]`：`name`、`scheduler`；`when` 的 `every`、`offset`、`at`、`days`、`once`；`do` 的 `run`、`message`、`channel`、`env`、`log`、`output`、`timeout`、`trace`（`file`、`key`、`within`）
+- `schedules[]`：`name`、`scheduler`、`redraws_board`；`when` 的 `every`、`offset`、`at`、`days`、`once`；`do` 的 `run`、`message`、`channel`、`env`、`log`、`output`、`timeout`、`trace`（`file`、`key`、`within`）
+- `redraws_board`（v0.8.0 C-117 4a）：`true` 寫在只重畫看板（`channels[]` 裡 `kind: "board"` 的頻道）、跑一次不花用量也不動資料的排程上。`altention language set` 換完語言，馬上把這台各插件標了的排程照 crontab 那一行跑一次（只認指令在插件自己資料夾裡的那行，最多 180 秒），看板就換成新語言；沒標的排程不跑，那個看板在它下一次照排程跑時才換。要寫就寫 `true`（`false` 等於沒寫），只能寫在 `do.run` 的排程，插件也要有看板頻道，不然 check-plugin 會說寫錯了。舊引擎不認得、會略過，所以不用升 `plugin.format`。
 - `setup[]`：`name`、`run`、`optional`、`today`、`lazy`
 - `setup[]`、`secrets[]` 的每一筆都可以寫 `on`，說它在哪幾台：`all`（沒寫就是它）、`one`（插件跑的那台）、`bot`（機器人那台）、`sources`、`standby`（機器清單裡有 `dcbot-standby` 角色的機器，C-163）或機器名；寫成清單是其中任一台。用到 `standby` 的插件，uses 要加 `"plugin.format": 3`（更早的引擎會把它當成機器名，那一步永遠不跑；check-plugin 會擋）。
 - `data[]`：`name`、`path`、`private`、`sync`

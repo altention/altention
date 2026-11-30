@@ -1,10 +1,10 @@
 #golden spec §10.7
 activity.pages (engine) v2 also v1
 dc.notify (engine) v1
-dc.post (engine) v1
+dc.post (engine) v2 also v1
 dc.read (engine) v1
-dcctl (engine) v1
-dcremote.files (engine) v1
+dcctl (engine) v2 also v1
+dcremote.files (engine) v2 also v1
 dcremote.tmux (engine) v1
 files.guard (engine) v1 transitional
 plugin.format (engine) v5 also v1,v2,v3,v4
@@ -13,6 +13,7 @@ py.transcript (engine) v1 transitional
 rewrite (engine) v1
 state.channels (engine) v1 transitional
 state.waiting (engine) v1 transitional
+text (engine) v1
 tmux (engine) v1
 tokens (engine) v2 also v1
 usage.spend (plugin usage) v2 also v1

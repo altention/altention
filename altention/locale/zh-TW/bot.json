@@ -1,0 +1,3 @@
+{
+ "bot.not_found": "找不到負責 Discord 機器人的機器：這台沒有機器人的 token（~/.config/altention/secrets/core/discord-token），機器清單裡也沒有 dcbot 角色"
+}

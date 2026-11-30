@@ -19,6 +19,7 @@ import json
 
 from . import config, deliver, files, remote, routes, tmuxio
 from . import where as where_mod
+from altention import text as alt_text
 
 PREFIX = "setup"
 
@@ -31,12 +32,7 @@ def configured(st):
 
 def card_text(channel_name, cwd):
     """Step 1: what the channel is for."""
-    return ("🛠️ **#%s 要拿來做什麼？**\n"
-            "- 🤖 **Claude 對話**：跟 Claude Code 對話\n"
-            "- 💻 **終端機**：不開 Claude，這個頻道就是一個 shell，每則訊息是一行指令\n"
-            "- 📂 **檔案**：瀏覽一台機器上的一個資料夾，打字就是找檔案\n"
-            "- 📝 **一般頻道**：機器人不回應，拿來記東西；之後要改用 `/setup`\n"
-            "-# 選 Claude 或終端機之後，下一步選要開在哪裡。工作目錄預設是 `%s`。" % (channel_name, routes.short_cwd(cwd)))
+    return (alt_text.t("dcsetup.card", channel_name=channel_name, cwd=routes.short_cwd(cwd)))
 
 
 def kind_of(terminal):
@@ -47,38 +43,25 @@ def kind_of(terminal):
 def where_text(channel_name, cwd, terminal, host=None, hosts=(), folder=None):
     """Step 2: where it lives (and on which machine)."""
     if kind_of(terminal) == "files":
-        return ("📂 **#%s 要看哪個資料夾？**　機器：**%s**%s\n"
-                "- 📁 **點選資料夾**：從 `%s` 開始一層層點進去，到了按「✅ 用這個資料夾」\n"
-                "- ✍️ **輸入路徑**：直接打資料夾的路徑"
-                % (channel_name, host or remote.this_machine(), "（下拉選單可以換）" if hosts else "",
-                   "~" if host else routes.short_cwd(cwd)))
-    picked = "\n-# 📁 已選工作目錄 `%s`，下面的選項都會用它。" % (folder if host else routes.short_cwd(folder)) if folder else \
-        "\n-# 📁 **選工作目錄**：先點選資料夾，下面的選項就用它（也可以在下一步直接打路徑）。"
+        return (alt_text.t("dcsetup.files_where", channel_name=channel_name, host=host or remote.this_machine(), can_change=alt_text.t("dcsetup.menu_changes") if hosts else "", start="~" if host else routes.short_cwd(cwd)))
+    picked = alt_text.t("dcsetup.folder_picked", folder=folder if host else routes.short_cwd(folder)) if folder else \
+        alt_text.t("dcsetup.folder_pick_first")
     return where_body(channel_name, cwd, terminal, host, hosts) + picked
 
 
 def where_body(channel_name, cwd, terminal, host=None, hosts=()):
     if host:
-        return ("%s **#%s 要開在哪裡？**　機器：**%s**\n"
-                "- 🆕 **開新的 tmux**：在你 %s 上的 tmux 開一個新的 session（工作目錄預設是家目錄 `~`）\n"
-                "- ➕ **加到現有的 tmux**：在 %s 上已經開著的 tmux session 裡加一個視窗\n"
-                "-# 在 %s 上用 `tmux attach -t <名稱>` 就看得到。別台機器沒有「交給機器人管」。"
-                % ("💻" if terminal else "🤖", channel_name, host, host, host, host))
-    machines = "　機器：**%s**（下拉選單可以換）" % remote.this_machine() if hosts else ""
-    return ("%s **#%s 要開在哪裡？**%s\n"
-            "- 🆕 **開新的 tmux**：在你的 tmux 開一個新的 session（可以改工作目錄）\n"
-            "- ➕ **加到現有的 tmux**：在你已經開著的 tmux session 裡加一個視窗（可以改工作目錄）\n"
-            "- 🛠️ **交給機器人管**：放在機器人自己的 tmux，工作目錄 `%s`\n"
-            "-# 開在你的 tmux 的，電腦上用 `tmux attach -t <名稱>` 就看得到；機器人管的用 `tmux -L %s ls`。"
-            % ("💻" if terminal else "🤖", channel_name, machines, routes.short_cwd(cwd), config.TMUX_SOCKET))
+        return (alt_text.t("dcsetup.where_remote", icon="💻" if terminal else "🤖", channel_name=channel_name, host=host))
+    machines = alt_text.t("dcsetup.machine_can_change", host=remote.this_machine()) if hosts else ""
+    return (alt_text.t("dcsetup.where", icon="💻" if terminal else "🤖", channel_name=channel_name, machines=machines, cwd=routes.short_cwd(cwd), tmux_socket=config.TMUX_SOCKET))
 
 
 def card_view(cid):
     v = discord.ui.View(timeout=None)
-    for what, label, style in (("claude", "🤖 Claude 對話", discord.ButtonStyle.primary),
-                               ("term", "💻 終端機", discord.ButtonStyle.primary),
-                               ("files", "📂 檔案", discord.ButtonStyle.primary),
-                               ("plain", "📝 一般頻道", discord.ButtonStyle.secondary)):
+    for what, label, style in (("claude", alt_text.t("dcsetup.kind_claude"), discord.ButtonStyle.primary),
+                               ("term", alt_text.t("dcsetup.kind_term"), discord.ButtonStyle.primary),
+                               ("files", alt_text.t("dcsetup.kind_files"), discord.ButtonStyle.primary),
+                               ("plain", alt_text.t("dcsetup.kind_plain"), discord.ButtonStyle.secondary)):
         v.add_item(discord.ui.Button(label=label, custom_id="%s:%d:%s" % (PREFIX, cid, what), style=style))
     return v
 
@@ -88,18 +71,18 @@ def where_view(cid, terminal, host=None, hosts=()):
     v = discord.ui.View(timeout=None)
     if hosts:  # it can live on another machine
         here = remote.this_machine()
-        v.add_item(discord.ui.Select(custom_id="%s:%d:%shost" % (PREFIX, cid, t), placeholder="機器",
-                                     options=[discord.SelectOption(label="%s（這台）" % here, value="-", default=not host)] +
+        v.add_item(discord.ui.Select(custom_id="%s:%d:%shost" % (PREFIX, cid, t), placeholder=alt_text.t("dcsetup.machine"),
+                                     options=[discord.SelectOption(label=alt_text.t("dcsetup.this_machine", here=here), value="-", default=not host)] +
                                      [discord.SelectOption(label=h, value=h, default=h == host) for h in hosts]))
-    buttons = (("new", "🆕 開新的 tmux", discord.ButtonStyle.primary),
-               ("add", "➕ 加到現有的 tmux", discord.ButtonStyle.primary),
-               ("default", "🛠️ 交給機器人管", discord.ButtonStyle.secondary),
-               ("browse", "📁 選工作目錄", discord.ButtonStyle.secondary),
-               ("back", "← 返回", discord.ButtonStyle.secondary))
+    buttons = (("new", alt_text.t("dcsetup.new_tmux"), discord.ButtonStyle.primary),
+               ("add", alt_text.t("dcsetup.add_tmux"), discord.ButtonStyle.primary),
+               ("default", alt_text.t("dcsetup.bot_tmux"), discord.ButtonStyle.secondary),
+               ("browse", alt_text.t("dcsetup.pick_folder"), discord.ButtonStyle.secondary),
+               ("back", alt_text.t("dcsetup.back"), discord.ButtonStyle.secondary))
     if t == "f":
-        buttons = (("browse", "📁 點選資料夾", discord.ButtonStyle.primary),
-                   ("type", "✍️ 輸入路徑", discord.ButtonStyle.secondary),
-                   ("back", "← 返回", discord.ButtonStyle.secondary))
+        buttons = (("browse", alt_text.t("dcsetup.browse"), discord.ButtonStyle.primary),
+                   ("type", alt_text.t("dcsetup.type_path"), discord.ButtonStyle.secondary),
+                   ("back", alt_text.t("dcsetup.back"), discord.ButtonStyle.secondary))
     for what, label, style in [b for b in buttons if not (host and b[0] == "default")]:
         v.add_item(discord.ui.Button(label=label, custom_id="%s:%d:%s" % (PREFIX, cid, what if what == "back" else t + what),
                                      style=style))
@@ -160,11 +143,11 @@ def expand(path, fallback):
 
 class NewModal(discord.ui.Modal):
     def __init__(self, setup, ch, cwd, terminal=False, host=None):
-        super().__init__(title="開新的 tmux session" + ("（終端機）" if terminal else ""), timeout=1800)
+        super().__init__(title=alt_text.t("dcsetup.new_title") + (alt_text.t("dcsetup.new_title_term") if terminal else ""), timeout=1800)
         self.setup, self.ch, self.terminal = setup, ch, terminal
-        self.session = discord.ui.TextInput(label="tmux session 名稱", default=tmuxio.safe_session(ch.name), max_length=50)
-        self.window = discord.ui.TextInput(label="視窗名稱（可留空）", required=False, max_length=50)
-        self.cwd = discord.ui.TextInput(label="工作目錄", default=shown(cwd, host), max_length=300)
+        self.session = discord.ui.TextInput(label=alt_text.t("dcsetup.session_name"), default=tmuxio.safe_session(ch.name), max_length=50)
+        self.window = discord.ui.TextInput(label=alt_text.t("dcsetup.window_name"), required=False, max_length=50)
+        self.cwd = discord.ui.TextInput(label=alt_text.t("dcsetup.cwd"), default=shown(cwd, host), max_length=300)
         for item in (self.session, self.window, self.cwd):
             self.add_item(item)
 
@@ -175,10 +158,10 @@ class NewModal(discord.ui.Modal):
 
 class AddModal(discord.ui.Modal):
     def __init__(self, setup, ch, session, cwd, terminal=False, host=None):
-        super().__init__(title="加到 tmux「%s」" % session[:30], timeout=1800)
+        super().__init__(title=alt_text.t("dcsetup.add_title", session=session[:30]), timeout=1800)
         self.setup, self.ch, self.session_name, self.terminal = setup, ch, session, terminal
-        self.window = discord.ui.TextInput(label="視窗名稱（可留空）", required=False, max_length=50)
-        self.cwd = discord.ui.TextInput(label="工作目錄", default=shown(cwd, host), max_length=300)
+        self.window = discord.ui.TextInput(label=alt_text.t("dcsetup.window_name"), required=False, max_length=50)
+        self.cwd = discord.ui.TextInput(label=alt_text.t("dcsetup.cwd"), default=shown(cwd, host), max_length=300)
         for item in (self.window, self.cwd):
             self.add_item(item)
 
@@ -189,9 +172,9 @@ class AddModal(discord.ui.Modal):
 
 class FolderModal(discord.ui.Modal):
     def __init__(self, setup, ch, default):
-        super().__init__(title="檔案頻道要看哪個資料夾", timeout=1800)
+        super().__init__(title=alt_text.t("dcsetup.files_title"), timeout=1800)
         self.setup, self.ch = setup, ch
-        self.path = discord.ui.TextInput(label="資料夾路徑", default=default, max_length=300)
+        self.path = discord.ui.TextInput(label=alt_text.t("dcsetup.folder_path"), default=default, max_length=300)
         self.add_item(self.path)
 
     async def on_submit(self, interaction):
@@ -200,7 +183,7 @@ class FolderModal(discord.ui.Modal):
         got = await files.call(host, {"op": "resolve", "cwd": "~", "paths": [str(self.path.value).strip() or "~"]})
         found = [f for f in got.get("found") or [] if f[2]]
         if not found:
-            return await interaction.followup.send("%s 上找不到資料夾（或不能看）：`%s`" % (where_searched(host), self.path.value),
+            return await interaction.followup.send(alt_text.t("dcsetup.folder_not_found_view", where=where_searched(host), value=self.path.value),
                                                    ephemeral=True)
         await self.setup.files_done(self.ch, self.setup.bot.chan(self.ch), host, found[0][1])
 
@@ -246,12 +229,12 @@ class Setup(object):
         if len(parts) != 3 or parts[0] != PREFIX:
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能設定。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("dcsetup.owner_only"), ephemeral=True)
             return True
         ch, what = interaction.channel, parts[2]
         st = self.bot.chan(ch)
         if configured(st):
-            await interaction.response.edit_message(content="這個頻道已經設定好了。", view=None)
+            await interaction.response.edit_message(content=alt_text.t("dcsetup.done_already"), view=None)
             return True
         hosts, host = sorted(remote.hosts()), self.host_of(ch.id)
         if what in ("claude", "term", "files", "back", "host", "thost", "fhost"):  # between the card's steps, or a machine
@@ -282,7 +265,7 @@ class Setup(object):
         elif what == "plain":
             await interaction.response.defer()
             st["plain"] = True
-            await self.done(ch, st, "📝 一般頻道：機器人不會回應這裡的訊息。之後要改成 Claude 或終端機，打 `/setup`。")
+            await self.done(ch, st, alt_text.t("dcsetup.plain_done"))
         elif what == "tdefault":  # a shell on the bot's own tmux server
             await interaction.response.defer()
             if self.folder.get(ch.id):
@@ -290,8 +273,7 @@ class Setup(object):
             st.update({"kind": "terminal", "mode": "tmux"})
             where_mod.put(st, getattr(ch, "name", None), home={"socket": os.path.join(tmuxio.socket_dir(), config.TMUX_SOCKET),
                                              "session": tmuxio.session_name(ch.name, ch.id), "window": ""})
-            await self.done(ch, st, "💻 終端機會開在機器人自己管的 tmux（`tmux -L %s attach -t %s`），工作目錄 `%s`。" % (
-                config.TMUX_SOCKET, st["home"]["session"], routes.short_cwd(st["cwd"])))
+            await self.done(ch, st, alt_text.t("dcsetup.term_bot_tmux", tmux_socket=config.TMUX_SOCKET, session=st["home"]["session"], cwd=routes.short_cwd(st["cwd"])))
         elif what in ("new", "tnew"):
             cwd = self.folder.get(ch.id) or ("~" if host else st["cwd"])
             await interaction.response.send_modal(NewModal(self, ch, cwd, terminal=what == "tnew", host=host))
@@ -301,18 +283,18 @@ class Setup(object):
                 info = await self.info(host)
                 found = await tmuxio.user_sessions(info.get("socket"), host) if info else []
                 if not found:
-                    return await interaction.followup.send("%s 的 tmux 現在沒有開著的 session（或連不上），請改選「開新的 tmux」。" % host,
+                    return await interaction.followup.send(alt_text.t("dcsetup.remote_no_sessions", host=host),
                                                            ephemeral=True) or True
                 v = self.session_menu(ch, "tpick" if what == "tadd" else "pick", found, host)
-                await interaction.followup.send("要加到 %s 上哪個 tmux session？" % host, view=v, ephemeral=True)
+                await interaction.followup.send(alt_text.t("dcsetup.remote_which_session", host=host), view=v, ephemeral=True)
                 v.stop()
                 return True
             found = await tmuxio.user_sessions()
             if not found:
-                await interaction.response.send_message("你的 tmux 現在沒有開著的 session，請改選「開新的 tmux」。", ephemeral=True)
+                await interaction.response.send_message(alt_text.t("dcsetup.no_sessions"), ephemeral=True)
                 return True
             v = self.session_menu(ch, "tpick" if what == "tadd" else "pick", found)
-            await interaction.response.send_message("要加到哪個 tmux session？", view=v, ephemeral=True)
+            await interaction.response.send_message(alt_text.t("dcsetup.which_session"), view=v, ephemeral=True)
             v.stop()
         elif what in ("pick", "tpick"):
             name = ((interaction.data or {}).get("values") or [""])[0]
@@ -327,13 +309,12 @@ class Setup(object):
             await interaction.response.defer()
             if self.folder.get(ch.id):
                 st["cwd"] = self.folder.pop(ch.id)
-            await self.done(ch, st, "會開在機器人自己管的 tmux（`tmux -L %s`），工作目錄 `%s`。" % (
-                config.TMUX_SOCKET, routes.short_cwd(st["cwd"])))
+            await self.done(ch, st, alt_text.t("dcsetup.bot_tmux_done", tmux_socket=config.TMUX_SOCKET, cwd=routes.short_cwd(st["cwd"])))
         return True
 
     def session_menu(self, ch, what, found, host=None):
         v = discord.ui.View(timeout=None)
-        v.add_item(discord.ui.Select(custom_id="%s:%d:%s" % (PREFIX, ch.id, what), placeholder="選一個 tmux session",
+        v.add_item(discord.ui.Select(custom_id="%s:%d:%s" % (PREFIX, ch.id, what), placeholder=alt_text.t("dcsetup.pick_session"),
                                      options=[discord.SelectOption(label=name[:100], value=name[:100],
                                                                    description=shown(cwd, host)[:100])
                                               for name, cwd in found[:25]]))
@@ -362,8 +343,7 @@ class Setup(object):
         if not host:
             st["cwd"] = path
         self.machine.pop(ch.id, None)
-        await self.done(ch, st, "📂 檔案頻道：%s`%s`。直接打字就是找檔案，打路徑就跳過去。" % (
-            "%s 上的 " % host if host else "", path if host else routes.short_cwd(path)))
+        await self.done(ch, st, alt_text.t("dcsetup.files_done", on=alt_text.t("dcsetup.files_on", host=host) if host else "", path=path if host else routes.short_cwd(path)))
 
     async def info(self, host, folder=None):
         """{"socket", "home", "folder"} of the owner on another machine (dcremote info), or {} if unreachable."""
@@ -379,24 +359,22 @@ class Setup(object):
         with `st` untouched, or (None, what to say)."""
         info = await self.info(host, folder.strip() or "~")
         if not info:
-            return "%s。" % remote.unreachable(host), None
+            return alt_text.t("dcsetup.unreachable", why=remote.unreachable(host)), None
         if not info.get("folder"):
-            return "%s 上找不到資料夾：`%s`" % (host, folder), None
+            return alt_text.t("dcsetup.remote_no_folder", host=host, folder=folder), None
         if new and session in dict(await tmuxio.user_sessions(info["socket"], host)):
-            return "%s 的 tmux 裡已經有叫 `%s` 的 session 了。換個名字，或改用「加到現有的 tmux」。" % (host, session), None
+            return alt_text.t("dcsetup.remote_session_taken", host=host, session=session), None
         st.update({"cwd": info["folder"], "mode": "tmux"})
         if terminal:
             st["kind"] = "terminal"
         where_mod.put(st, home={"socket": info["socket"], "session": session, "window": window, "host": host})
-        return None, "%s會開在 %s 上你的 tmux `%s` 的%s視窗%s，工作目錄 `%s`。在 %s 上用 `tmux attach -t %s` 就看得到。" % (
-            "💻 終端機" if terminal else "", host, session, "第一個" if new else "新", "「%s」" % window if window else "",
-            info["folder"].replace(info.get("home") or "\0", "~"), host, session)
+        return None, alt_text.t("dcsetup.remote_opens", term=alt_text.t("dcsetup.term_prefix") if terminal else "", host=host, session=session, which=alt_text.t("dcsetup.window_first") if new else alt_text.t("dcsetup.window_new"), name=alt_text.t("dcsetup.window_named", window=window) if window else "", cwd=info["folder"].replace(info.get("home") or "\0", "~"))
 
     async def choose(self, interaction, ch, session, window, cwd_text, new, terminal=False):
         st = self.bot.chan(ch)
         host = self.host_of(ch.id)
         if not session:
-            return await interaction.response.send_message("tmux session 名稱不能是空的。", ephemeral=True)
+            return await interaction.response.send_message(alt_text.t("dcsetup.session_empty"), ephemeral=True)
         if host:
             await interaction.response.defer()
             why, where = await self.on_remote(st, host, cwd_text, session, window, new, terminal)
@@ -406,20 +384,18 @@ class Setup(object):
             return await self.done(ch, st, where)
         cwd = expand(cwd_text, st["cwd"])
         if cwd is None:
-            return await interaction.response.send_message("%s 上找不到資料夾：`%s`" % (where_searched(None), cwd_text),
+            return await interaction.response.send_message(alt_text.t("dcsetup.no_folder", where=where_searched(None), cwd_text=cwd_text),
                                                            ephemeral=True)
         exists = session in dict(await tmuxio.user_sessions())
         if new and exists:
             return await interaction.response.send_message(
-                "tmux 裡已經有叫 `%s` 的 session 了。換個名字，或改用「加到現有的 tmux」。" % session, ephemeral=True)
+                alt_text.t("dcsetup.session_taken", session=session), ephemeral=True)
         await interaction.response.defer()
         st.update({"cwd": cwd, "mode": "tmux"})
         if terminal:
             st["kind"] = "terminal"
         where_mod.put(st, getattr(ch, "name", None), home={"socket": tmuxio.user_socket(), "session": session, "window": window})
-        await self.done(ch, st, "%s會開在你的 tmux `%s` 的%s視窗%s，工作目錄 `%s`。電腦上用 `tmux attach -t %s` 就看得到。%s" % (
-            "💻 終端機" if terminal else "", session, "第一個" if new else "新", "「%s」" % window if window else "",
-            routes.short_cwd(cwd), session, "\n之後每則訊息就是一行指令；`/run` 可以從跑過的指令裡挑。" if terminal else ""))
+        await self.done(ch, st, alt_text.t("dcsetup.opens", term=alt_text.t("dcsetup.term_prefix") if terminal else "", session=session, which=alt_text.t("dcsetup.window_first") if new else alt_text.t("dcsetup.window_new"), name=alt_text.t("dcsetup.window_named", window=window) if window else "", cwd=routes.short_cwd(cwd), after=alt_text.t("dcsetup.term_after") if terminal else ""))
 
     async def left(self, ch, rec, cwd):
         """archive.leave() for a channel set up here; what it says (False: it was not in the archive)."""
@@ -441,14 +417,14 @@ class Setup(object):
         self.bot.save()
         out = await self.left(ch, rec, st.get("cwd"))
         if out is not False:  # it was in the archive: moved back where it came from (owner's report 2026-10-20)
-            where += "\n📦 頻道從封存搬回「%s」。" % (out.name if out is not None else "沒有分類")
+            where += alt_text.t("dcsetup.unarchived", category=out.name if out is not None else alt_text.t("dcsetup.no_category"))
         card = self.cards.pop(ch.id, None)
         if card is not None:
             try:
                 await deliver.deliver(ch, content="✅ " + where, view=None, intent="card", edit=card)
             except Exception:
                 pass
-        await self.bot.audit("#%s 設定：%s" % (getattr(ch, "name", "DM"), where))
+        await self.bot.audit(alt_text.t("dcsetup.audit", channel=getattr(ch, "name", "DM"), where=where))
         held = self.held.pop(ch.id, [])
         if st.get("plain"):
             return  # what was typed before the choice stays in the channel, unanswered, as wanted
@@ -461,7 +437,7 @@ class Setup(object):
             try:
                 await self.bot.terminal.ensure(ch, st)
             except Exception as e:
-                return await deliver.deliver(ch, "出錯了：%s" % e, intent="status")
+                return await deliver.deliver(ch, alt_text.t("dcsetup.error", e=e), intent="status")
             for message, text in held:
                 await self.bot.terminal.run(ch, text)
             return

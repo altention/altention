@@ -1,6 +1,7 @@
 {
   "format": 1,
   "name": "progress",
+  "language": "zh-TW",
   "title": "進度",
   "description": "讀所有對話紀錄，把每段工作歸到專案、寫進度日誌、產生每個專案的最新狀態。",
   "pitch": "每 10 分鐘讀新的對話紀錄，用 Claude 整理每個專案做到哪裡。會用訂閱額度。",
@@ -61,5 +62,21 @@
       "sync": "none",
       "private": true
     }
-  ]
+  ],
+  "i18n": {
+    "en": {
+      "title": "Progress",
+      "description": "Reads all conversation records, sorts each piece of work into its project, and writes progress logs and each project's latest status.",
+      "pitch": "Every 10 minutes reads the new conversation records and has Claude sum up where each project stands. Uses your subscription allowance.",
+      "keep": "Each project's progress is summed up by itself",
+      "lose": "No automatic summary of where each project stands, and no /report"
+    },
+    "ja": {
+      "title": "進捗",
+      "description": "すべての会話の記録を読み、作業をプロジェクトごとに振り分けて、進捗ログと各プロジェクトの最新の状況を書きます。",
+      "pitch": "10 分ごとに新しい会話の記録を読み、各プロジェクトがどこまで進んだかを Claude でまとめます。サブスクリプションの上限を使います。",
+      "keep": "各プロジェクトの進捗を自動でまとめる",
+      "lose": "プロジェクトの進み具合が自動でまとまらず、/report もない"
+    }
+  }
 }

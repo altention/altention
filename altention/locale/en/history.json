@@ -1,0 +1,11 @@
+{
+ "history.exit_code": " (exit code {code:d}{v1})",
+ "history.unreachable": "it cannot be reached now",
+ "history.too_old": "the program there is not new enough to read it yet",
+ "history.dcremote_failed": "dcremote there does not run",
+ "history.refused": "it refuses or cannot read it there",
+ "history.unreadable": "what came back from there cannot be read",
+ "history.remote_not_posted": "📜 The record of the conversation taken back, `{v1}`, is on {host}: {why}, so it was not posted.",
+ "history.again": "📜 **Conversation `{session}` taken back** (this channel posted its record before, or it went on here); its last turns now:\n\n{recap}",
+ "history.detail_sep": ": "
+}

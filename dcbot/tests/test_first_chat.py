@@ -44,7 +44,10 @@ class Names(unittest.TestCase):
         self.assertEqual(self.name_of("system", "系統", lambda p: "下面" if p == "dcbot.channels.system" else None), "下面")
         self.assertEqual(self.name_of("system", "系統", None), "系統")
         import inspect
-        self.assertIn('channel_name("system", "系統")', inspect.getsource(config))
+        from bot import categories  # (v0.8.0 C-117 4c: the default is the language's, dcbot.category.system)
+        self.assertIn('config.channel_name(kind, None)', inspect.getsource(categories.said))
+        with mock.patch("altention.config.setting", lambda path, d=None: "下面" if path == "dcbot.channels.system" else d):
+            self.assertEqual(config.SYSTEM_CATEGORY, "下面")
 
     def name_of(self, key, default, said):
         with mock.patch("altention.config.setting", lambda path, d=None: said(path) if callable(said) else said), \

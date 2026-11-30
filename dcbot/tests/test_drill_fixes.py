@@ -290,6 +290,37 @@ class PushWhenAQuestionChanges(unittest.TestCase):
         self.assertIsNone(ask.CHANGED, "the bot's hook taken off as push_rounds ends")
 
 
+class PushWhenACardChanges(unittest.TestCase):
+    """C-202: an #update card written (bot/update_cards.py) is a change push_rounds pushes (after PUSH_SECS, as a
+    channel's change is), not only in the round of everything every FULL_SECS."""
+
+    def test_a_card_written_is_pushed(self):
+        import tempfile
+        from bot import ask, standby, update_cards
+        state = tempfile.mkdtemp()
+        pushes = []
+        b = types.SimpleNamespace(lease=object(), is_closed=lambda: False, leader_ok=lambda: True, channels_state={})
+
+        async def push_state():
+            pushes.append(sorted(os.listdir(os.path.join(state, "update-cards"))) if
+                          os.path.isdir(os.path.join(state, "update-cards")) else [])
+        b.push_state = push_state
+
+        async def go():
+            task = asyncio.ensure_future(main.Bot.push_rounds(b))
+            await asyncio.sleep(0.2)  # (the first round: everything, never pushed before)
+            update_cards.save("bot-admin", {"channel": 7, "message": 70, "text": "x", "buttons": []})
+            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.2)  # (nothing written: no push)
+            b.lease = None
+            await asyncio.wait_for(task, 2)
+        with mock.patch.object(main, "STATE", state), \
+                mock.patch.object(update_cards, "FOLDER", os.path.join(state, "update-cards")), \
+                mock.patch.object(ask, "ASKS", tempfile.mkdtemp()), mock.patch.object(standby, "CHANGED_SECS", 0.05), \
+                mock.patch.object(standby, "PUSH_SECS", 0), mock.patch.object(ask.awaiting, "note", lambda: None):
+            asyncio.run(go())
+        self.assertEqual(pushes, [[], ["bot-admin.json"]])
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -452,7 +483,7 @@ class ClaudeThere(unittest.TestCase):
         import inspect
         src = inspect.getsource(tmux_bridge.TmuxBridge.ensure_home)
         self.assertIn("await remote.claude_on(remote_host)", src)
-        self.assertIn("最後的畫面：", src, "a window that did not come up: its last lines in the message")
+        self.assertIn('alt_text.t("tmuxb.last_screen")', src, "a window that did not come up: its last lines in the message")
 
 
 class NextBatch(unittest.TestCase):
@@ -461,7 +492,7 @@ class NextBatch(unittest.TestCase):
     def test_the_screen_lines_are_masked(self):
         import inspect
         src = inspect.getsource(tmux_bridge.TmuxBridge.ensure_home)
-        self.assertLess(src.index("masking.masked(await pane.screen()"), src.index('why.append("最後的畫面："'),
+        self.assertLess(src.index("masking.masked(await pane.screen()"), src.index('why.append(alt_text.t("tmuxb.last_screen")'),
                         "masked before it is cut (#code-review-2 on 60a8796)")
         from bot import masking
         secret = "sk-ant-api03-" + "x" * 40
@@ -481,7 +512,7 @@ class NextBatch(unittest.TestCase):
     def test_a_failed_open_asks_that_machines_claude_again(self):
         import inspect
         src = inspect.getsource(tmux_bridge.TmuxBridge.ensure_home)
-        self.assertLess(src.index("remote.CLAUDE_AT.pop(remote_host, None)"), src.index("在 tmux `%s` 裡開不起 Claude"))
+        self.assertLess(src.index("remote.CLAUDE_AT.pop(remote_host, None)"), src.index('alt_text.t("tmuxb.cannot_open_in"'))
 
     def test_the_step_down_note_once_soon_after_coming_up(self):
         import time as _time

@@ -1,0 +1,5 @@
+{
+ "pinimport.imported": "[ledger] Pinned dcctl messages from before imported: {n:d}{by_channel} (dcctl edit goes by the ledger from now on)",
+ "pinimport.by_channel": " ({channels})",
+ "pinimport.channel_count": "<#{channel}> {n:d}"
+}

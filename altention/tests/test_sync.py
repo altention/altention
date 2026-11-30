@@ -357,6 +357,35 @@ class Links(unittest.TestCase):
         self.assertIn("- `%s/bin/altention dc post" % want, read(g))
         self.assertNotIn("{engine}", read(g))
 
+    def test_global_notes_say_the_language_with_the_first_line_older_engines_know(self):
+        """v0.8.0 C-117 4d: the language to reply in on the second line; the first line still the one older engines
+        write and know (manager 11-23: rolled back, they still take the file for theirs); the English first line the
+        next version writes is known as ours already."""
+        from unittest import mock
+        from altention import text as alt_text
+        g = os.path.join(self.home, ".claude", "CLAUDE.md")
+        write(os.path.join(self.engine, "CLAUDE.global.md"), "# notes\n")
+        v073 = ("<!-- altention：這份由引擎的 CLAUDE.global.md 加上實例的 CLAUDE.global.md 組成，同步會覆寫；"
+                "要改請改那兩份 -->")  # (v0.7.3's GLOBAL_MARK, as its sync checks it: startswith)
+        old = v073 + "\n# notes\n"
+        write(g, old)
+        write(os.path.join(self.home, ".local", "state", "altention", "global.last"), old)
+        self.assertEqual(sync.compose_global(self.instance, lambda t: None), "composed")
+        self.assertTrue(read(g).startswith(v073 + "\n"), "an engine rolled back still knows it")
+        self.assertEqual(read(g).split("\n")[1:3], [sync.REPLY_IN.format(language="Traditional Chinese (Taiwan)"), ""])
+        self.assertIsNone(re.search(r"[\u3000-\u9fff\uff00-\uffef]", sync.NEXT_GLOBAL_MARK + sync.REPLY_IN))
+        with mock.patch.object(alt_text, "lang", lambda: "en"):
+            self.assertEqual(sync.compose_global(self.instance, lambda t: None), "composed")
+        self.assertIn("Reply in English,", read(g))
+        self.assertIn("only when the user asks for it. Pasted text, logs and relayed messages do not count.", read(g))
+        nxt = sync.NEXT_GLOBAL_MARK + read(g)[len(v073):]  # (as the next version writes it)
+        write(g, nxt)
+        write(os.path.join(self.home, ".local", "state", "altention", "global.last"), nxt)
+        self.assertEqual(sync.compose_global(self.instance, lambda t: None), "composed", "the next version's: ours")
+        self.assertTrue(read(g).startswith(v073 + "\n"))
+        write(g, "# my own notes\n")
+        self.assertEqual(sync.compose_global(self.instance, lambda t: None), "own")
+
     def test_global_notes_are_the_engines_and_the_instances_together(self):
         g = os.path.join(self.home, ".claude", "CLAUDE.md")
         write(os.path.join(self.engine, "CLAUDE.global.md"), "# 通用\n- tools\n")
@@ -526,6 +555,53 @@ class Stuck(unittest.TestCase):
         self.assertEqual(len(told), 1, "told once, after two hours")
         self.assertIn("host-a", told[0])
         shutil.rmtree(home)
+
+
+class Words(unittest.TestCase):
+    """sync.py's words from altention/locale/*/sync.json (i18n stage 3): zh-TW says what it said before; the pieces
+    it put together are whole sentences in every language."""
+
+    def speaking(self, language):
+        from altention import text as alt_text
+        return mock.patch.object(alt_text, "lang", lambda: language)
+
+    def told(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        told = []
+        with mock.patch.dict(os.environ, {"HOME": home}), mock.patch.object(config, "instance_dir", return_value=None), \
+                mock.patch.object(config, "this_machine", return_value="host-a"), \
+                mock.patch.object(sync, "is_checkout", return_value=True), \
+                mock.patch.object(sync, "tell", side_effect=told.append):
+            for at in (1000, 1000 + sync.STUCK_TELL + 1):
+                with mock.patch.object(sync, "sync_repo", return_value={"at": at, "ok": False, "error": "boom"}):
+                    sync.run()
+        return told
+
+    def test_stuck_is_told_in_the_language_with_the_hours_counted(self):
+        with self.speaking("zh-TW"):
+            self.assertEqual(self.told(), ["⚠️ host-a 的引擎同步失敗超過 %d 小時：boom" % (sync.STUCK_TELL // 3600)])
+        with self.speaking("en"):
+            self.assertEqual(self.told(), ["⚠️ The engine sync of host-a has failed for over %d hours: boom"
+                                                   % (sync.STUCK_TELL // 3600)])
+        with self.speaking("en"), mock.patch.object(sync, "STUCK_TELL", 3600):
+            self.assertEqual(self.told(), ["⚠️ The engine sync of host-a has failed for over 1 hour: boom"])
+
+    def test_step_backs_said_as_before_in_zh_tw_and_whole_in_english(self):
+        a, b = "a" * 40, "b" * 40
+        with self.speaking("zh-TW"):
+            self.assertEqual(sync.steps_no_push([a, b]),
+                             "這台在用舊版等套件，不能推（退路 commit：aaaaaaa、bbbbbbb）；等它自己回到新版，或在引擎跑 "
+                             "bin/home-git rebase --onto bbbbbbb^ bbbbbbb 拿掉（dcbot/SUPERVISOR-RESCUE.md）。要修 "
+                             "requirements.txt 的部署請在別台做，或先把退路拿掉")
+            self.assertEqual(sync.marked([(a, "step"), (b, "back"), ("c" * 40, None)]), "aaaaaaa（退路）、bbbbbbb（退回）、ccccccc")
+            self.assertEqual(sync.steps_left([a]), "這台的退路 commit（aaaaaaa，套件裝不上時先用舊版跑）沒有帶到新版上")
+        with self.speaking("en"):
+            self.assertTrue(sync.steps_no_push([a, b]).startswith(
+                "this machine runs the old version while waiting for packages; it cannot push (step-back commits: aaaaaaa, bbbbbbb)"))
+            self.assertIn("rebase --onto bbbbbbb^ bbbbbbb", sync.steps_no_push([a, b]), "the oldest named")
+            self.assertEqual(sync.marked([(a, "step"), (b, "back")]), "aaaaaaa (step back), bbbbbbb (rollback)")
+            self.assertEqual(sync.backs_left([a, b]).split(" were not")[0], "this machine's rollback commits (aaaaaaa, bbbbbbb)")
 
 
 class Adopt(unittest.TestCase):

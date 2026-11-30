@@ -565,9 +565,13 @@ class GiveUpEndsNow(unittest.TestCase):
         with mock.patch.object(main.threading, "Timer", lambda secs, fn: timers.append((secs, fn)) or mock.Mock()):
             asyncio.run(go())
         self.assertEqual([s for s, _ in timers], [main.END_SECS], "armed while close() still hangs")
-        with mock.patch.object(main.os, "_exit") as hard, contextlib.redirect_stdout(io.StringIO()):
+        notice = os.path.join(tempfile.mkdtemp(), "notice.txt")
+        with mock.patch.object(main.os, "_exit") as hard, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(main, "NOTICE", notice):
             timers[0][1]()
         hard.assert_called_once_with(4)
+        with open(notice, encoding="utf-8") as fh:  # the next bot says it in #audit (manager 11-20)
+            self.assertEqual(fh.read(), messages.lease("forced_end", secs=main.END_SECS, tasks="-"))
 
     def test_a_long_reconnect_sleep_does_not_keep_the_process(self):
         import contextlib
@@ -589,12 +593,21 @@ class GiveUpEndsNow(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 5, "ended at once, not after the reconnect's sleep")
         self.assertEqual((f.exit_code, f.closed, f.held_back), (4, True, []))
         self.assertEqual([s for s, _ in timers], [main.END_SECS], "the backstop armed")
-        with mock.patch.object(main.os, "_exit") as hard:
+        with mock.patch.object(main.os, "_exit") as hard, \
+                mock.patch.object(main, "NOTICE", os.path.join(tempfile.mkdtemp(), "notice.txt")):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 timers[0][1]()
         hard.assert_called_once_with(4)
         self.assertIn("still running", out.getvalue())
+
+        def broken(*a):
+            raise OSError("the disk")
+        with mock.patch.object(main.os, "_exit") as hard, mock.patch.object(main, "note_forced_end", broken), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(OSError):  # (in the timer's thread it would go to the thread's excepthook)
+                timers[0][1]()
+        hard.assert_called_once_with(4)  # ended all the same (#code-review on e02739ac)
 
     def test_a_cancel_not_from_give_up_is_not_swallowed(self):
         from bot import main
@@ -607,3 +620,82 @@ class GiveUpEndsNow(unittest.TestCase):
             await run
         with self.assertRaises(asyncio.CancelledError):
             asyncio.run(go())
+
+
+class RestartEnds(unittest.TestCase):
+    """2026-11-20: a restart whose shutdown never ended (a wait() on an ssh to a machine down, its pipes held by
+    ssh's master) kept the bot from exiting for 23 minutes. The restart arms the backstop before anything that may
+    hang: RESTART_END_SECS later the process ends with EXIT_RESTART, and the next bot says why in #audit."""
+
+    def test_a_restart_that_hangs_is_ended_by_its_backstop_and_said(self):
+        import contextlib
+        import io
+        from bot import main
+        timers, ended = [], []
+
+        async def hang():
+            await asyncio.sleep(3600)
+
+        class Fake(object):
+            exit_code = 0
+
+            def busy_with_work(self):
+                return False
+        f = Fake()
+        f.tmux = mock.Mock(shutdown=hang)
+        f.close = mock.AsyncMock()
+        f.audit = mock.AsyncMock()
+        f.arm_end = lambda secs=None, why="step-down": main.Bot.arm_end(f, secs, why)
+        notice = os.path.join(tempfile.mkdtemp(), "notice.txt")
+
+        async def go():
+            f.loop = asyncio.get_running_loop()
+            task = asyncio.ensure_future(main.Bot.watch_restart(f))
+            await asyncio.sleep(1.3)
+            self.assertFalse(task.done(), "still in the shutdown that hangs")
+            self.assertEqual([s for s, _ in timers], [main.RESTART_END_SECS], "armed before the shutdown")
+            with mock.patch.object(main.os, "_exit", ended.append), contextlib.redirect_stdout(io.StringIO()) as out:
+                timers[0][1]()
+            task.cancel()
+            return out.getvalue()
+        with mock.patch.object(main.threading, "Timer", lambda secs, fn: timers.append((secs, fn)) or mock.Mock()), \
+                mock.patch.object(main, "fresh", lambda *a: True), mock.patch.object(main, "NOTICE", notice):
+            out = asyncio.run(go())
+        self.assertEqual(ended, [main.EXIT_RESTART])
+        self.assertIn("restart", out)
+        f.close.assert_not_called()
+        with open(notice, encoding="utf-8") as fh:
+            said = fh.read()
+        head = messages.lease("forced_restart", secs=main.RESTART_END_SECS, tasks="\0").split("\0")[0]
+        self.assertTrue(said.startswith(head) and "{" not in said, said)
+        self.assertIn("watch_restart", said, "the task not done is named")
+
+    def test_the_tasks_named_put_those_always_there_last(self):
+        from bot import main
+        async def go():
+            async def watch_restart():
+                await asyncio.sleep(10)
+
+            async def one():
+                await asyncio.sleep(10)
+            ts = [asyncio.ensure_future(watch_restart()) for _ in range(6)] + [asyncio.ensure_future(one())]
+            await asyncio.sleep(0)
+            got = main.pending_tasks(asyncio.get_running_loop())
+            for t in ts:
+                t.cancel()
+            return got
+        got = asyncio.run(go())
+        self.assertEqual(len(got), 5)
+        first = [i for i, name in enumerate(got) if "watch_restart" in name]
+        self.assertTrue(any(name.endswith("one") for name in got[:first[0] if first else 5]), got)  # (before every
+        # watch_restart; go() itself, not done either, may come before or after it: #code-review-2 on da411d28)
+
+    def test_the_notice_goes_after_what_the_supervisor_wrote(self):
+        from bot import main
+        notice = os.path.join(tempfile.mkdtemp(), "notice.txt")
+        with open(notice, "w", encoding="utf-8") as fh:
+            fh.write("before")
+        with mock.patch.object(main, "NOTICE", notice):
+            main.note_forced_end("restart", 60, ["a", "b"])
+        with open(notice, encoding="utf-8") as fh:
+            self.assertEqual(fh.read().splitlines(), ["before", messages.lease("forced_restart", secs=60, tasks=main.alt_text.items(["a", "b"]))])

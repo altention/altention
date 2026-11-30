@@ -1,0 +1,5 @@
+{
+ "payloads.too_many_components": "放不下來源那一行：元件已經 {count:d} 個（上限 {components_most:d}），請少一個再送",
+ "payloads.too_long": "放不下來源那一行：加上它之後是 {units:d} 字（上限 {content_most:d}），請短一點再送（不會截斷）",
+ "payloads.not_object": "--json 要是一個有內容的 JSON 物件（一則訊息的 payload）"
+}

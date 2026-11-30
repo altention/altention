@@ -1,0 +1,11 @@
+{
+ "history.exit_code": "（結束碼 {code:d}{v1}）",
+ "history.unreachable": "現在連不上",
+ "history.too_old": "那台的程式還沒更新到能讀它",
+ "history.dcremote_failed": "那台的 dcremote 跑不起來",
+ "history.refused": "那台不給讀或讀不出來",
+ "history.unreadable": "那台回來的內容讀不出來",
+ "history.remote_not_posted": "📜 接回的對話 `{v1}` 的紀錄在 {host} 上，{why}，所以沒有貼出來。",
+ "history.again": "📜 **接回對話 `{session}`**（這個頻道之前貼過它的紀錄，或就是在這裡進行的），目前的最後幾輪：\n\n{recap}",
+ "history.detail_sep": "："
+}

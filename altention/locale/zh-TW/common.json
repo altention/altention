@@ -1,0 +1,6 @@
+{
+ "common.git_unreadable": "讀不到 git：{error}",
+ "common.exit_code": "結束碼 {returncode:d}",
+ "common.start_cron": "讓 cron 的服務開著（systemctl enable --now cron 或 cronie；WSL 等沒有 systemd 的：sudo service cron start）",
+ "common.install_cron": "先裝 cron（Debian/Ubuntu：sudo apt install cron；Fedora：sudo dnf install cronie；Arch：sudo pacman -S cronie），{start}"
+}

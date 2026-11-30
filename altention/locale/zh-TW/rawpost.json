@@ -1,0 +1,6 @@
+{
+ "rawpost.reserved_start": "{tool}：沒有送出：開頭「{frame}」是機器人自己用的格式，讀回時會被當成別的頻道傳來的、通知、看板或終端機輸入。請換個開頭",
+ "rawpost.relay_card_author": "{tool}：沒有送出：embed 的 author 是「📨 來自 …」，那是機器人轉傳別的頻道訊息的卡片格式",
+ "rawpost.said": "flags {flags}、頂層元件 {parts:d} 個",
+ "rawpost.no_flags": "無"
+}

@@ -1,0 +1,16 @@
+{
+ "rules.no_everyone": "{tool}: not sent: you cannot @everyone or @here",
+ "rules.mention_shape": "{tool}: not sent: --mention takes only owner, user:ID or role:ID",
+ "rules.owner_only": "{tool}: not sent: this installation lets you @ only the user (--mention owner); to @ other people or roles, set the instance's dcbot.json_mentions to \"any\"",
+ "rules.everyone_in_words": "{tool}: {result}: the words contain @everyone or @here (it would not ping, but it reads as if calling everyone); please remove it",
+ "rules.custom_id_prefix": "{tool}: not sent: the custom_id of buttons and menus must start with user: (these do not: {ids}; link buttons need none)",
+ "rules.not_in_ledger": "{tool}: not changed: this message is not in the bot's records (ledger); only messages sent with dcctl send/send-json can be changed",
+ "rules.is_card": "{tool}: not changed: this is one of the bot's cards (a question, plan, permission menu, update or setup card); the bot manages its buttons and content",
+ "rules.is_board": "{tool}: not changed: this is a board; update boards with --board",
+ "rules.not_tool_post": "{tool}: not changed: this message was not sent with a tool (it is a reply, notification or status from the bot or Claude)",
+ "rules.relay_card": "{tool}: not changed: this is a \"📨 from\" relay card; changed, it would lose where it comes from. Post a new one instead",
+ "rules.not_yours": "{tool}: not changed: {sender} sent this message; you can change only your own",
+ "rules.not_changed": "not changed",
+ "rules.not_sent": "not sent",
+ "rules.the_bot": "the bot"
+}

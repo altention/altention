@@ -325,7 +325,8 @@ Read [SECURITY.md](SECURITY.md) before installing. In short:
   repair guide yet: if something stops working right after a Claude Code update, please open an issue with your
   Claude Code version.
 - **One owner.** The bot obeys a single Discord user.
-- **The interface is in Traditional Chinese** for now. English is planned.
+- **The interface is in English, Traditional Chinese or Japanese**, one per installation (`altention language set`).
+  #guide and the guides (usage.md, GUIDE) are still in Chinese only.
 - **tmux is required** for the bot's conversations and for `/attach`.
 - **The secret guard is a best-effort string match.** It cannot see a relative path after a `cd` in the same command,
   a search over your whole home folder, or a path put together at run time. A command whose text names a protected

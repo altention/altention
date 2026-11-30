@@ -54,10 +54,15 @@ HISTORY_MAX = 2000
 FIELD = {"1": "1", "7": "7", "30": "30", "all": "All"}  # remote.py's cost1, cost7, cost30, costAll
 
 
+WORDS = []  # the plugin's own table of words (usage/locale/<language>.json; text v1, C-117 1c), read once
+
+
 def text(key, **fields):
-    sys.path.insert(0, ENGINE)
-    from altention import text as alt_text
-    return alt_text.t(key, **fields)
+    if not WORDS:
+        sys.path.insert(0, ENGINE)
+        from altention import text as alt_text
+        WORDS.append(alt_text.for_plugin("usage", os.path.dirname(os.path.abspath(__file__))))
+    return WORDS[0].t(key, **fields)
 
 
 def read_json(path):
@@ -311,7 +316,7 @@ def show(out, now, top=15):
     lines = [text("spend.header", age=age(out["at"], now))]
     if out["since"]:
         lines.append(text("spend.since", day=out["since_all"],
-                          each="、".join("%s %s" % (m, d) for m, d in sorted(out["since"].items()))))
+                          each=text("usage.items_sep").join("%s %s" % (m, d) for m, d in sorted(out["since"].items()))))
     for m in out["machines"]:
         if m.get("error"):
             lines.append(text("spend.machine_error", machine=m["machine"], error=m["error"]))
@@ -325,7 +330,7 @@ def show(out, now, top=15):
     else:
         lines.append(text("spend.channels"))
         for r in out["channels"][:top]:
-            lines.append(text("spend.row", name="<#%s>" % r["channel"], machine="、".join(r["machines"]), **costs(r)))
+            lines.append(text("spend.row", name="<#%s>" % r["channel"], machine=text("usage.items_sep").join(r["machines"]), **costs(r)))
         lines.append(text("spend.unmatched", **costs(out["unmatched"])))
     return "\n".join(lines)
 

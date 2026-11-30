@@ -42,7 +42,7 @@ class Params(Base):
                 err, argv = self.argv_of(tmux, settings)
                 self.assertIsInstance(err, N, (settings, where))
                 self.assertEqual((err.why, err.data), (N.PERMISSION_UNSET, {}), (settings, where))
-                self.assertEqual(str(err), tmux_bridge.UNSET)
+                self.assertEqual(str(err), tmux_bridge.unset_words())
                 self.assertIn("dcbot.default_permission", str(err))
                 self.assertIn("#setup", str(err))
                 self.assertEqual((tmux.calls, argv), ([], None), "nothing started, and never with bypassPermissions instead")

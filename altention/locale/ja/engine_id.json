@@ -1,0 +1,20 @@
+{
+ "engine_id.cannot_tell": "{reason}ため、このコピーがこのマシンのエンジンかどうか判断できません",
+ "engine_id.link_nowhere": "{place} が読めない場所を指している",
+ "engine_id.unreadable": "{path} が読めない",
+ "engine_id.list_broken": "マシン一覧が読めない（{error}）",
+ "engine_id.elsewhere": "このマシンのエンジンは {where} にあります（根拠：{source}）。このコピーは {here} です",
+ "engine_id.list_names_missing": "マシン一覧ではこのマシンのエンジンは {place} にありますが、そこが読めません",
+ "engine_id.worktree": "{here} は git worktree（{main} のもの）で、このマシンのエンジンではありません",
+ "engine_id.another_checkout": "別の checkout",
+ "engine_id.source_pointer": "ポインタファイル {pointer}。エンジンを移すときは、これを書き換えるか削除してください",
+ "engine_id.source_list": "マシン一覧にあるこのマシンの engine",
+ "engine_id.source_default": "既定の場所",
+ "engine_id.source_command": "~/.local/bin/altention がそこを指している",
+ "engine_id.refuse_other": "これはこのマシンの正式なエンジンではありません：{why}。{what}は実行していません。{where} で実行してください",
+ "engine_id.refuse_unknown": "{why}。{what}は実行していません",
+ "engine_id.warning": "⚠ これはこのマシンの正式なエンジンではありません（{why}）：以下はこの checkout の結果です",
+ "engine_id.official_at": "正式なものは {where} にあります",
+ "engine_id.not_here_run_there": "これはこのマシンの正式なエンジンではありません：{why}。{where} で実行してください",
+ "engine_id.not_here": "これはこのマシンの正式なエンジンではありません：{why}"
+}

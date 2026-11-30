@@ -1,6 +1,6 @@
 ---
 name: update
-description: "An engine update that stopped for a person, handed to #setup's Claude from #update's card (「請 Claude 幫忙」), a person in #setup saying what an update notice told them to (「引擎更新卡住了，幫我處理」), or one asking to go back to before the last update (「引擎回到更新前」), or a plugin's new version the card hands over (「插件的更新要使用者看過才換」): say in plain words what happened, whether anything could be lost and what they can do now, ask, and only then act, with `altention update` and `setup.py` alone. Use it in #setup when the message says to use the update skill, says one of those sentences, or asks to go back. Not for a clean update (the card does that by itself) and not in other channels."
+description: "An engine update that stopped for a person, handed to #setup's Claude from #update's card (「請 Claude 幫忙」, \"Ask Claude for help\", 「Claudeに手伝ってもらう」), a person in #setup saying what an update notice told them to (「引擎更新卡住了，幫我處理」, \"the engine update is stuck, please handle it\", 「エンジンの更新が止まったので対応して」), or one asking to go back to before the last update (「引擎回到更新前」, \"take the engine back to before the update\", 「エンジンを更新前に戻して」), or a plugin's new version the card hands over (「插件的更新要使用者看過才換」, \"These plugin updates move only after the user has looked at them\", 「プラグインの更新はユーザーが確認してから切り替えます」): say in plain words what happened, whether anything could be lost and what they can do now, ask, and only then act, with `altention update` and `setup.py` alone. Use it in #setup when the message says to use the update skill, says one of those sentences, or asks to go back. Not for a clean update (the card does that by itself) and not in other channels."
 ---
 
 # Helping with an update, in #setup
@@ -14,6 +14,21 @@ the card hands you plugins whose new version waits for the person (it starts 「
 release (`要更新到：vX.Y.Z`), sometimes the step it stopped at, the merge copy (`合併用的副本`) and what can be
 done (`可以做的`). A long one is in a file under `update-work/` in this folder (the message gives its path): read
 it first.
+
+The installation may speak English or Japanese (`core.language`): the notices, the card and the handed message
+are then in that language, and so are the sentences the person is told to say. The same sentences, word for word
+from `altention/locale/{zh-TW,en,ja}/update*.json`:
+- 「引擎更新卡住了，幫我處理」 = "the engine update is stuck, please handle it" = 「エンジンの更新が止まったので対応して」
+- 「引擎回到更新前」 = "take the engine back to before the update" = 「エンジンを更新前に戻して」
+- 「引擎停在固定版本了，幫我接回去」 (for `#chat`) = "the engine is pinned to a fixed version, please put it back" =
+  「エンジンが固定のバージョンで止まっているので戻して」
+- the button 「請 Claude 幫忙」 = "Ask Claude for help" = 「Claudeに手伝ってもらう」; a plugin hand-over starts
+  「插件的更新要使用者看過才換」 = "These plugin updates move only after the user has looked at them" =
+  「プラグインの更新はユーザーが確認してから切り替えます」
+- the handed lines: `預檢（altention update check）：` = `Check (altention update check): ` = `事前チェック（altention update
+  check）：`; `要更新到：` = `Updating to: ` = `更新先：`; `合併用的副本` = `Copy for merging` = `マージ用のコピー`;
+  `可以做的：` = `What can be done: ` = `できること：`
+Answer the person in the language they write in.
 
 The person may not be an engineer. **Before you do anything, they know in plain words what happened, whether
 anything of theirs could be lost, and what they can do now.** Then ask, and act only on their answer.

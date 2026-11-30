@@ -100,7 +100,7 @@ class ARound(unittest.TestCase):
                 mock.patch.object(collect, "inventory", lambda: {"machines": {"host-a": {"ssh": ["local"]}}}), \
                 mock.patch.object(collect, "machine_usage", lambda n, m: {"machine": n, "daily": [], "projects": list(projects),
                                                                           "sessions": [], "since": None}), \
-                mock.patch.object(collect, "post", lambda board, text, file=None: posted.__setitem__(board, text) or 0), \
+                mock.patch.object(collect, "post", lambda board, text, file=None, bid=None: posted.__setitem__(board, text) or 0), \
                 mock.patch.object(collect, "chart", lambda today, results, *a: charted.append(results)), \
                 mock.patch.object(collect, "SAMPLES", os.path.join(tmp, "samples.jsonl")), \
                 mock.patch.object(collect, "spend_path", lambda: os.path.join(tmp, "spend.json")), \

@@ -38,6 +38,17 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME_REPO = os.path.dirname(HERE)
 SAMPLES = os.path.expanduser("~/.local/share/usage/samples.jsonl")
+WORDS = []  # the plugin's own table of words (usage/locale/<language>.json; C-117 1c), read once
+
+
+def t(key, **fields):
+    """Words of the boards and the cron log in the installation's language."""
+    if not WORDS:
+        if HOME_REPO not in sys.path:  # run by cron as a script: the engine is not on the path before load_settings()
+            sys.path.insert(0, HOME_REPO)
+        from altention import text as alt_text
+        WORDS.append(alt_text.for_plugin("usage", HERE))
+    return WORDS[0].t(key, **fields)
 
 
 SWITCH = "usage.subscription_limits"  # true: the subscription's limits are read, by one request an hour (read_limits)
@@ -57,12 +68,12 @@ def load_settings():
         if config.setting("setup.done", True) is False:  # C-48: nothing spent before #setup is done
             limits = "setup"
     except Exception as e:
-        return None, "實例設定讀不出來（%s）" % e
+        return None, t("usage.settings_unreadable", e=e)
     if not channel:
-        return None, "實例設定沒有 usage.channel（看板頻道的 ID）"
+        return None, t("usage.no_channel")
     if plan is not None and not (isinstance(plan, (list, tuple)) and len(plan) == 2 and isinstance(plan[0], str)
             and isinstance(plan[1], (int, float)) and not isinstance(plan[1], bool)):
-        return None, "usage.plan 要是 [方案名稱, 相當於幾個 Pro]，現在是 %r" % (plan,)
+        return None, t("usage.plan_malformed", plan=plan)
     return (str(channel), None if plan is None else (plan[0], plan[1]), limits), None
 
 
@@ -142,7 +153,7 @@ def save_spend(results, today, now=None):
                       ensure_ascii=False)
         os.replace(path + ".tmp", path)
     except OSError as e:
-        print("%s usage：spend.json 寫不了：%s" % (time.strftime("%F %T"), e), file=sys.stderr)
+        print(t("usage.spend_unwritable", when=time.strftime("%F %T"), e=e), file=sys.stderr)
 
 
 def default_sources(config):
@@ -153,11 +164,10 @@ def default_sources(config):
 def switched_off(value):
     """Why the limits are not read, for the board, when SWITCH is not true."""
     if value == "setup":
-        return "設定還沒做完（Discord 的 #setup）：做完之前不讀訂閱額度"
+        return t("usage.off_setup")
     if value is False:
-        return ("關掉了（實例 plugins.json 的 usage.subscription_limits 是 false）。要看就跟 Claude 說「打開訂閱額度看板」，"
-                "或把它改成 true：每小時用 haiku 送一個最小的請求去讀，會算進 5 小時的額度")
-    return "%s 要是 true 或 false，現在是 %s，當成沒打開" % (SWITCH, json.dumps(value, ensure_ascii=False))
+        return t("usage.off_switched")
+    return t("usage.switch_malformed", switch=SWITCH, value=json.dumps(value, ensure_ascii=False))
 
 
 NAMES = "usage.project_names"  # {folder name: shown name}, for the projects board and the chart
@@ -171,8 +181,7 @@ def project_names(value):
     if isinstance(value, dict) and all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
                                        for k, v in value.items()):
         return {k: v.strip() for k, v in value.items()}, None
-    return {}, ('實例 plugins.json 的 usage.project_names 要是 {"資料夾名": "顯示名"}（兩邊都是文字），現在是 %s，'
-                "看板先照資料夾名顯示" % json.dumps(value, ensure_ascii=False)[:150])
+    return {}, t("usage.names_malformed", value=json.dumps(value, ensure_ascii=False)[:150])
 
 
 def merged(results, names):
@@ -200,8 +209,12 @@ def merged(results, names):
 
 
 CHANNEL, PLAN = None, None  # set by main() from load_settings(); PLAN None: usage.plan not set
-PLAN_UNSET = '方案沒設定（在實例的 plugins.json 設 usage.plan，例如 ["Pro", 1]）'
-WEEK = "一二三四五六日"
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # date.weekday() 0-6, as keys usage.day_<day>
+
+
+def plan_unset():
+    """What the limits board says when usage.plan is not set (and how to set it)."""
+    return t("usage.plan_unset")
 CLAUDE = os.path.expanduser("~/.local/bin/claude")
 
 
@@ -224,26 +237,26 @@ def machine_usage(name, m, days=31):
     for alias in (["local"] if here else [a for a in m.get("ssh", []) if a != "local"]):
         argv = [sys.executable, os.path.join(HERE, "remote.py"), str(days)] if alias == "local" else \
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias, cmd]
-        via = "" if alias == "local" else "（經 %s）" % alias
+        via = "" if alias == "local" else t("usage.via", alias=alias)
         try:
             r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=900)
         except subprocess.TimeoutExpired:
-            whys.append("超過 900 秒沒結束%s" % via)
+            whys.append(t("usage.remote_timeout", via=via))
             continue
         last = ([x.strip() for x in r.stderr.split("\n") if x.strip()] or [""])[-1][:150]
         if r.returncode == 0 and r.stdout.strip():
             try:
                 data = json.loads(r.stdout)
             except ValueError:
-                whys.append("remote.py 的輸出讀不懂%s" % via)
+                whys.append(t("usage.remote_unreadable", via=via))
                 continue
             data["machine"] = name
             return data
         if alias != "local" and r.returncode == 255:
-            whys.append("連不上%s%s" % (via, "：" + last if last else ""))
+            whys.append(t("usage.unreachable", via=via, detail=t("usage.colon") + last if last else ""))
         else:
-            whys.append("remote.py 失敗%s（結束碼 %d%s）" % (via, r.returncode, "：" + last if last else ""))
-    return {"machine": name, "error": "；".join(whys) or "機器清單裡沒有連得過去的別名"}
+            whys.append(t("usage.remote_failed", via=via, returncode=r.returncode, detail=t("usage.colon") + last if last else ""))
+    return {"machine": name, "error": t("usage.whys_sep").join(whys) or t("usage.no_alias")}
 
 
 # The subscription's limits come with the answer to one request (K-04; measured on 2.1.299): `claude -p` with
@@ -261,7 +274,19 @@ PROBE = ["-p", "--model", "haiku", "--no-session-persistence", "--setting-source
 PROBE_SECS = 120
 WINDOWS = (("five_hour", "Current session"), ("seven_day", "Current week (all models)"))  # the titles samples have
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
-CHANGED = "格式變了"
+
+
+def changed():
+    """The start of every "why" of an answer not in the shape measured (the tests look for it)."""
+    return t("usage.changed")
+
+
+def __getattr__(name):  # CHANGED and PLAN_UNSET as before (the tests read CHANGED), looked up when read
+    if name == "CHANGED":
+        return changed()
+    if name == "PLAN_UNSET":
+        return plan_unset()
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 def reset_text(ts, now, with_date, zone=None):
@@ -301,13 +326,13 @@ def limits_from_stream(text, now=None, zone=None):
             failed = str(d.get("result") or d.get("subtype") or "")[:200]
     if info is None:
         if failed is not None:
-            return [], "請求失敗：%s" % failed
-        return [], "%s（輸出裡沒有 rate_limit_event）" % CHANGED
+            return [], t("usage.request_failed", failed=failed)
+        return [], t("usage.no_event", changed=changed())
     windows = info.get("unifiedWindows")
     if not isinstance(windows, dict) and info.get("status") == "rejected":
-        return [], "額度用完了（rate_limit_event 說 rejected，沒有各段的數字）"
+        return [], t("usage.used_up")
     if not isinstance(windows, dict):
-        return [], "%s（rate_limit_event 沒有 unifiedWindows）" % CHANGED
+        return [], t("usage.no_windows", changed=changed())
     out = []
     for key, title in WINDOWS:
         if key not in windows:
@@ -315,10 +340,10 @@ def limits_from_stream(text, now=None, zone=None):
         w = windows[key]
         u, at = (w.get("utilization"), w.get("resetsAt")) if isinstance(w, dict) else (None, None)
         if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (u, at)) or u < 0:
-            return [], "%s（unifiedWindows.%s 是 %s）" % (CHANGED, key, json.dumps(w)[:100])
+            return [], t("usage.window_shape", changed=changed(), window=key, value=json.dumps(w)[:100])
         out.append([title, int(round(u * 100)), reset_text(at, now, key != "five_hour", zone)])
     if not out:
-        return [], "%s（unifiedWindows 裡沒有 %s）" % (CHANGED, "、".join(key for key, _ in WINDOWS))
+        return [], t("usage.windows_missing", changed=changed(), windows=t("usage.items_sep").join(key for key, _ in WINDOWS))
     RESETS.update((key, windows[key].get("resetsAt")) for key, _ in WINDOWS if key in windows)
     return out, None
 
@@ -326,7 +351,7 @@ def limits_from_stream(text, now=None, zone=None):
 def read_limits(zone=None):
     """(limits, why): one request through `claude -p` (PROBE), its rate_limit_event read. No tmux, no screen."""
     if not os.path.exists(CLAUDE):
-        return [], "找不到 claude（%s）" % CLAUDE
+        return [], t("usage.no_claude", claude=CLAUDE)
     sys.path.insert(0, HOME_REPO)
     from altention import background  # this Claude is a background one, like every one the engine starts for itself
     folder = tempfile.mkdtemp(prefix="usage-probe-")  # its own empty folder: no project's CLAUDE.md or settings
@@ -334,12 +359,12 @@ def read_limits(zone=None):
         r = subprocess.run([CLAUDE] + PROBE + [PROMPT], cwd=folder, env=background.env(), stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=PROBE_SECS)
     except subprocess.TimeoutExpired:
-        return [], "claude 沒有在 %d 秒內結束" % PROBE_SECS
+        return [], t("usage.probe_timeout", probe_secs=PROBE_SECS)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     limits, why = limits_from_stream(r.stdout, zone=zone)
     if why and r.returncode:
-        why += "（結束碼 %d：%s）" % (r.returncode, r.stderr.strip()[-200:])
+        why += t("usage.probe_exit", returncode=r.returncode, stderr=r.stderr.strip()[-200:])
     return limits, why
 
 
@@ -348,40 +373,45 @@ def money(x):
 
 
 def tokens(n):
-    return "%.1f 億" % (n / 1e8) if n >= 1e8 else "%.0f 萬" % (n / 1e4) if n >= 1e4 else str(n)
+    """A count of tokens, short: in the units of the installation's language (zh-TW 億 and 萬, en M and K), each
+    unit's size a word of the table (usage.tokens_big_size, usage.tokens_mid_size)."""
+    for size, key in (("usage.tokens_big_size", "usage.tokens_big"), ("usage.tokens_mid_size", "usage.tokens_mid")):
+        unit = float(t(size))
+        if n >= unit:
+            return t(key, amount=n / unit)
+    return str(n)
 
 
 def day_label(iso):
     d = datetime.date.fromisoformat(iso)
-    return "%s（%s）" % (d.strftime("%m-%d"), WEEK[d.weekday()])
+    return t("usage.day_label", date=d.strftime("%m-%d"), weekday=t("usage.day_" + DAYS[d.weekday()]))
 
 
 def limits_board(limits, why=None, off=False):
     if off:
-        return "（不讀訂閱額度：%s）" % why
+        return t("usage.limits_off", why=why)
     if not limits:
-        return "（這次讀不到用量額度：%s）" % (why or "不知道為什麼")
-    names = {"Current session": "這 5 小時", "Current week (all models)": "這週（所有模型）"}
-    rows = ["整個 Claude 帳號（包含其他 Linux 帳號和其他裝置），%s" % ("目前方案 %s" % PLAN[0] if PLAN else PLAN_UNSET)]
+        return t("usage.limits_unread", why=why or t("usage.why_unknown"))
+    names = {"Current session": t("usage.window_session"), "Current week (all models)": t("usage.window_week")}
+    rows = [t("usage.limits_header", plan=t("usage.plan_now", name=PLAN[0]) if PLAN else plan_unset())]
     for _, title in WINDOWS:
         got = next((x for x in limits if x[0] == title), None)
         if got is None:
-            rows.append("- %s：這次沒有提供" % names[title])
+            rows.append(t("usage.window_missing", window=names[title]))
         else:
-            rows.append("- %s：**%d%%**%s" % (names[title], got[1], "　（%s 重置）" % got[2] if got[2] else ""))
+            rows.append(t("usage.window_row", window=names[title], percent=got[1], resets=t("usage.resets_at", at=got[2]) if got[2] else ""))
     week = next((p for t, p, _ in limits if t == "Current week (all models)"), None)
     if week is not None and PLAN:
-        rows.append("- 這週用量換算：約 Pro 一週額度的 **%.1f 倍**、Max 的 %.1f 倍（照官方：Max = 5 倍 Pro、Ultra = 10 倍，都是每週）"
-                    % (week * PLAN[1] / 100.0, week * PLAN[1] / 500.0))
+        rows.append(t("usage.week_in_plans", pro_times=week * PLAN[1] / 100.0, max_times=week * PLAN[1] / 500.0))
     return "\n".join(rows)
 
 
 def mine_board(results, today):
-    rows = ["這個 Linux 帳號（%s）各機器，ccusage 照 API 價格估算（只拿來比大小）" % getpass.getuser()]
+    rows = [t("usage.mine_header", user=getpass.getuser())]
     total_day = total_week = 0.0
     for r in results:
         if r.get("error"):
-            rows.append("- %s：%s" % (r["machine"], r["error"]))
+            rows.append(t("usage.mine_error", machine=r["machine"], error=r["error"]))
             continue
         agents = sorted(set(d["agent"] for d in r["daily"])) or ["claude"]
         for a in agents:
@@ -390,8 +420,8 @@ def mine_board(results, today):
                 datetime.date.fromisoformat(today) - datetime.timedelta(days=7)).isoformat())
             toks = sum(d["tokens"] for d in r["daily"] if d["agent"] == a and d["date"] == today)
             total_day, total_week = total_day + day, total_week + week
-            rows.append("- %s · %s：今天 %s（%s token），近 7 天 %s" % (r["machine"], a.capitalize(), money(day), tokens(toks), money(week)))
-    rows.append("- **合計：今天 %s，近 7 天 %s**" % (money(total_day), money(total_week)))
+            rows.append(t("usage.mine_row", machine=r["machine"], agent=a.capitalize(), today=money(day), tokens=tokens(toks), week=money(week)))
+    rows.append(t("usage.mine_total", today=money(total_day), week=money(total_week)))
     return "\n".join(rows)
 
 
@@ -401,19 +431,19 @@ def daily_board(results, today):
     for d in days:
         parts = [(r["machine"], sum(x["cost"] for x in r.get("daily", []) if x["date"] == d)) for r in results]
         total = sum(c for _, c in parts)
-        detail = "、".join("%s %s" % (m, money(c)) for m, c in parts if c >= 0.05)
-        rows.append("- %s **%s**%s" % (day_label(d), money(total), "：" + detail if detail else ""))
+        detail = t("usage.items_sep").join("%s %s" % (m, money(c)) for m, c in parts if c >= 0.05)
+        rows.append("- %s **%s**%s" % (day_label(d), money(total), t("usage.colon") + detail if detail else ""))
     return "\n".join(rows)
 
 
 def projects_board(results, top=10):
     items = [(p["cost"], p["project"], r["machine"], p["agent"]) for r in results for p in r.get("projects", [])]
     items.sort(reverse=True)
-    rows = ["近 7 天，依 API 等值排序"]
+    rows = [t("usage.projects_header")]
     for cost, name, machine, agent in items[:top]:
         if cost < 0.5:
             break
-        rows.append("- %s（%s%s）%s" % (name, machine, "" if agent == "claude" else " · " + agent, money(cost)))
+        rows.append(t("usage.project_row", name=name, machine=machine, agent="" if agent == "claude" else " · " + agent, cost=money(cost)))
     return "\n".join(rows)
 
 
@@ -427,11 +457,11 @@ def weeks_board(samples):
             w["pct"] = max(w["pct"], s["week"])
             w["cost"] = max(w["cost"], s.get("cost7", 0.0))
     if not weeks:
-        return "（還沒有資料，每小時記一次）"
-    rows = ["每週最高的週用量（%s）和當時近 7 天的 API 等值" % (PLAN[0] if PLAN else "方案沒設定")]  # how: the limits board
+        return t("usage.no_samples")
+    rows = [t("usage.weeks_header", plan=PLAN[0] if PLAN else t("usage.plan_unset_short"))]  # how: the limits board
     for reset, w in list(weeks.items())[-6:]:
-        times = "（≈ Pro 的 %.1f 倍）" % (w["pct"] * PLAN[1] / 100.0) if PLAN else ""
-        rows.append("- 到 %s 重置的那週：**%d%%**%s，%s" % (reset, w["pct"], times, money(w["cost"])))
+        times = t("usage.week_times", times=w["pct"] * PLAN[1] / 100.0) if PLAN else ""
+        rows.append(t("usage.week_row", reset=reset, pct=w["pct"], times=times, cost=money(w["cost"])))
     return "\n".join(rows)
 
 
@@ -439,10 +469,18 @@ VENV = os.path.expanduser("~/.local/share/usage/venv/bin/python")  # has matplot
 CHART = os.path.expanduser("~/.local/share/usage/chart.png")
 
 
-def post(board, text, file=None):
-    """altention dc post's exit status (0: posted)."""
-    return subprocess.run([os.path.join(HOME_REPO, "bin", "altention"), "dc", "post", CHANNEL, "--board", board] + (["--file", file] if file else [])
-                   + [text], check=False).returncode
+BOARD_IDS = ("limits", "account", "daily", "projects", "weekly")  # the boards' ids, in main()'s order; the chart's:
+CHART_ID = "chart"  # the bot keeps each board by its id (i18n 2b; one kept by its title is taken over in place,
+# dcbot/bot/posts.py adopt())
+
+
+def post(board, text, file=None, bid=None):
+    """altention dc post's exit status (0: posted). `board`: its title, sent with its id `bid` (the chart, the one
+    with a file: CHART_ID)."""
+    bid = bid or (CHART_ID if file else None)
+    which = ["--board", bid, "--title", board] if bid else ["--board", board]
+    return subprocess.run([os.path.join(HOME_REPO, "bin", "altention"), "dc", "post", CHANNEL] + which
+                          + (["--file", file] if file else []) + [text], check=False).returncode  # no-timeout: as before (the bot's spool takes it at once)
 
 
 def chart(today, results, samples, offset=None):
@@ -456,7 +494,7 @@ def chart(today, results, samples, offset=None):
     r = subprocess.run([VENV, os.path.join(HERE, "chart.py"), data, CHART], stderr=subprocess.PIPE,
                        universal_newlines=True, timeout=300)
     if r.returncode != 0:
-        print("畫圖失敗：%s" % r.stderr[-500:], file=sys.stderr)
+        print(t("usage.chart_failed", stderr=r.stderr[-500:]), file=sys.stderr)
         return None
     return CHART
 
@@ -477,36 +515,36 @@ def main(show_only=False):
     global CHANNEL, PLAN
     got, why = load_settings()
     if got is None:
-        print("%s usage：%s，這一輪跳過" % (time.strftime("%F %T"), why), file=sys.stderr)
+        print(t("usage.round_skipped", when=time.strftime("%F %T"), why=why), file=sys.stderr)
         return
     CHANNEL, PLAN, limits_on = got
     try:
         inv = inventory()
     except Exception as e:  # a broken machine list: skip this round rather than write a sample of one machine
-        sys.exit("usage：機器清單讀不出來，這一輪不收集（不寫樣本）：%s" % e)
+        sys.exit(t("usage.inventory_unreadable", e=e))
     try:
         from altention import config  # (inventory() above put the engine on the path)
         sources = config.setting("plugins.usage.sources")
         if sources is None:
             sources = default_sources(config)
     except Exception as e:
-        sys.exit("usage：實例設定讀不出來，這一輪不收集（不寫樣本）：%s" % e)
+        sys.exit(t("usage.settings_unreadable_round", e=e))
     if not isinstance(sources, list) or not all(isinstance(n, str) for n in sources):
-        sys.exit("usage：plugins.usage.sources 要是機器名的清單，現在是 %r，這一輪不收集" % (sources,))
+        sys.exit(t("usage.sources_malformed", sources=sources))
     if not sources:  # nothing to collect from: no sample, rather than an empty one
-        sys.exit("usage：實例 plugins.json 的 plugins.usage.sources 是空的，這一輪不收集（拿掉這個鍵就收集這台）")
+        sys.exit(t("usage.sources_empty"))
     sys.path.insert(0, HERE)
     import usage_zone
     zone, _, problem = usage_zone.zone()  # the instance's core.timezone, as the schedules (and remote.py's days)
     if problem:
-        print("%s usage：時區設定不能用，照這台機器的時區：%s" % (time.strftime("%F %T"), problem), file=sys.stderr)
+        print(t("usage.zone_unusable", when=time.strftime("%F %T"), problem=problem), file=sys.stderr)
     today = zone.local(time.time()).date().isoformat()
     known = inv.get("machines") or config.machines()  # without a machine list: this machine alone
     results = [machine_usage(n, known[n]) for n in sources if n in known]
     save_spend(results, today)
     names, names_why = project_names(config.setting(NAMES))
     if names_why:
-        print("%s usage：%s" % (time.strftime("%F %T"), names_why), file=sys.stderr)
+        print(t("usage.names_log", when=time.strftime("%F %T"), names_why=names_why), file=sys.stderr)
     note(names_problem=names_why)
     shown = merged(results, names)
     RESETS.clear()  # only this round's (read_limits fills it)
@@ -518,7 +556,7 @@ def main(show_only=False):
         except Exception as e:
             limits, why = [], repr(e)
     if why and limits_on not in (False, "setup"):  # the cron log (plugin.json do.log): not for a plain "off"
-        print("%s usage：讀不到用量額度：%s" % (time.strftime("%F %T"), why), file=sys.stderr)
+        print(t("usage.limits_unread_log", when=time.strftime("%F %T"), why=why), file=sys.stderr)
     week = next(((p, r) for t, p, r in limits if t == "Current week (all models)"), (None, None))
     cost7 = sum(d["cost"] for r in results for d in r.get("daily", []) if d["date"] > (
         datetime.date.fromisoformat(today) - datetime.timedelta(days=7)).isoformat())
@@ -535,29 +573,29 @@ def main(show_only=False):
                 samples.append(json.loads(line))
             except ValueError:
                 pass
-    boards = [("訂閱額度", limits_board(limits, why, off=limits_on is not True)), ("這個帳號", mine_board(results, today)),
-              ("每天", daily_board(results, today)), ("專案", projects_board(shown)), ("每週", weeks_board(samples))]
+    boards = [(t("usage.board_limits"), limits_board(limits, why, off=limits_on is not True)), (t("usage.board_account"), mine_board(results, today)),
+              (t("usage.board_daily"), daily_board(results, today)), (t("usage.board_projects"), projects_board(shown)), (t("usage.board_weekly"), weeks_board(samples))]
     png = chart(today, shown, samples, zone.offset_at(time.time()))
     unposted = []
-    for name, text in boards:
+    for (name, text), bid in zip(boards, BOARD_IDS):
         if show_only:
             print("== %s\n%s\n" % (name, text))
         else:
-            if post(name, text) != 0:
+            if post(name, text, bid=bid) != 0:
                 unposted.append(name)
             time.sleep(1)
     if png and show_only:
-        print("圖表：%s" % png)
+        print(t("usage.chart_printed", png=png))
     elif png:
-        if post("圖表", "每天的用量、這週的訂閱額度、近 7 天的專案（每小時更新）", png) != 0:
-            unposted.append("圖表")
+        if post(t("usage.board_chart"), t("usage.chart_caption"), png) != 0:
+            unposted.append(t("usage.board_chart"))
     if show_only:
         return
-    errors = ["%s：%s" % (r["machine"], r["error"]) for r in results if r.get("error")]
-    errors += ["%s：不在機器清單裡" % n for n in sources if n not in known]
+    errors = [t("usage.machine_error", machine=r["machine"], error=r["error"]) for r in results if r.get("error")]
+    errors += [t("usage.not_in_list", machine=n) for n in sources if n not in known]
     note(last_errors=errors or None)
     if unposted:
-        sys.exit("usage：看板貼不出去（%s），樣本已經記下" % "、".join(unposted))
+        sys.exit(t("usage.unposted", boards=t("usage.items_sep").join(unposted)))
     note(last_run=now_iso(), last_failed=None)
 
 
@@ -566,6 +604,6 @@ if __name__ == "__main__":
         print(__doc__)
         sys.exit(0)
     if [a for a in sys.argv[1:] if a != "--print"]:  # cron gives none: a mistake, never a round
-        print("不認得 %s（這支平常由排程呼叫，只收 --print；-h 看說明），什麼都沒做" % " ".join(a for a in sys.argv[1:] if a != "--print"))
+        print(t("usage.unknown_args", args=" ".join(a for a in sys.argv[1:] if a != "--print")))
         sys.exit(2)
     main_noted("--print" in sys.argv[1:])

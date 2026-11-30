@@ -1,0 +1,8 @@
+{
+ "home_git.not_repo": "{folder} 不是 git repo，沒有提交",
+ "home_git.inside_repo": "{folder} 不是自己的 repo，是 {top} 裡面的資料夾：不在這裡提交，免得把整個 {top} 一起提交",
+ "home_git.is_engine": "{folder} 是引擎：-C 只給插件的資料 repo（秘書的資料夾）用；引擎的提交不用 -C",
+ "home_git.is_instance": "{folder} 是實例：-C 只給插件的資料 repo（秘書的資料夾）用；實例的設定改完照說明在實例裡提交",
+ "home_git.said": "home-git：{why}",
+ "home_git.busy": "home-git：{e}（別的同步或部署還在跑），稍後再試"
+}

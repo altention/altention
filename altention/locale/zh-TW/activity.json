@@ -1,0 +1,14 @@
+{
+ "activity.file_label": "{label}：{name}",
+ "activity.open_button": "打開 {title}",
+ "activity.page_shape": "--activity 要寫成 <插件>/<頁>",
+ "activity.unreadable_not_posted": "讀不到插件的設定，沒有貼出",
+ "activity.no_page": "沒有開著的插件 {plugin} 宣告了 Activity 頁 {page}",
+ "activity.expired": "這顆按鈕已經失效了，請 Claude 再貼一次。",
+ "activity.unreadable_now": "現在讀不到插件的設定，沒有打開。等一下再按一次。",
+ "activity.page_gone": "這一頁已經不在了（插件關了，或不再提供這一頁）。",
+ "activity.owner_only": "這一頁只有擁有者能打開。",
+ "activity.not_here": "這一頁不能在這裡打開。",
+ "activity.intent_failed": "寫不進要打開哪一頁（{error}），沒有打開。",
+ "activity.not_set_up": "Activity 還沒設好，打不開：到 #setup 跟 Claude 說「幫我裝完 {plugin}」。"
+}

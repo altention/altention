@@ -26,6 +26,7 @@ import socket
 import time
 
 from altention.dc import post as dcpost
+from altention import text as alt_text
 
 ID = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 BUTTON_ID = re.compile(r"^[A-Za-z0-9._-]{1,20}$")  # upd:<card id>:<button id> stays within Discord's 100
@@ -50,19 +51,19 @@ def update_channel():
 
 def check_button(b):
     if not isinstance(b, dict):
-        raise CardError("按鈕要是 dict：%r" % (b,))
+        raise CardError(alt_text.t("card.button_dict", b=b))
     if not isinstance(b.get("id"), str) or not BUTTON_ID.match(b["id"]):
-        raise CardError("按鈕的 id 只能是英數和 .-_，最多 20 字：%r" % b.get("id"))
+        raise CardError(alt_text.t("card.button_id", id=b.get("id")))
     if not isinstance(b.get("label"), str) or not b["label"].strip() or len(b["label"]) > LABEL_MAX:
-        raise CardError("按鈕 %s 的 label 要有字，最多 %d 字" % (b["id"], LABEL_MAX))
+        raise CardError(alt_text.t("card.button_label", id=b["id"], label_max=LABEL_MAX))
     if b.get("style", "secondary") not in STYLES:
-        raise CardError("按鈕 %s 的 style 只能是 %s" % (b["id"], "、".join(STYLES)))
+        raise CardError(alt_text.t("card.button_style", id=b["id"], styles=alt_text.items(STYLES)))
     if b.get("action") not in ACTIONS:
-        raise CardError("按鈕 %s 的 action 只能是 %s" % (b["id"], "、".join(ACTIONS)))
+        raise CardError(alt_text.t("card.button_action", id=b["id"], actions=alt_text.items(ACTIONS)))
     if b["action"] == "update_go" and not (isinstance(b.get("arg"), str) and VERSION.match(b["arg"])):
-        raise CardError("update_go 的 arg 要是版本（vX.Y.Z）：%r" % b.get("arg"))
+        raise CardError(alt_text.t("card.update_go_arg", arg=b.get("arg")))
     if b["action"] == "ask_claude" and not (isinstance(b.get("arg"), str) and b["arg"].strip()):
-        raise CardError("ask_claude 的 arg 要有字")
+        raise CardError(alt_text.t("card.ask_claude_arg"))
     return {"id": b["id"], "label": b["label"].strip(), "style": b.get("style", "secondary"), "action": b["action"],
             "arg": b.get("arg") if b["action"] in ("update_go", "ask_claude") else None}
 
@@ -70,26 +71,26 @@ def check_button(b):
 def build(card_id, text, buttons=(), details=None, channel=None, close=False, host=None):
     """The post for dcctl post (a dict). Raises CardError when something given is not what a card takes."""
     if not isinstance(card_id, str) or not ID.match(card_id):
-        raise CardError("card_id 只能是英數和 .-_，最多 40 字：%r" % (card_id,))
+        raise CardError(alt_text.t("card.card_id", card_id=card_id))
     if not close and not (isinstance(text, str) and text.strip()):
-        raise CardError("卡片要有內容")
+        raise CardError(alt_text.t("card.no_text"))
     if text is not None and not isinstance(text, str):
-        raise CardError("text 要是字串")
+        raise CardError(alt_text.t("card.text_str"))
     if text and len(text) > TEXT_MAX:
-        text = text[:TEXT_MAX - 30].rstrip() + "\n…（太長，後面截掉了）"
+        text = text[:TEXT_MAX - 30].rstrip() + alt_text.t("card.cut")
     buttons = list(buttons or [])
     if len(buttons) > BUTTONS_MAX:
-        raise CardError("按鈕最多 %d 顆" % BUTTONS_MAX)
+        raise CardError(alt_text.t("card.buttons_max", buttons_max=BUTTONS_MAX))
     buttons = [check_button(b) for b in buttons]
     if len(set(b["id"] for b in buttons)) != len(buttons):
-        raise CardError("按鈕的 id 重複了")
+        raise CardError(alt_text.t("card.button_id_twice"))
     if details is not None and (not isinstance(details, str) or len(details) > DETAILS_MAX):
-        raise CardError("details 要是字串，最多 %d 字" % DETAILS_MAX)
+        raise CardError(alt_text.t("card.details", details_max=DETAILS_MAX))
     host = host or socket.gethostname().split(".")[0]
     where = (channel or update_channel()).strip().lstrip("#")
     return {"card": {"id": card_id, "text": text, "buttons": [] if close else buttons, "details": details, "close": bool(close),
                      "at": time.time()},  # the bot applies a card only over an older one (a retried post comes late)
-            "channel": where, "from_name": "%s 上的 altention update" % host, "from_host": host}
+            "channel": where, "from_name": alt_text.t("card.from_name", host=host), "from_host": host}
 
 
 def send(post):
@@ -97,9 +98,9 @@ def send(post):
         code, said = dcpost.deliver(post, capture=True)
     except (Exception, SystemExit) as e:  # the machine list unreadable, ssh missing; no bot machine: dc post's sys.exit
         # (#code-review-2 of 12a1556: a SystemExit went past the caller's `except CardError` and ended update go)
-        raise CardError("送不出去：%s: %s" % (type(e).__name__, e))
+        raise CardError(alt_text.t("card.not_sent", name=type(e).__name__, e=e))
     if code != 0:
-        raise CardError("送不出去：%s" % (said.strip()[-300:] or "結束碼 %d" % code))
+        raise CardError(alt_text.t("card.not_sent_said", said=said.strip()[-300:] or alt_text.t("card.exit_code", code=code)))
     return True
 
 

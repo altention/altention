@@ -29,6 +29,7 @@ import traceback
 import discord
 
 from . import config, deliver, ledger, masking, messages, util
+from altention import text as alt_text
 
 MOST = 20          # ids at most in one go (altention dc post refuses more itself: DELETE_MOST)
 FETCH_SECS = 5     # reading one message
@@ -96,8 +97,8 @@ class Deleter(object):
     def who(self, sender_ch, key):
         from . import senders
         if sender_ch is not None:
-            return "#%s 的 Claude" % sender_ch.name
-        return senders.who(key) or "一個程式"
+            return alt_text.t("senders.channel_claude", channel="#" + sender_ch.name)
+        return senders.who(key) or alt_text.t("deleting.a_program")
 
     async def run(self, ch, sender_ch, words_, post, key):
         """The whole of one --delete: (ok, the answer for the sender)."""
@@ -107,8 +108,8 @@ class Deleter(object):
             or (next((m for m in ids if not m.isdigit()), None) is not None and words("not_ids")) \
             or (len(ids) > MOST and words("too_many", most=MOST)) or (self.in_audit(ch) and words("audit"))
         if bad:
-            await self.bot.audit("%s：%s（%s）" % (head, bad, words_))
-            return False, "altention dc post --delete：沒有刪：" + bad
+            await self.bot.audit(alt_text.t("deleting.audit_refused", head=head, bad=bad, words=words_))
+            return False, alt_text.t("deleting.not_deleted", why=bad)
         # (how long altention dc post waits for the answer: "answer_wait", as dcctl takes "wait" for itself and never
         # writes it to the spool; "wait" for a post put there some other way)
         wait = next((w for w in (post.get("answer_wait"), post.get("wait")) if isinstance(w, (int, float)) and w > 0), 30)
@@ -189,7 +190,7 @@ class Deleter(object):
             except Exception as e:
                 if not is_429(e):
                     if isinstance(e, discord.HTTPException):
-                        return "refused", author, words("refused", why="%s %s：%s" % (e.status, e.code, str(e.text)[:200]))
+                        return "refused", author, words("refused", why=alt_text.t("deleting.discord_refused", status=e.status, code=e.code, text=str(e.text)[:200]))
                     raise
                 pause = retry_after(e)
                 if n == TRIES - 1 or end - time.monotonic() < pause + LEAST:
@@ -205,17 +206,17 @@ class Deleter(object):
         """(text, file name, bytes) of a message's copy in #audit."""
         a = raw.get("author") or {}
         name = a.get("global_name") or a.get("username") or "?"
-        files = ["%s（%s bytes）%s" % (f.get("filename"), f.get("size"), f.get("url"))
+        files = [alt_text.t("deleting.file_row", name=f.get("filename"), size=f.get("size"), url=f.get("url"))
                  for f in raw.get("attachments") or [] if isinstance(f, dict)]
         text = masking.mask(text_of(raw))[0] or ""
         if len(text) > TEXT_SHOWN:
             text = text[:TEXT_SHOWN] + "…"
         rows = [words("saved_head", channel=ch.name, mid=raw.get("id"), by=by, words=words_, why=why),
-                words("saved_author", name=name, id=a.get("id") or "?", bot="（機器人）" if a.get("bot") else "",
+                words("saved_author", name=name, id=a.get("id") or "?", bot=alt_text.t("deleting.bot_mark") if a.get("bot") else "",
                       at=raw.get("timestamp") or "?"),
                 "https://discord.com/channels/%s/%s/%s" % (config.GUILD_ID, ch.id, raw.get("id"))]
         if files:
-            rows.append(words("saved_files", files="；".join(files)))
+            rows.append(words("saved_files", files=alt_text.t("text.clause_sep").join(files)))
         rows.append(words("saved_text") + ("\n" + text if text else words("saved_no_text")))
         body = "\n".join(rows)
         if len(body) > 1900:
@@ -237,11 +238,14 @@ class Deleter(object):
                     v2 = framed.get(name) if isinstance(framed, dict) else None
                     if isinstance(v2, list) and i < len(v2):
                         v2.pop(i)
+                    title = util.board_title(st, name)
                     if not ids:
                         boards.pop(name, None)
                         if isinstance(framed, dict):
                             framed.pop(name, None)
-                    said.append(words("was_board", name=name))
+                        if isinstance(st.get("board_titles"), dict):
+                            st["board_titles"].pop(name, None)
+                    said.append(words("was_board", name=title))
             calls = st.get("calls")
             for k, rec in list(calls.items()) if isinstance(calls, dict) else ():
                 if isinstance(rec, list) and rec and str(rec[0]) == mid:
@@ -290,33 +294,33 @@ class Deleter(object):
                 await deliver.deliver(ch, part, allowed_mentions=discord.AllowedMentions.none(), intent="status")
         except Exception as e:
             traceback.print_exc()
-            await self.bot.audit("[altention dc post --delete] #%s：🗑️ 那行沒貼出去（%s）" % (ch.name, type(e).__name__))
+            await self.bot.audit(alt_text.t("deleting.notice_failed", channel=ch.name, error=type(e).__name__))
 
     def summary(self, head, words_, why, done, gone, refused, left, notes):
         def ids(mids):
-            return "、".join(m + ("（%s）" % "；".join(notes[m]) if notes.get(m) else "") for m in mids)
+            return alt_text.items(m + (alt_text.t("deleting.notes", notes=alt_text.t("text.clause_sep").join(notes[m])) if notes.get(m) else "") for m in mids)
         parts = []
         if done:
             parts.append(words("sum_done", n=len(done), ids=ids(done)))
         if gone:
             parts.append(words("sum_gone", n=len(gone), ids=ids(gone)))
         if refused:
-            parts.append(words("sum_refused", n=len(refused), ids="、".join("%s：%s" % r for r in refused)))
+            parts.append(words("sum_refused", n=len(refused), ids=alt_text.items(alt_text.t("deleting.refused_item", mid=mid, why=said) for mid, said in refused)))
         if left:
-            parts.append(words("sum_left", n=len(left), ids="、".join(left)))
-        return "%s：%s（%s；理由：%s）" % (head, "；".join(parts), words_, why)
+            parts.append(words("sum_left", n=len(left), ids=alt_text.items(left)))
+        return alt_text.t("deleting.summary", head=head, parts=alt_text.t("text.clause_sep").join(parts), words=words_, why=why)
 
     def answer(self, done, gone, refused, left, unknown=()):
         parts = []
         if done:
-            parts.append(words("ans_done", ids="、".join(done)))
+            parts.append(words("ans_done", ids=alt_text.items(done)))
         known = [m for m in gone if m not in unknown]
         if known:
-            parts.append(words("ans_gone", ids="、".join(known)))
+            parts.append(words("ans_gone", ids=alt_text.items(known)))
         if unknown:
-            parts.append(words("ans_unknown", ids="、".join(unknown)))
+            parts.append(words("ans_unknown", ids=alt_text.items(unknown)))
         for mid, why in refused:
             parts.append(words("ans_refused", mid=mid, why=why))
         if left:
-            parts.append(words("ans_left", ids="、".join(left)))
+            parts.append(words("ans_left", ids=alt_text.items(left)))
         return "\n".join(parts)

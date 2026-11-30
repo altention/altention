@@ -14,6 +14,8 @@ import time
 import unittest
 from unittest import mock
 
+from altention import text as alt_text
+
 from bot import config, tmux_bridge
 from tests import fakepane
 from tests.fakepane import box
@@ -219,6 +221,26 @@ class Ensure(Base):
     def test_c161_one_ended_by_a_signal_says_so(self):
         self.assertIn("被訊號 9 結束", tmux_bridge.ended_words({"status": "", "signal": "9", "screen": "x"}))
         self.assertIsNone(tmux_bridge.ended_words(None))
+
+    def test_c112b_the_signal_that_ended_it_reaches_cc_failed_as_data_in_every_language(self):
+        """#code-review on 1e80b6bf, manager 11-23: cc.failed gets signal="9" from what tmux read, not read back from
+        the words said (which follow the installation's language); none when it ended with a status."""
+        for lang in ("zh-TW", "en"):
+            for end, signal in (({"status": "", "signal": "9", "screen": "x"}, "9"),
+                                ({"status": "1", "signal": "", "screen": "x"}, "")):
+                with self.subTest(lang=lang, signal=signal):
+                    tmux = Tmux(self, lambda argv: "exits")
+                    tmux.ended = mock.AsyncMock(return_value=dict(end))
+                    self.bridge.cc = mock.Mock(failed=mock.AsyncMock(), worked=mock.Mock())
+                    with mock.patch.object(alt_text, "lang", lambda lang=lang: lang), \
+                            mock.patch.object(tmux_bridge.cc_health, "applies", return_value=True), \
+                            mock.patch.object(tmux_bridge.cc_health, "version_of", return_value="9.9.9"), \
+                            mock.patch.object(tmux_bridge.cc_health, "binary", return_value="/x/claude"):
+                        self.go(self.bridge.ensure(self.ch, self.st, self.rt), tmux)
+                    calls = [c for c in self.bridge.cc.failed.await_args_list if c.args[0] == "tmux"]
+                    self.assertEqual(len(calls), 1, calls)
+                    self.assertEqual(calls[0].kwargs["signal"], signal)
+                    self.assertIn(tmux_bridge.ended_words(end).strip()[:6], calls[0].kwargs["text"])
 
     def test_one_that_never_reports_is_given_up_showing_its_screen(self):
         tmux = Tmux(self, lambda argv: "silent")

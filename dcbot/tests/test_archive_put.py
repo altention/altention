@@ -6,13 +6,17 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.
 from altention import testing as _testing  # noqa: E402
 _testing.guard_home()  # tests never touch the real home (altention/testing.py; 11-08: one left a real dcremote-owner)
 import asyncio
+import itertools
 import time
+import types
 import unittest
 from unittest import mock
 
 import discord
 
-from bot import archive, config, kinds, layout, routes, tmuxio
+from altention import text as alt_text
+
+from bot import archive, config, kinds, messages, routes, tmuxio
 from tests import tmuxguard  # noqa: F401,E402  (no test reaches a real tmux server)
 
 P = {"socket": "/s", "id": "%5", "pid": "100"}
@@ -20,6 +24,9 @@ P = {"socket": "/s", "id": "%5", "pid": "100"}
 
 def run(coro):
     return asyncio.run(coro)
+
+
+IDS = itertools.count()
 
 
 class Cat(object):
@@ -65,7 +72,7 @@ class Guild(object):
         self.categories, self.text_channels = [], []
 
     async def create_category(self, name):
-        cat = Cat(self, name, 500 + len(self.categories))
+        cat = Cat(self, name, 500 + next(IDS))  # (never one a category had before: Discord's ids are not used again)
         self.categories.append(cat)
         return cat
 
@@ -339,7 +346,8 @@ class Shelves(Base):
 
     def test_names(self):
         a = config.ARCHIVE_CATEGORY
-        self.assertEqual([archive.shelf_number(n) for n in (a, a + " 2", a + " 12", "archive", a + " 1", a + "2", "proj")],
+        self.assertEqual([archive.shelf_number(types.SimpleNamespace(id=None, name=n))
+                          for n in (a, a + " 2", a + " 12", "archive", a + " 1", a + "2", "proj")],
                          [1, 2, 12, 1, None, None, None])
 
 
@@ -444,10 +452,50 @@ class Detach(unittest.TestCase):
         self.assertEqual((st["shown"], st["history"]), (["sid"], ["old", "sid"]), "what it has shown and held stays")
         self.assertIn("shown", archive.STAY)
         self.assertIn("history", archive.STAY)
+        self.assertIn("board_titles", archive.STAY, "a board in an archived channel is still said by its title")
 
 
-class Adopt(Base):
-    """At a start: the owner's batch moved in by hand (a note in the topic, no record), and the old "archive"."""
+    def test_a_channel_whose_conversation_moved_says_where(self):
+        """〔移到這裡〕 or --unarchive back --force elsewhere: the channel let go says why it was put away, before it
+        moves to the archive (C-213 (3)); a plain /detach says nothing more in it."""
+        from bot import main as botmain
+        g = Guild()
+        ch, taker = Ch(g, "had-it", g.cat("proj")), Ch(g, "takes-it")
+        bot = botmain.Bot.__new__(botmain.Bot)
+        bot.save = lambda: None
+
+        async def close(c, kill=True):
+            pass
+        bot.tmux = type("T", (), {"close": staticmethod(close)})()
+
+        async def unbind_any(cid, host=None, pane=None):
+            pass
+        for to in (taker, None):
+            ch.sent = []
+            bot.channels_state = {str(ch.id): {"cwd": "/w", "pane": dict(P), "session_id": "sid"}}
+            with mock.patch.object(routes, "unbind_any", unbind_any), mock.patch.object(tmuxio, "label", lambda p: "lap"):
+                run(botmain.Bot.detach(bot, ch, bot.channels_state[str(ch.id)], kinds.MOVED if to else kinds.DETACHED, to=to))
+            if to is None:
+                self.assertEqual(ch.sent, [], "/detach answers whoever asked; nothing more here")
+                continue
+            self.assertEqual(len(ch.sent), 1)
+            self.assertIn("<#%d>" % taker.id, ch.sent[0])
+            self.assertEqual(ch.sent[0], messages.chanop("moved_away", to=taker.id))
+            self.assertEqual(bot.channels_state[str(ch.id)]["archived"]["why"], kinds.MOVED)
+
+        async def refused(*a, **kw):
+            raise discord.HTTPException(type("R", (), {"status": 500, "reason": "x"})(), "down")
+        ch.send = refused
+        bot.channels_state = {str(ch.id): {"cwd": "/w", "pane": dict(P), "session_id": "sid"}}
+        with mock.patch.object(routes, "unbind_any", unbind_any), mock.patch.object(tmuxio, "label", lambda p: "lap"), \
+                mock.patch("traceback.print_exc") as noted, mock.patch("sys.stderr"):
+            run(botmain.Bot.detach(bot, ch, bot.channels_state[str(ch.id)], kinds.MOVED, to=taker))
+        self.assertEqual(ch.category.name, config.ARCHIVE_CATEGORY, "Discord refusing the line: still put away")
+        self.assertEqual(noted.call_count, 1, "its traceback noted")
+
+
+class AtStart(Base):
+    """An archive category and the old "archive" one, for what is done at a start (no tests of its own)."""
 
     def setUp(self):
         super().setUp()
@@ -463,6 +511,10 @@ class Adopt(Base):
 
     def adopt(self):
         run(self.arch.adopt_all(self.g))
+
+
+class Adopt(AtStart):
+    """At a start: the owner's batch moved in by hand (a note in the topic, no record), and the old "archive"."""
 
     def test_the_owners_batch_gets_records_from_the_notes(self):
         a = Ch(self.g, "idle-chat", self.legacy, "📦 原分類：proj · 封存於 2026-10-18\n舊的")
@@ -555,6 +607,53 @@ class Adopt(Base):
         self.assertEqual(len(self.shelf.channels), archive.SHELF_MAX)
         second = next(c for c in self.g.categories if c.name == "%s 2" % config.ARCHIVE_CATEGORY)
         self.assertEqual(len(second.channels), 2)
+
+
+class InAnotherLanguage(AtStart):
+    """What /archive and the tidying at start say, in the installation's language (i18n stage 3)."""
+
+    def speaking(self, language):
+        for p in (mock.patch.object(alt_text, "lang", lambda: language),
+                  mock.patch.dict(messages.loaded, {"lang": language, "stamp": None})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_put_says_it_in_english(self):
+        self.speaking("en")
+        ch = Ch(self.g, "work", self.proj, "research")
+        self.bot.channels_state[str(ch.id)] = {"cwd": "/w", "home": {"socket": "/u", "session": "main", "window": ""},
+                                               "pane": P, "session_id": "sid"}
+        text, _ = self.put(ch)
+        self.assertEqual(text, "📦 Archived: Claude's window is closed; the conversation is kept. The channel moved to "
+                               "“%s”; type here to take the original conversation back or start a new one, and it moves "
+                               "back to its old category." % config.ARCHIVE_CATEGORY)
+        self.assertTrue(ch.topic.startswith("📦 Category: proj · archived "), ch.topic)
+        self.assertEqual(self.bot.audits[-1], "Archived #work (category: proj) → “%s”" % config.ARCHIVE_CATEGORY)
+        t = Ch(self.g, "sh", self.proj)
+        self.bot.channels_state[str(t.id)] = {"cwd": "/w", "kind": "terminal", "pane": dict(P, id="%6", shell=True)}
+        self.assertTrue(self.put(t)[0].startswith("📦 Archived: the shell window is closed (its command history is kept); "
+                                                  "the channel moved to"), "the shell's words, then the move")
+
+    def test_the_tidying_counts_one_and_many_and_lists_in_the_language(self):
+        self.speaking("en")
+        a = Ch(self.g, "idle-chat", self.legacy, "📦 原分類：proj · 封存於 2026-10-18")
+        self.bot.channels_state[str(a.id)] = {"cwd": "/w", "tmux": "dc-idle", "session_id": "sid", "last_active": self.old}
+        for name in ("busy", "working"):
+            b = Ch(self.g, name, self.legacy)
+            self.bot.channels_state[str(b.id)] = {"cwd": "/w", "tmux": "dc-" + name, "session_id": "s", "last_active": time.time()}
+        self.adopt()
+        line = self.bot.audits[-1]
+        self.assertIn("Tidying the archive categories: recorded 1 channel (1 of them moved in from “archive”); ", line)
+        self.assertIn("spoken to within %d hours, or running), left alone this time: #busy, #working" % config.IDLE_HOURS, line)
+        self.assertEqual(self.state(a)["archived"]["from"]["name"], "proj", "a note written before v0.8.0 read back")
+
+    def test_japanese_says_hours_as_a_whole_number(self):
+        self.speaking("ja")
+        b = Ch(self.g, "busy", self.legacy)
+        self.bot.channels_state[str(b.id)] = {"cwd": "/w", "tmux": "dc-b", "session_id": "s", "last_active": time.time()}
+        self.adopt()
+        self.assertIn("%d 時間以内" % config.IDLE_HOURS, self.bot.audits[-1])
+        self.assertNotIn(".0 時間", self.bot.audits[-1])
 
 
 class Spool(unittest.TestCase):

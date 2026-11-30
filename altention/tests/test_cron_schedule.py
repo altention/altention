@@ -82,6 +82,19 @@ class RecordOnly(Rig):
         self.assertEqual(labels, {self.pj: "plug", self.files: "plug"})
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("odd 在不在這台跑不知道", problems[0])
+        self.assertEqual((problems[0].code, problems[0].key), (cron_schedule.ONCE, "%s:odd" % cron_schedule.ONCE))
+
+    def test_settings_unread_said_once_whatever_the_words(self):
+        """i18n 2b: on_this_machine said it already (code settings-unread, its words any language): not said twice."""
+        said = plugin.Problem("the instance settings cannot be read", "settings-unread")
+        with mock.patch.object(plugin, "on_this_machine", return_value=([], [said])), \
+                mock.patch.object(config, "settings", side_effect=config.ConfigError("broken")):
+            problems = cron_schedule.paths_here("host-a")[2]
+        self.assertEqual([getattr(p, "code", None) for p in problems], ["settings-unread"], problems)
+        with mock.patch.object(plugin, "on_this_machine", return_value=([], [])), \
+                mock.patch.object(config, "settings", side_effect=config.ConfigError("broken")):
+            problems = cron_schedule.paths_here("host-a")[2]
+        self.assertEqual([getattr(p, "code", None) for p in problems], ["settings-unread"], "said here when it was not")
 
     def test_nothing_is_ever_run_and_what_would_run_is_written_down(self):
         def no(*a, **k):
@@ -110,10 +123,20 @@ class RecordOnly(Rig):
             self.round_at(T0 + 3720)
         self.assertIn("上一輪的問題都沒了", self.log())
 
+    def test_a_problems_round_count_is_left_out_by_the_schedulers_own_words(self):
+        """i18n 2b: the count scheduler puts in (ROUNDS) is left out when compared, whatever words scheduler.rounds() gives."""
+        for i, rounds in enumerate((scheduler.rounds, "round {} in a row".format, "{}回連続".format)):
+            with mock.patch.object(scheduler, "rounds", rounds):
+                said = [cron_schedule.to_say("host-%d" % i, ["no zone (%s)" % rounds(n)], T0 + 60 * n) for n in (1, 2, 13)]
+            self.assertEqual([len(x) for x in said], [1, 0, 0], (rounds(0), said))
+
     def test_a_place_not_known_is_said_when_it_starts_not_every_hour(self):
         """support-4 dry run #1: before the bot's token the bot's plugins have no place; said once, not all day."""
-        p = "progress 在不在這台跑不知道（不知道機器人在哪台），這輪不看它的排程"
+        p = plugin.Problem("progress 在不在這台跑不知道（不知道機器人在哪台），這輪不看它的排程", cron_schedule.ONCE,
+                           "%s:progress" % cron_schedule.ONCE)
         self.assertEqual(cron_schedule.to_say("host-a", [p], T0), [p])
+        other = plugin.Problem("progress: where it runs is not known yet", p.code, p.key)  # i18n 2b: the same by its key
+        self.assertEqual(cron_schedule.to_say("host-a", [other], T0 + 120), [], "the same problem in other words")
         self.assertEqual(cron_schedule.to_say("host-a", [p], T0 + 60), [])
         self.assertEqual(cron_schedule.to_say("host-a", [p], T0 + 5 * 3600), [], "not again while it lasts")
         self.assertEqual(cron_schedule.to_say("host-a", [], T0 + 5 * 3660), ["（上一輪的問題都沒了）"])
@@ -391,8 +414,8 @@ class History(Rig):
                 "starts": {tid: T0}, "initial": {tid: T0 + 500}}
         ours = {tid: [T0 + 3600, T0 + 7200]}
         verdict, _ = cron_schedule.judge_history(times, hist, ours, {}, T0 + 9000, T0, recorded=T0 + 3600)
-        self.assertEqual(verdict, "相符", "T0 + 1000 belongs to a time whose line is gone")
-        self.assertEqual(cron_schedule.judge_history(times, hist, ours, {}, T0 + 9000, T0, recorded=T0)[0], "時間不同",
+        self.assertEqual(verdict, "match", "T0 + 1000 belongs to a time whose line is gone")
+        self.assertEqual(cron_schedule.judge_history(times, hist, ours, {}, T0 + 9000, T0, recorded=T0)[0], "other-time",
                          "with the line kept it is one")
         d = json.loads(open(self.pj).read())
         d["schedules"][0]["do"]["trace"] = os.path.join(self.tmp, "a path written wrong")
@@ -490,11 +513,11 @@ class History(Rig):
         now = T0 + 60 * 3000
         how = (self.state, "at", 300)
         verdict, why = cron_schedule.judge_history([(x, how) for x in slots], hist, {tid: slots}, {}, now, T0)
-        self.assertEqual(verdict, "無法判斷", why)
+        self.assertEqual(verdict, "unknown", why)
         self.assertIn("歷史已輪替", why)
         self.assertNotIn("沒有更新", why)
         late = [(x, how) for x in slots if x >= first]
-        self.assertEqual(cron_schedule.judge_history(late, hist, {tid: slots}, {}, now, first)[0], "相符")
+        self.assertEqual(cron_schedule.judge_history(late, hist, {tid: slots}, {}, now, first)[0], "match")
 
     def every_ten_minutes(self, start, end, state=None):
         """Rounds every minute; the trace brought up to date 30 s after each of touch's times (every 10 m). The
@@ -562,6 +585,28 @@ class History(Rig):
         out = io.StringIO()
         cron_schedule.compare(4, out, now=T0 + 13 * 3600 + 60)
         self.assertIn("[相符] plug/touch", out.getvalue(), "a window after the change judges as usual")
+
+
+class NotSampled(unittest.TestCase):
+    """#code-review on 4377ca1f (low 1): a time watched() calls NOT_SAMPLED for a trace never once in the history is
+    looked at now: not readable, its reason is why (a wrong path, not a miss); readable, it stays not sampled."""
+
+    def test_a_trace_never_seen_and_not_readable_says_why(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        there = os.path.join(folder, "there.json")
+        with open(there, "w") as f:
+            f.write("{}")
+        gone = os.path.join(folder, "gone.json")
+        hist = {"first": T0, "starts": {}, "spans": [], "updates": {}}
+        with self.assertRaises(ValueError) as said:
+            cron_schedule.trace_time(gone, None)
+        for path, want, not_ in ((gone, str(said.exception), cron_schedule.NOT_SAMPLED),
+                                 (there, cron_schedule.NOT_SAMPLED, str(said.exception))):
+            verdict, why = cron_schedule.judge_history([(T0 + 600, (path, None, 300))], hist, {}, {}, T0 + 5000, T0)
+            self.assertEqual(verdict, "unknown", why)
+            self.assertIn(want, why, path)
+            self.assertNotIn(not_, why, path)
 
 
 class Report(Rig):
@@ -854,29 +899,29 @@ class HomeGuard(unittest.TestCase):
 
     def test_the_four_answers(self):
         two = [T0, T0 + self.H]
-        self.assertEqual(self.judge(two, T0 + self.H + 60, T0 + 2 * self.H)[0], "相符")
+        self.assertEqual(self.judge(two, T0 + self.H + 60, T0 + 2 * self.H)[0], "match")
         verdict, why = self.judge(two, T0 + self.H + 1800, T0 + 2 * self.H)
-        self.assertEqual(verdict, "時間不同", "the schedule says one time, what runs another")
+        self.assertEqual(verdict, "other-time", "the schedule says one time, what runs another")
         self.assertEqual(why.count(":"), 2, "both times printed")
         verdict, why = self.judge(two, T0 + 60, T0 + 2 * self.H)
-        self.assertEqual(verdict, "不相符")
+        self.assertEqual(verdict, "miss")
         self.assertIn("對得上", why)
-        self.assertEqual(self.judge(two, T0 - 5000, T0 + 2 * self.H)[0], "不相符")
+        self.assertEqual(self.judge(two, T0 - 5000, T0 + 2 * self.H)[0], "miss")
 
     def test_the_last_may_still_be_running(self):
         two = [T0, T0 + self.H]
         verdict, why = self.judge(two, T0 + 30, T0 + self.H + 60)
-        self.assertEqual(verdict, "相符")
+        self.assertEqual(verdict, "match")
         self.assertIn("可能還在跑", why)
-        self.assertEqual(self.judge(two, T0 + self.H + 50, T0 + self.H + 60)[0], "相符", "or already done")
-        self.assertEqual(self.judge([T0], T0 - 9000, T0 + 60)[0], "無法判斷")
+        self.assertEqual(self.judge(two, T0 + self.H + 50, T0 + self.H + 60)[0], "match", "or already done")
+        self.assertEqual(self.judge([T0], T0 - 9000, T0 + 60)[0], "unknown")
 
     def test_a_trace_shared_or_written_by_others(self):
         verdict, why = self.judge([T0], T0 + self.H + 10, T0 + 2 * self.H, ours=[T0, T0 + self.H])
-        self.assertEqual(verdict, "無法判斷", "a later item of the same trace covers this one")
+        self.assertEqual(verdict, "unknown", "a later item of the same trace covers this one")
         self.assertIn("較晚的另一項", why)
         verdict, why = self.judge([T0], T0 + self.H + 5, T0 + 2 * self.H, others=[T0 + self.H])
-        self.assertEqual(verdict, "無法判斷")
+        self.assertEqual(verdict, "unknown")
         self.assertIn("輸出寫到同一個檔", why)
 
     def test_what_a_trace_is(self):

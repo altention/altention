@@ -29,6 +29,7 @@ import subprocess
 import time
 
 from . import config, plugin, text
+from altention import text as alt_text
 
 GIT_TIMEOUT = 600     # a clone or fetch of a plugin
 SETUP_TIMEOUT = 900   # one setup item (manager 2026-10-20: 15 minutes)
@@ -76,7 +77,7 @@ def _git(folder, *args, timeout=GIT_TIMEOUT):
                              stderr=subprocess.PIPE, universal_newlines=True, errors="replace",
                              env=_git_env(), preexec_fn=os.setpgrp)
     except OSError as e:
-        return subprocess.CompletedProcess(args, 127, "", "git 跑不起來（%s）" % e)
+        return subprocess.CompletedProcess(args, 127, "", alt_text.t("plugin_update.git_failed_to_start", error=e))
     try:
         out, err = p.communicate(timeout=timeout)
         return subprocess.CompletedProcess(args, p.returncode, out, err)
@@ -86,7 +87,7 @@ def _git(folder, *args, timeout=GIT_TIMEOUT):
             p.communicate(timeout=10)
         except subprocess.TimeoutExpired:
             pass
-        return subprocess.CompletedProcess(args, 124, "", "%d 秒都沒有回應，已中止" % timeout)
+        return subprocess.CompletedProcess(args, 124, "", alt_text.t("plugin_update.git_no_answer", timeout=timeout))
     except BaseException:
         _kill(p)
         raise
@@ -102,7 +103,7 @@ def _said(r):
     the last one."""
     said = [l.strip() for l in ((r.stderr or "").strip() or (r.stdout or "").strip()).splitlines() if l.strip()]
     if not said:
-        return "沒有說明"
+        return alt_text.t("plugin_update.no_details")
     line = next((l for l in said if REASON.search(l)), None) or \
         next((l for l in reversed(said) if l.startswith(("fatal:", "error:"))), None) or said[-1]
     return line[:200]
@@ -156,10 +157,10 @@ def _left(deadline, limit):
 
 def unreachable(source, name=None):
     """The words for a source that did not answer; with `name`, when it has been so since and when it is tried next."""
-    words = "連不上它的來源（%s），這輪先跳過" % source
+    words = alt_text.t("plugin_update.unreachable", source=source)
     st = _reach().get(name) if name else None
     if isinstance(st, dict) and st.get("since"):
-        words += "（從 %s 起連不上，下次 %s 再試）" % (_hm(st["since"]), _hm(st.get("next") or 0))
+        words += alt_text.t("plugin_update.unreachable_since", since=_hm(st["since"]), next=_hm(st.get("next") or 0))
     return words
 
 
@@ -223,8 +224,9 @@ def unreachable_now():
 
 
 NETWORK = re.compile(r"Could not resolve|Connection (timed out|refused|reset)|timed out|too slow|unable to access|"
-                     r"Network is unreachable|No route to host|沒有回應", re.I)  # not "Could not read from remote": a
-# repository that is not there says it too
+                     r"Network is unreachable|No route to host", re.I)  # not "Could not read from remote": a
+# repository that is not there says it too. (Our own timeout, _git()'s, is told by its code 124 alone: its words
+# follow the language, C-117)
 
 
 HTTP_ANSWERED = re.compile(r"returned error: 4\d\d")  # the server answered (401, 403, 404…): not the network
@@ -250,8 +252,8 @@ def ensure(name, entry, root=None, log=None, deadline=None, backoff=False):
     folder = folder_of(name, root)
     if entry.get("local"):
         if not os.path.isdir(folder):
-            return "away", "實例寫 local，這台沒有 %s" % folder, ""
-        return "local", "本地插件 %s" % folder, head(folder) if os.path.isdir(os.path.join(folder, ".git")) else ""
+            return "away", alt_text.t("plugin_update.local_missing", folder=folder), ""
+        return "local", alt_text.t("plugin_update.local_plugin", folder=folder), head(folder) if os.path.isdir(os.path.join(folder, ".git")) else ""
     source, version = entry["source"].strip(), entry["version"].strip()
     if not os.path.lexists(folder):
         os.makedirs(os.path.dirname(folder), exist_ok=True)
@@ -267,7 +269,7 @@ def ensure(name, entry, root=None, log=None, deadline=None, backoff=False):
                 told(r)
                 _reached(name, False)
                 return "failed", unreachable(source, name), ""
-            return "failed", "clone %s 失敗：%s" % (source, _said(r)), ""
+            return "failed", alt_text.t("plugin_update.clone_failed", source=source, said=_said(r)), ""
         _reached(name, True)
         want = _git(tmp, "rev-parse", "-q", "--verify", "%s^{commit}" % version, timeout=30).stdout.strip()
         r = _git(tmp, "checkout", "-q", "--detach", want) if want else None
@@ -275,18 +277,17 @@ def ensure(name, entry, root=None, log=None, deadline=None, backoff=False):
             if r is not None:
                 told(r)
             shutil.rmtree(tmp, ignore_errors=True)
-            return "failed", "%s 裡找不到 %s" % (source, version) if r is None else "%s 換到 %s 失敗（git 的原文在 log）" % (
-                source, version), ""
+            return "failed", alt_text.t("plugin_update.version_not_found", source=source, version=version) if r is None else alt_text.t("plugin_update.clone_checkout_failed", source=source, version=version), ""
         os.rename(tmp, folder)
-        return "made", "clone 了 %s，在 %s" % (source, version), head(folder)
+        return "made", alt_text.t("plugin_update.cloned", source=source, version=version), head(folder)
     if not os.path.isdir(os.path.join(folder, ".git")):
-        return "kept", "%s 已經有東西，但不是 git repo：沒有動（不要的話移走，例如 mv %s %s.mine）" % (folder, folder, folder), ""
+        return "kept", alt_text.t("plugin_update.folder_not_git", folder=folder), ""
     origin = _git(folder, "remote", "get-url", "origin", timeout=30).stdout.strip()
     if origin != source:
-        return "kept", "%s 的 origin 是 %s，不是實例寫的 %s：沒有動" % (folder, origin or "（沒有）", source), head(folder)
+        return "kept", alt_text.t("plugin_update.other_origin", folder=folder, origin=origin or alt_text.t("plugin_update.none"), source=source), head(folder)
     edits = _git(folder, "status", "--porcelain", "--untracked-files=no", timeout=60)
     if edits.returncode != 0 or edits.stdout.strip():
-        return "kept", "%s 有還沒 commit 的修改：沒有換版本，修改都還在" % folder, head(folder)
+        return "kept", alt_text.t("plugin_update.uncommitted", folder=folder), head(folder)
     want = _git(folder, "rev-parse", "-q", "--verify", "%s^{commit}" % version, timeout=30).stdout.strip()
     if not want:
         limit = _left(deadline, GIT_TIMEOUT)
@@ -301,19 +302,18 @@ def ensure(name, entry, root=None, log=None, deadline=None, backoff=False):
             _reached(name, True)
         want = _git(folder, "rev-parse", "-q", "--verify", "%s^{commit}" % version, timeout=30).stdout.strip()
     if not want:
-        return "failed", "%s 裡找不到 %s（fetch 過了）" % (source, version), head(folder)
+        return "failed", alt_text.t("plugin_update.version_not_found_fetched", source=source, version=version), head(folder)
     now = head(folder)
     if now == want:
-        return "same", "在 %s" % version, now
+        return "same", alt_text.t("plugin_update.at_version", version=version), now
     loose = in_the_way(folder, now, want)
     if loose:
-        return "kept", "%s 裡有你自己的檔（沒追蹤或被忽略）跟 %s 要加的檔同名：%s；沒有換版本，檔都還在（改名或移走再重跑）" % (
-            folder, version, "、".join(loose[:10])), now
+        return "kept", alt_text.t("plugin_update.files_in_way", folder=folder, version=version, files=alt_text.t("plugin_update.items_sep").join(loose[:10])), now
     r = _git(folder, "checkout", "-q", "--detach", want)
     if r.returncode != 0:
         told(r)
-        return "failed", "換到 %s 失敗（git 的原文在 log）" % version, head(folder)
-    return "moved", "從 %s 換到 %s" % (now[:12] or "（不明）", version), want
+        return "failed", alt_text.t("plugin_update.checkout_failed", version=version), head(folder)
+    return "moved", alt_text.t("plugin_update.switched", was=now[:12] or alt_text.t("plugin_update.unknown"), version=version), want
 
 
 def _read_state(name):
@@ -361,7 +361,7 @@ def _run(cmd, folder, timeout):
         except subprocess.TimeoutExpired:  # one that left the group (setsid) still holds the pipe: not waited for
             p.stdout.close()
             out = ""
-        return 124, (out or "") + "\n（%d 秒沒有結束，已中止）" % timeout, True
+        return 124, (out or "") + alt_text.t("plugin_update.run_timeout", timeout=timeout), True
     except BaseException:  # KeyboardInterrupt, SystemExit: no setup item left running behind
         _kill(p)
         raise
@@ -403,13 +403,13 @@ def run_setup(name, folder, d, version, settings=None, log=None, deadline=None, 
             out.append((n, "record", item.get("today") or ""))
             continue
         if item.get("lazy") and only is None:
-            out.append((n, "lazy", "用到時再裝"))
+            out.append((n, "lazy", alt_text.t("plugin_update.lazy")))
             continue
         if n in gates:  # C-77 G5: waits for a guide[] step; nothing written, so it runs once the gate opens
             out.append((n, "gated", _gated_words(gates[n])))
             continue
         if held is not None:
-            out.append((n, "blocked", "前一項 %s 沒過，沒跑" % held))
+            out.append((n, "blocked", alt_text.t("plugin_update.blocked", held=held)))
             continue
         bad = "optional-failed" if item.get("optional") else "failed"
         try:
@@ -421,17 +421,17 @@ def run_setup(name, folder, d, version, settings=None, log=None, deadline=None, 
         before = done.get(n) if isinstance(done.get(n), dict) else {}
         same = before.get("run") == cmd and before.get("version") == version
         if only is None and same and before.get("ok"):
-            out.append((n, "same", "%s 跑過了" % (version[:12] or "這個指令")))
+            out.append((n, "same", alt_text.t("plugin_update.ran_before", what=version[:12] or alt_text.t("plugin_update.this_command"))))
             continue
         if only is None and same and not before.get("ok") and int(before.get("fails") or 0) >= GIVE_UP:
-            out.append((n, "stuck", "失敗 %d 次，不再自動重跑；手動跑：%s" % (int(before["fails"]), manual(name, n))))
+            out.append((n, "stuck", alt_text.t("plugin_update.stuck", fails=int(before["fails"]), command=manual(name, n))))
             held = None if item.get("optional") else n
             continue
         limit = SETUP_TIMEOUT
         if deadline is not None:
             left = int(deadline - time.time())
             if left < LAST_START:
-                out.append((n, "later", "下次再裝"))
+                out.append((n, "later", alt_text.t("plugin_update.later")))
                 continue
             limit = min(SETUP_TIMEOUT, left)
         if log:
@@ -441,8 +441,8 @@ def run_setup(name, folder, d, version, settings=None, log=None, deadline=None, 
         if killed and limit < SETUP_TIMEOUT // 2 and not was_first:  # cut short by the step's time: not its fault
             if log:
                 log(text)
-                log("== %s/setup %s: 這一步的時間到了，下次再跑" % (name, n))
-            out.append((n, "later", "時間到了，下次再裝"))
+                log(alt_text.t("plugin_update.log_step_time_up", name=name, item=n))
+            out.append((n, "later", alt_text.t("plugin_update.time_up")))
             continue
         if log:
             log(text)
@@ -453,12 +453,12 @@ def run_setup(name, folder, d, version, settings=None, log=None, deadline=None, 
         state["setup"] = done
         _write_state(name, state)
         if ok:
-            out.append((n, "ran", "跑好了"))
+            out.append((n, "ran", alt_text.t("plugin_update.ran")))
             continue
         tail = [x.strip() for x in text.splitlines() if x.strip()][-2:]
-        words = "結束碼 %s：%s" % (rc, " / ".join(x[:120] for x in tail) or "沒有輸出")
+        words = alt_text.t("plugin_update.exit_code", rc=rc, output=" / ".join(x[:120] for x in tail) or alt_text.t("plugin_update.no_output"))
         if fails >= GIVE_UP:
-            words += "；失敗 %d 次了，之後不再自動重跑，手動跑：%s" % (fails, manual(name, n))
+            words += alt_text.t("plugin_update.now_stuck", fails=fails, command=manual(name, n))
         out.append((n, bad, words))
         held = None if item.get("optional") else n
     return out
@@ -478,7 +478,7 @@ def stuck(name, folder, d, version, settings=None):
         except plugin.PluginError:
             continue
         if before.get("run") == cmd and before.get("version") == version and int(before.get("fails") or 0) >= GIVE_UP:
-            out.append((n, "%s 的安裝步驟 %s 失敗 %d 次，不再自動重跑；手動跑：%s" % (name, n, int(before["fails"]), manual(name, n))))
+            out.append((n, alt_text.t("plugin_update.stuck_item", name=name, item=n, fails=int(before["fails"]), command=manual(name, n))))
     return out
 
 
@@ -607,7 +607,7 @@ def _load_at_newer(repo, tag):
     """_load_at's (dict or None, why) and whether it is written for a newer engine (plugin.NewerEngine)."""
     found = _show(repo, tag, "plugin.json")
     if found is None:
-        return None, "%s 沒有 plugin.json" % tag, False
+        return None, alt_text.t("plugin_update.no_plugin_json", tag=tag), False
     try:
         return plugin.check(json.loads(found), "%s:plugin.json" % tag), None, False
     except plugin.NewerEngine as e:
@@ -620,12 +620,12 @@ def _when_words(w):
     if not isinstance(w, dict):
         return str(w)
     if "every" in w:
-        return "每 %s" % w["every"]
+        return alt_text.t("plugin_update.every", every=w["every"])
     if "at" in w:
         days = w.get("days", "daily")
-        return "%s %s" % ("每天" if days in ("daily", None) else "每週 " + ",".join(days), w["at"])
+        return "%s %s" % (alt_text.t("plugin_update.daily") if days in ("daily", None) else alt_text.t("plugin_update.weekly") + ",".join(days), w["at"])
     if "once" in w:
-        return "%s 一次" % w["once"]
+        return alt_text.t("plugin_update.once", once=w["once"])
     return json.dumps(w, ensure_ascii=False)
 
 
@@ -638,36 +638,36 @@ def added(old, new):
     out = []
     r, o = new.get("rewrite"), old.get("rewrite")
     if isinstance(r, dict) and (not isinstance(o, dict) or o.get("command") != r.get("command")):
-        out.append("%s改寫回覆：%s（每一則 Claude 的回覆貼出前都先交給它，它會看到你的對話內容）" % (
-            "新的" if not isinstance(o, dict) else "改了的", r.get("command")))
+        # (its command not shown: {python} "{plugin}/…" "{out}" are filled in only when it runs; v0.8.0 ja review B37)
+        out.append(alt_text.t("plugin_update.rewrite", state=alt_text.t("plugin_update.state_new") if not isinstance(o, dict) else alt_text.t("plugin_update.state_changed")))
     olds = set(s.get("name") for s in old.get("skills", []))
     for s in new.get("skills", []):
         if s.get("name") not in olds:
-            out.append("所有 Claude 都會讀到它的 skill：%s" % s.get("name"))
+            out.append(alt_text.t("plugin_update.skill", skill=s.get("name")))
     olds = set((h.get("event"), h.get("matcher"), h.get("command")) for h in old.get("hooks", []))
     for h in new.get("hooks", []):
         if (h.get("event"), h.get("matcher"), h.get("command")) not in olds:
-            out.append("新的 hook：%s%s（它會看到你所有 Claude 對話的內容）" % (h.get("event"), "（%s）" % h["matcher"] if h.get("matcher") else ""))
+            out.append(alt_text.t("plugin_update.hook", event=h.get("event"), matcher=alt_text.t("plugin_update.matcher", matcher=h["matcher"]) if h.get("matcher") else ""))
     olds = dict((s.get("name"), s) for s in old.get("schedules", []))
     for s in new.get("schedules", []):
         o = olds.get(s.get("name"))
         if o is None or o.get("do") != s.get("do"):
-            out.append("%s %s：%s" % ("新的排程" if o is None else "改了要做的事的排程", s.get("name"), _when_words(s.get("when"))))
+            out.append(alt_text.t("plugin_update.named_line", what=alt_text.t("plugin_update.schedule_new") if o is None else alt_text.t("plugin_update.schedule_changed"), name=s.get("name"), detail=_when_words(s.get("when"))))
     olds = dict((s.get("name"), s.get("run")) for s in old.get("setup", []))
     for s in new.get("setup", []):
         if s.get("run") is not None and olds.get(s.get("name")) != s.get("run"):
-            out.append("%s %s：%s" % ("新的安裝指令" if s.get("name") not in olds else "改了的安裝指令", s.get("name"), s.get("run")))
+            out.append(alt_text.t("plugin_update.setup_line", what=alt_text.t("plugin_update.setup_new") if s.get("name") not in olds else alt_text.t("plugin_update.setup_changed"), name=s.get("name")))  # (by its name: the command, too, is filled in only when it runs)
     olds = dict((d.get("name"), d) for d in old.get("data", []))
     for d in new.get("data", []):
         o = olds.get(d.get("name"))
         if o is None:
-            out.append("新的資料 %s：%s%s" % (d.get("name"), d.get("path"), "（private）" if d.get("private") else ""))
+            out.append(alt_text.t("plugin_update.data_new", name=d.get("name"), path=d.get("path"), private=alt_text.t("plugin_update.private_mark") if d.get("private") else ""))
         elif bool(o.get("private")) != bool(d.get("private")):
-            out.append("資料 %s 改成%s" % (d.get("name"), "private" if d.get("private") else "不是 private"))
+            out.append(alt_text.t("plugin_update.data_changed", name=d.get("name"), privacy="private" if d.get("private") else alt_text.t("plugin_update.not_private")))
     olds = set(c.get("name") for c in old.get("channels", []))
     for c in new.get("channels", []):
         if c.get("name") not in olds:
-            out.append("新的頻道 #%s" % c.get("name"))
+            out.append(alt_text.t("plugin_update.channel_new", channel=c.get("name")))
     out += asks_more(old, new)
     return out
 
@@ -680,17 +680,18 @@ def asks_more(old, new):
     olds = dict((n.get("name"), n) for n in old.get("needs", []))
     for n in new.get("needs", []):
         if n.get("install") and (n.get("name") not in olds or olds[n.get("name")].get("install") != n.get("install")):
-            out.append(text.t("plugin_update.more_tool", name=n.get("name"), size="（%s）" % n["size"] if n.get("size") else ""))
+            out.append(text.t("plugin_update.more_tool_optional" if n.get("optional") is True else "plugin_update.more_tool", name=n.get("name"), size=alt_text.t("plugin_update.size", size=plugin.words(new, "needs.%s.size" % n.get("name")) or n["size"]) if n.get("size") else ""))
     olds = dict((g.get("id"), g) for g in old.get("guide", []))
     for g in new.get("guide", []):
         if g.get("id") not in olds:
-            out.append(text.t("plugin_update.more_step", title=g.get("title")))
+            out.append(text.t("plugin_update.more_step", title=plugin.words(new, "guide.%s.title" % g.get("id")) or g.get("title")))
         elif g.get("run") and olds[g.get("id")].get("run") != g.get("run"):
-            out.append(text.t("plugin_update.more_run", title=g.get("title"), run=g.get("run")))
+            out.append(text.t("plugin_update.more_run", title=plugin.words(new, "guide.%s.title" % g.get("id")) or g.get("title"),
+                              run=g.get("run")))
     olds = set(s.get("name") for s in old.get("secrets", []))
     for s in new.get("secrets", []):
         if s.get("name") not in olds:
-            out.append(text.t("plugin_update.more_secret", name=s.get("label") or s.get("name")))
+            out.append(text.t("plugin_update.more_secret", name=plugin.words(new, "secrets.%s.label" % s.get("name")) or s.get("name")))
     return out
 
 
@@ -699,11 +700,11 @@ def watchers(old, new):
     asked about once more on its own (decision 4), never taken with the other 「多了」 lines alone."""
     old = old or {}
     olds = set((h.get("event"), h.get("matcher"), h.get("command")) for h in old.get("hooks", []))
-    out = ["hook %s%s" % (h.get("event"), "（%s）" % h["matcher"] if h.get("matcher") else "") for h in new.get("hooks", [])
+    out = ["hook %s%s" % (h.get("event"), alt_text.t("plugin_update.matcher", matcher=h["matcher"]) if h.get("matcher") else "") for h in new.get("hooks", [])
            if (h.get("event"), h.get("matcher"), h.get("command")) not in olds]
     r, o = new.get("rewrite"), old.get("rewrite")
     if isinstance(r, dict) and (not isinstance(o, dict) or o.get("command") != r.get("command")):
-        out.append("改寫回覆")
+        out.append(alt_text.t("plugin_update.rewrite_short"))
     return out
 
 
@@ -730,23 +731,23 @@ def check(p, tag, engine_version=None, root=None, pinned=False):
     folder = folder_of(p["name"], root)
     found, why = [], {}
     if _git(repo, "rev-parse", "-q", "--verify", "%s^{commit}" % tag, timeout=30).returncode != 0:
-        return {"kind": "unreachable", "kinds": ["unreachable"], "why": "拿不到 %s 的 %s" % (p["name"], tag), "added": []}
+        return {"kind": "unreachable", "kinds": ["unreachable"], "why": alt_text.t("plugin_update.tag_unreachable", name=p["name"], tag=tag), "added": []}
     new, bad, newer = _load_at_newer(repo, tag)
     if newer:  # written for a newer engine: the card's "update the engine" kind, not unreadable
         kind = "pinned" if pinned else "engine"
         return {"kind": kind, "kinds": [kind], "why": text.t("plugin_update.newer_engine", plugin=p["name"], tag=tag),
                 "added": []}
     if new is None:
-        return {"kind": "broken", "kinds": ["broken"], "why": "%s 的 %s 讀不懂：%s" % (p["name"], tag, bad), "added": []}
+        return {"kind": "broken", "kinds": ["broken"], "why": alt_text.t("plugin_update.tag_unreadable", name=p["name"], tag=tag, bad=bad), "added": []}
     if os.path.lexists(folder) and not own:
         found.append("origin")
-        why["origin"] = "%s 不是從 %s 來的（origin 不同，或不是 git）：不動它" % (folder, p["source"])
+        why["origin"] = alt_text.t("plugin_update.not_from_source", folder=folder, source=p["source"])
     if own:
         edits = _git(folder, "status", "--porcelain", "--untracked-files=no", timeout=60)
         loose = in_the_way(folder, "HEAD", tag)
         if edits.returncode != 0 or edits.stdout.strip() or loose:
             found.append("edits")
-            why["edits"] = "%s 裡有你自己的修改%s" % (folder, "，或跟 %s 要加的檔同名的檔（%s）" % (tag, "、".join(loose[:5])) if loose else "")
+            why["edits"] = alt_text.t("plugin_update.own_edits", folder=folder, files=alt_text.t("plugin_update.own_files", tag=tag, files=alt_text.t("plugin_update.items_sep").join(loose[:5])) if loose else "")
     problem = None
     if new.get("uses"):
         try:
@@ -759,21 +760,20 @@ def check(p, tag, engine_version=None, root=None, pinned=False):
     if not _engine_ok(new.get("engine"), engine_version):
         if not pinned:
             found.append("engine")
-            why["engine"] = "%s 的 %s 要引擎 %s，這一輪換完是 %s" % (p["name"], tag, new.get("engine"), engine_version)
+            why["engine"] = alt_text.t("plugin_update.needs_engine", name=p["name"], tag=tag, engine=new.get("engine"), engine_version=engine_version)
         elif not new.get("uses") or problem:  # (a pinned engine: "uses" met is enough, E3)
             found.append("pinned")
-            why["pinned"] = "%s 的 %s 要引擎 %s，這台的引擎停在固定的版本 %s%s" % (
-                p["name"], tag, new.get("engine"), engine_version, "，新版也沒寫 uses" if not new.get("uses") else "")
+            why["pinned"] = alt_text.t("plugin_update.needs_engine_pinned", name=p["name"], tag=tag, engine=new.get("engine"), engine_version=engine_version, no_uses=alt_text.t("plugin_update.no_uses") if not new.get("uses") else "")
     if new.get("test") and "origin" not in found:
         ok, said = _test_at(repo, tag, new["test"])
         if not ok:
             found.append("test")
-            why["test"] = "%s 的 %s 測試沒過：%s" % (p["name"], tag, said)
+            why["test"] = alt_text.t("plugin_update.test_failed", name=p["name"], tag=tag, said=said)
     old, _ = _load_at(repo, p["version"])
     more = added(old, new)
     if more:
         found.append("perms")
-        why["perms"] = "%s 的 %s 會在這台多做：%s" % (p["name"], tag, "；".join(more))
+        why["perms"] = alt_text.t("plugin_update.does_more", name=p["name"], tag=tag, more=alt_text.t("plugin_update.clause_sep").join(more))
     kinds = [k for k in KINDS if k in found] or ["clean"]
     return {"kind": kinds[0], "kinds": kinds, "why": why.get(kinds[0], ""), "added": more,
             "watchers": watchers(old, new) if more else []}
@@ -786,16 +786,16 @@ def _test_at(repo, tag, test):
     try:
         arch = subprocess.run(["git", "-C", repo, "archive", tag], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
         if arch.returncode != 0:
-            return False, "拿不出 %s 的檔案" % tag
+            return False, alt_text.t("plugin_update.archive_failed", tag=tag)
         if subprocess.run(["tar", "-x", "-C", tmp], input=arch.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
-            return False, "解不開 %s 的檔案" % tag
+            return False, alt_text.t("plugin_update.unpack_failed", tag=tag)
         try:
             cmd = plugin.expand(test, tmp)
         except plugin.PluginError as e:
             return False, str(e)
         rc, text, _ = _run(cmd, tmp, TEST_TIMEOUT)
         tail = [x.strip() for x in text.splitlines() if x.strip()][-2:]
-        return rc == 0, "結束碼 %s：%s" % (rc, " / ".join(x[:120] for x in tail) or "沒有輸出")
+        return rc == 0, alt_text.t("plugin_update.exit_code", rc=rc, output=" / ".join(x[:120] for x in tail) or alt_text.t("plugin_update.no_output"))
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, str(e)
     finally:
@@ -861,7 +861,7 @@ def switch(p, tag, settings=None, log=None, root=None, deadline=None, backoff=Fa
     except (OSError, ValueError, plugin.PluginError) as e:
         d, bad = None, str(e)
     if d is None:
-        ran, failed = [], ["plugin.json：%s" % bad]
+        ran, failed = [], [alt_text.t("plugin_update.plugin_json_bad", bad=bad)]
     else:
         if any(g.get("gate") for g in d.get("guide", [])):  # C-77 G5 (support-2): the gates of this version, here,
             from . import plugin_steps  # before its setup runs (a machine that only follows has made no plan yet)
@@ -870,20 +870,19 @@ def switch(p, tag, settings=None, log=None, root=None, deadline=None, backoff=Fa
                 plugin_steps.plan(p["name"], folder, d, settings, min(limit, deadline) if deadline else limit)
             except Exception as e:  # support-2 of 6ede371: no plan is no gate (as an unreadable gate file); the
                 if log:  # folder is at the new version already, so its setup goes on rather than stopping here
-                    log("== %s: 算不出計畫（%s: %s），這次照沒有 gate 跑" % (p["name"], type(e).__name__, e))
+                    log(alt_text.t("plugin_update.log_no_plan", name=p["name"], error_type=type(e).__name__, error=e))
         ran = run_setup(p["name"], folder, d, version, settings, log, deadline)
-        failed = ["%s（%s）" % (i, t) for i, s, t in ran if s in ("failed", "stuck")]
+        failed = [alt_text.t("plugin_update.item_words", item=i, words=t) for i, s, t in ran if s in ("failed", "stuck")]
     if failed:
         if before:
             _git(folder, "checkout", "-q", "--detach", before)
         done = [i for i, s, _ in ran if s == "ran"]
-        return False, "%s 換到 %s 沒成功：%s；已經放回原來的版本%s" % (
-            p["name"], tag, "；".join(failed), "（安裝步驟 %s 已經跑過，退不回來）" % "、".join(done) if done else "")
+        return False, alt_text.t("plugin_update.switch_failed", name=p["name"], tag=tag, failed=alt_text.t("plugin_update.clause_sep").join(failed), done=alt_text.t("plugin_update.setup_done_kept", items=alt_text.t("plugin_update.items_sep").join(done)) if done else "")
     plugin.link_skills(None, add_only=True)
     later = [i for i, s, _ in ran if s == "later"] if d is not None else []
     gated = [(i, w) for i, s, w in ran if s == "gated"] if d is not None else []  # C-77 G5: said, as later is
-    return True, words + ("；%s 下次再裝" % "、".join(later) if later else "") + (
-        "；%s" % "；".join("%s %s" % (i, w) for i, w in gated) if gated else "")
+    return True, words + (alt_text.t("plugin_update.later_items", items=alt_text.t("plugin_update.items_sep").join(later)) if later else "") + (
+        alt_text.t("plugin_update.then_gated", gated=alt_text.t("plugin_update.clause_sep").join("%s %s" % (i, w) for i, w in gated)) if gated else "")
 
 
 def follow(settings=None, log=None, root=None, deadline=None, names=None, backoff=False):
@@ -919,7 +918,7 @@ def declare(name, source, version):
     from . import sync
     inst = config.instance_dir()
     if not inst:
-        return False, "這台沒有實例"
+        return False, alt_text.t("plugin_update.no_instance")
     repo = sync.Repo(inst)
     path = os.path.join(inst, "plugins.json")
     try:
@@ -927,12 +926,12 @@ def declare(name, source, version):
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
             if not isinstance(d, dict):
-                return False, "實例的 plugins.json 不是物件"
+                return False, alt_text.t("plugin_update.plugins_json_not_object")
             block = d.setdefault("plugins", {})
             if not isinstance(block, dict):
-                return False, "實例的 plugins.json 的 plugins 不是物件"
+                return False, alt_text.t("plugin_update.plugins_block_not_object")
             if name in block:
-                return False, "實例已經寫了插件 %s（%s）：不改它" % (name, json.dumps(block[name], ensure_ascii=False)[:120])
+                return False, alt_text.t("plugin_update.already_declared", name=name, entry=json.dumps(block[name], ensure_ascii=False)[:120])
             block[name] = {"source": source, "version": version}
             with open(path + ".tmp", "w", encoding="utf-8") as f:
                 f.write(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
@@ -943,10 +942,10 @@ def declare(name, source, version):
             r = repo.git(*(who + ["commit", "-q", "-m", "plugins: add %s %s" % (name, version), "--", "plugins.json"]),
                          timeout=60)
             if r.returncode != 0:
-                return False, "實例 commit 失敗：%s" % ((r.stderr or r.stdout).strip().splitlines() or [""])[-1][:200]
+                return False, alt_text.t("plugin_update.commit_failed", said=((r.stderr or r.stdout).strip().splitlines() or [""])[-1][:200])
             return True, ""
     except (OSError, ValueError, sync.Busy) as e:
-        return False, "實例改不了：%s" % e
+        return False, alt_text.t("plugin_update.instance_unwritable", error=e)
 
 
 def set_versions(versions, message=None):
@@ -955,7 +954,7 @@ def set_versions(versions, message=None):
     from . import sync
     inst = config.instance_dir()
     if not inst:
-        return False, "這台沒有實例"
+        return False, alt_text.t("plugin_update.no_instance")
     repo = sync.Repo(inst)
     path = os.path.join(inst, "plugins.json")
     try:
@@ -964,10 +963,10 @@ def set_versions(versions, message=None):
                 d = json.load(f)
             block = d.get("plugins") if isinstance(d, dict) else None
             if not isinstance(block, dict):
-                return False, "實例的 plugins.json 沒有 plugins 這一項"
+                return False, alt_text.t("plugin_update.no_plugins_block")
             for name, tag in sorted(versions.items()):
                 if not isinstance(block.get(name), dict) or "source" not in block[name]:
-                    return False, "實例沒有用 source 寫的插件 %s" % name
+                    return False, alt_text.t("plugin_update.not_declared", name=name)
                 block[name]["version"] = tag
             with open(path + ".tmp", "w", encoding="utf-8") as f:
                 f.write(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
@@ -977,10 +976,10 @@ def set_versions(versions, message=None):
                 return True, ""
             who = [] if repo.git("config", "user.email", timeout=20).stdout.strip() else \
                 ["-c", "user.name=altention", "-c", "user.email=altention@localhost"]  # as setup.py's commit()
-            r = repo.git(*(who + ["commit", "-q", "-m", message or "plugins: %s" % "、".join(
+            r = repo.git(*(who + ["commit", "-q", "-m", message or "plugins: %s" % alt_text.t("plugin_update.items_sep").join(
                 "%s %s" % (n, t) for n, t in sorted(versions.items())), "--", "plugins.json"]), timeout=60)
             if r.returncode != 0:
-                return False, "實例 commit 失敗：%s" % ((r.stderr or r.stdout).strip().splitlines() or [""])[-1][:200]
+                return False, alt_text.t("plugin_update.commit_failed", said=((r.stderr or r.stdout).strip().splitlines() or [""])[-1][:200])
             return True, ""
     except (OSError, ValueError, sync.Busy) as e:
-        return False, "實例改不了：%s" % e
+        return False, alt_text.t("plugin_update.instance_unwritable", error=e)

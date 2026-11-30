@@ -1,0 +1,6 @@
+{
+ "links.foreign": "{name} をスキップ：{path} は別のプログラムのリンクです（→ {points}）。altention を使ってください",
+ "links.not_link": "{name} をスキップ：{path} はすでにあり、リンクではありません。手動で対処してください",
+ "links.alt_taken": "alt をスキップ：このマシンにはすでに別の alt があります（{path}）。altention を使ってください",
+ "links.failed": "{name} をスキップ：作成できませんでした（{e}）。ほかは通常どおり続けます"
+}

@@ -1,0 +1,20 @@
+{
+ "card.button_dict": "ボタンはdictにしてください：{b!r}",
+ "card.button_id": "ボタンのidは英数字と.-_のみ、最大20文字です：{id!r}",
+ "card.button_label": "ボタン{id}のlabelには文字が必要です（最大{label_max:d}文字）",
+ "card.button_style": "ボタン{id}のstyleは{styles}のどれかです",
+ "card.button_action": "ボタン{id}のactionは{actions}のどれかです",
+ "card.update_go_arg": "update_goのargはバージョン（vX.Y.Z）にしてください：{arg!r}",
+ "card.ask_claude_arg": "ask_claudeのargには文字が必要です",
+ "card.card_id": "card_idは英数字と.-_のみ、最大40文字です：{card_id!r}",
+ "card.no_text": "カードには内容が必要です",
+ "card.text_str": "textは文字列にしてください",
+ "card.cut": "\n…（長すぎるため以降を省略）",
+ "card.buttons_max": "ボタンは最大{buttons_max:d}個です",
+ "card.button_id_twice": "ボタンのidが重複しています",
+ "card.details": "detailsは文字列にしてください（最大{details_max:d}文字）",
+ "card.from_name": "{host}のaltention update",
+ "card.not_sent": "送信できません：{name}: {e}",
+ "card.not_sent_said": "送信できません：{said}",
+ "card.exit_code": "終了コード{code:d}"
+}

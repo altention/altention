@@ -1,0 +1,4 @@
+{
+ "reconcile.name_pane": "{name} ({pane})",
+ "reconcile.untagged": "{channel} ({host} · {id})"
+}

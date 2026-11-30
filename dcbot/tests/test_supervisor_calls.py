@@ -35,7 +35,7 @@ class NothingCalledBot(unittest.TestCase):
         import sys as sys_
         before = {k: v for k, v in sys_.modules.items() if k == "bot" or k.startswith("bot.")}
         sup = load()
-        self.assertEqual(sup.said_words("restarting", "default"), "🛠️ 機器人一直重啟，沒辦法上線")
+        self.assertEqual(sup.said_words("restarting"), "🛠️ 機器人一直重啟，沒辦法上線")
         self.assertTrue(sup.bot_module("envfile").__file__.startswith(HERE), "this checkout's own")
         after = {k: v for k, v in sys_.modules.items() if k == "bot" or k.startswith("bot.")}
         self.assertEqual(after, before)
@@ -83,8 +83,13 @@ class RestartLoop(unittest.TestCase):
         self.assertEqual(self.sent, [], "never three within the window")
 
     def test_what_the_words_are_when_the_bots_words_cannot_be_read(self):
+        """The engine's table of the bot's lines (i18n rest2: no default in the code), and without the engine's
+        code too (the table read straight, English first)."""
         with mock.patch.object(self.sup, "bot_module", side_effect=ImportError("a broken bot/")):
-            self.assertEqual(self.sup.said_words("restarting", "🛠️ default {x}", x=1), "🛠️ default 1")
+            self.assertEqual(self.sup.said_words("restarting_where", machine="lap", path="/p"), "原因在 lap 的 /p")
+            with mock.patch.dict(sys.modules, {"altention.text": None}):
+                self.assertEqual(self.sup.said_words("restarting_where", machine="lap", path="/p"),
+                                 "The reason is in /p on lap")
 
 
 class Ping(unittest.TestCase):

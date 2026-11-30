@@ -31,6 +31,7 @@ plugin.json 寫上插件用到的介面和版本：
 - `rewrite`：plugin.json 的 `rewrite`，機器人把回覆交給插件改寫，輸入輸出見 `docs/plugins/discord.md`。
 - `activity.pages`：plugin.json 的 `activity.pages`，和打開頁面時機器人寫給插件的東西。現在是 v2（也接受 v1）：v2 加了頁面的 `opens_files`、`file_button`（貼檔案時附的按鈕，見 `docs/plugins/plugin-json.md`）；寫 1 的插件照常能用，只是不出這些按鈕。
 - `plugin.format`：plugin.json 本身的格式。現在是 v5（也接受 v1 到 v4），v2 到 v4 是 v0.6.0 加的、v5 是 v0.7.2 加的：v2：`uses` 的一項可以寫成選用的 `{"v": 1, "optional": true}`，插件執行時用 `altention plugins uses <插件> --json` 查哪些能用；v3：步驟的 `on` 可以寫 `standby`；v4：`"machines": "one"` 的插件可以寫 `"standby": true`；v5：`channels[]` 裡 `kind: "claude"` 的頻道可以寫 `folder`、`folder_setting`（見 `docs/plugins/plugin-json.md`）。用到哪一版的寫法，`uses` 就寫那一版，例如 `"plugin.format": 4`；舊引擎沒有那一版時，整個插件會停住並說明要更新引擎。
+- `text`（v0.8.0 C-117）：插件的字跟著安裝的語言換。`altention language` 印出這個安裝的語言（`zh-TW`、`en`、`ja`；沒設定或不認得的值是 `zh-TW`）。Python 插件用 `from altention import text`、`T = text.for_plugin("<插件名>")`，再用 `T.t("key", 欄位=…)`、`T.tn("key", n)`（`key.one`／`key.other`，zh-TW 和 ja 只寫 `.other`）、`T.items([…])`。字放在 `<插件資料夾>/locale/<語言>.json`，扁平的 `{key: 字}`。找字的順序：安裝的語言 → en → plugin.json 的 `language` → key 本身。**插件至少要有自己 `language` 的那一份 locale**，其他語言缺的會退回去。兩個都是呼叫的當下讀設定，換語言馬上生效；沒有環境變數。用到哪一個，`uses` 要寫 `"text": 1`（check-plugin 看得出來）。plugin.json 本身的字用 `language` 和 `i18n`，見 plugin-json.md。引擎的 usage 插件就是這樣寫的（`usage/spend.py`、`usage/locale/`）。
 - `tokens`：plugin.json 裡的代換符號 `{engine}` `{plugin}` `{python}` `{claude}` `{instance}` `{data}` `{root}` `{setting:…}`，以及機器人起的 Claude 拿到的 `$DCBOT_CHANNEL`。v2 起 `needs[].install` 也會展開。
 
 引擎裡的檔，只有這幾個可以用路徑叫：
@@ -79,7 +80,7 @@ skill 也一樣：插件的 skill 叫 Claude 做事時，也只叫上面能用�
   - 用到 `dcbot/` 底下沒列在 interfaces.json 的檔；
   - import 了 `altention` 裡沒列的模組；
   - 用到某個介面，`uses` 卻沒寫（會說要加哪一項）；
-    - 從插件自己寫的內容推得出來的也算：plugin.json 有 `rewrite` 或 `activity.pages`；plugin.json 用了 `{…}` 代換符號，或任何檔、skill 裡有 `$DCBOT_CHANNEL`（要寫 `tokens`）；程式、腳本或 skill 裡有 `altention dc post`、`notify`、`read`（要寫對應的 `dc.*`）。
+    - 從插件自己寫的內容推得出來的也算：plugin.json 有 `rewrite` 或 `activity.pages`；plugin.json 用了 `{…}` 代換符號，或任何檔、skill 裡有 `$DCBOT_CHANNEL`（要寫 `tokens`）；程式、腳本或 skill 裡有 `altention dc post`、`notify`、`read`（要寫對應的 `dc.*`）；有 `altention language`，或 import `altention.text`（要寫 `text`）。
   - `uses` 在這版引擎對不上。
 - **提醒**（不拒絕）：
   - 過渡介面；

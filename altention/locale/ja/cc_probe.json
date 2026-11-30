@@ -1,0 +1,22 @@
+{
+ "cc_probe.launch_note": "これはaltentionボットの自動チェックで、ユーザーの会話ではありません。",
+ "cc_probe.no_window": "tmuxがウィンドウを開けませんでした",
+ "cc_probe.ended": "Claude Codeが開いてすぐに終了しました（{how}）",
+ "cc_probe.no_box_timeout": "{start_secs:d}秒待ちましたが、画面に入力欄が出ませんでした",
+ "cc_probe.ask_remember": "[altentionのプローブ、無視して構いません] okとだけ返し、この言葉を覚えてください：{word}",
+ "cc_probe.no_session": "直前の会話のIDがわかりません",
+ "cc_probe.on_resume": "直前の会話を再開したとき：{why}",
+ "cc_probe.ask_word": "[altentionのプローブ、無視して構いません] さっき覚えるように言われた言葉は何ですか？その言葉だけを返してください。",
+ "cc_probe.ask_ok": "[altentionのプローブ、無視して構いません] okとだけ返してください",
+ "cc_probe.reply_timeout": "{reply_secs:d}秒待っても返事がありません",
+ "cc_probe.cannot_run": "実行できません（{error}）",
+ "cc_probe.no_result": "結果がありません（終了コード {returncode}）",
+ "cc_probe.no_output": "出力がありません（終了コード {returncode}）",
+ "cc_probe.end_status": "終了コード {status}",
+ "cc_probe.end_signal": "シグナル {signal}",
+ "cc_probe.end_unknown": "原因不明",
+ "cc_probe.step_no_box": "開けないか、画面に入力欄が見つかりません",
+ "cc_probe.step_no_reply": "送ったメッセージに返事がありません",
+ "cc_probe.step_no_box_after": "返事の後、画面に入力欄が見つかりません",
+ "cc_probe.step_forgot": "直前の会話を再開した後、さっき伝えたことを答えられません"
+}

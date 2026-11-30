@@ -1,0 +1,5 @@
+{
+ "dchook.clipped": "…（已截斷：原文 {n} 字，只轉了前 {max_text} 字；完整內容在對話紀錄裡）",
+ "dchook.hooks_removed": "已移除 dchook 的全域 hooks：{path}",
+ "dchook.hooks_installed": "已安裝 dchook 的全域 hooks：{path}"
+}

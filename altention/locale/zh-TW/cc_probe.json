@@ -1,0 +1,22 @@
+{
+ "cc_probe.launch_note": "這是 altention 機器人的自動檢查，不是使用者的對話。",
+ "cc_probe.no_window": "tmux 開不起視窗",
+ "cc_probe.ended": "Claude Code 一開就結束了（{how}）",
+ "cc_probe.no_box_timeout": "等了 {start_secs:d} 秒，畫面上一直找不到輸入框",
+ "cc_probe.ask_remember": "[altention 探測，可忽略] 請只回 ok，並記住這個字：{word}",
+ "cc_probe.no_session": "不知道剛才那個對話的編號",
+ "cc_probe.on_resume": "接回剛才的對話時{why}",
+ "cc_probe.ask_word": "[altention 探測，可忽略] 剛才要你記住的字是什麼？只回那個字。",
+ "cc_probe.ask_ok": "[altention 探測，可忽略] 請只回 ok",
+ "cc_probe.reply_timeout": "等了 {reply_secs:d} 秒沒有回覆",
+ "cc_probe.cannot_run": "跑不起來（{error}）",
+ "cc_probe.no_result": "沒有拿到結果（結束碼 {returncode}）",
+ "cc_probe.no_output": "沒有輸出（結束碼 {returncode}）",
+ "cc_probe.end_status": "結束碼 {status}",
+ "cc_probe.end_signal": "訊號 {signal}",
+ "cc_probe.end_unknown": "原因不明",
+ "cc_probe.step_no_box": "開不起來，或畫面上找不到輸入框",
+ "cc_probe.step_no_reply": "送出的話沒有得到回覆",
+ "cc_probe.step_no_box_after": "回覆之後畫面上找不到輸入框",
+ "cc_probe.step_forgot": "接回剛才的對話之後，答不出剛才說過的話"
+}

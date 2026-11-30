@@ -182,7 +182,7 @@ class RestoredStaysSafe(unittest.TestCase):
                 (token, _), = self.menus.open.items()
                 for key in ("1", "enter", "esc", "down"):
                     ok, said = self.answer(token, [view], key=key, why="w")
-                    self.assertEqual((ok, said), (False, "沒送：" + agentanswer.COUNTDOWN), key)
+                    self.assertEqual((ok, said), (False, "沒送：" + agentanswer.say("countdown")), key)
                 self.assertEqual(self.pressed, [])
 
     def test_a_menu_taken_in_again_then_changed_is_not_pressed(self):
@@ -195,7 +195,7 @@ class RestoredStaysSafe(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("畫面已經變了", said)
         ok, said = self.answer(token, [other, other], key="1", why="w")
-        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.GONE_MENU), "its buttons went with the menu")
+        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.say("gone_menu")), "its buttons went with the menu")
         self.assertEqual(self.pressed, [])
 
 

@@ -7,6 +7,8 @@ import uuid
 from altention.connectors.claude_code import launch as cc_launch
 
 from . import cc_health, config
+from .childwait import reap
+from altention import text as alt_text
 
 def deny():
     """Claude Code's own deny rules for the installation's secrets (they hold even in bypassPermissions mode), from
@@ -91,17 +93,16 @@ async def run_turn(prompt, session_id, cwd, system_note, permission, on_progress
                 final = ev
         await proc.wait()
     except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()  # (reaped, not left a zombie)
-        return TurnResult("", sid, tools=tools, error="超過 %d 秒，已中止" % config.TURN_TIMEOUT)
+        await reap(proc)  # (reaped, not left a zombie; never waited on for ever: childwait.py)
+        return TurnResult("", sid, tools=tools, error=alt_text.t("claude_bridge.timed_out", turn_timeout=config.TURN_TIMEOUT))
     finally:
         if procs is not None and key is not None:
             procs.pop(key, None)
     if final is None:
         err = (await proc.stderr.read()).decode("utf-8", "replace")[-500:]
         if proc.returncode and proc.returncode < 0:
-            err = "已被中止"
-        got = TurnResult("", sid, tools=tools, error=err or "Claude 沒有回應（rc=%s）" % proc.returncode)
+            err = alt_text.t("claude_bridge.stopped")
+        got = TurnResult("", sid, tools=tools, error=err or alt_text.t("claude_bridge.no_reply", returncode=proc.returncode))
         got.broken = proc.returncode == 0  # (killed by !stop or the time limit: not 0, and returned above)
         got.not_started = bool(proc.returncode and proc.returncode > 0)  # claude itself exited non-zero (section 3.2)
         return got
@@ -121,9 +122,8 @@ async def run_text(prompt, session_id, cwd, system_note, permission, procs=None,
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=config.TURN_TIMEOUT)
     except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()  # (reaped, not left a zombie)
-        return TurnResult("", sid, error="超過 %d 秒，已中止" % config.TURN_TIMEOUT)
+        await reap(proc)  # (reaped, not left a zombie; never waited on for ever: childwait.py)
+        return TurnResult("", sid, error=alt_text.t("claude_bridge.timed_out", turn_timeout=config.TURN_TIMEOUT))
     finally:
         if procs is not None and key is not None:
             procs.pop(key, None)
@@ -132,6 +132,6 @@ async def run_text(prompt, session_id, cwd, system_note, permission, procs=None,
     if proc.returncode or not text:
         why = err.decode("utf-8", "replace")[-500:]
         if proc.returncode and proc.returncode < 0:
-            why = "已被中止"
-        return TurnResult("", sid, error=why or "Claude 沒有回應（rc=%s）" % proc.returncode, duration=took)
+            why = alt_text.t("claude_bridge.stopped")
+        return TurnResult("", sid, error=why or alt_text.t("claude_bridge.no_reply", returncode=proc.returncode), duration=took)
     return TurnResult(text, sid, duration=took)

@@ -27,6 +27,7 @@ import traceback
 import discord
 
 from . import config, deliver, posts
+from altention import text as alt_text
 
 PREFIX = "upd"
 FOLDER = os.path.join(config.STATE, "update-cards")
@@ -84,10 +85,10 @@ def view(card_id, buttons):
 
 
 def body(card):
-    text = (card.get("text") or "").strip() or "（沒有內容）"
+    text = (card.get("text") or "").strip() or alt_text.t("update_cards.empty")
     notes = "".join("\n" + n for n in card.get("notes") or [])
     whole = text + notes
-    return whole if len(whole) <= 1990 else whole[:1960].rstrip() + "\n…（太長，後面截掉了）"
+    return whole if len(whole) <= 1990 else whole[:1960].rstrip() + alt_text.t("update_cards.cut")
 
 
 def log_path():
@@ -99,7 +100,7 @@ def start_update(version, card_id):
     update restarts): stdin from /dev/null, output appended to update-go.log. The pid, or raises OSError."""
     os.makedirs(os.path.dirname(log_path()), exist_ok=True)
     with open(log_path(), "a") as log:
-        log.write("%s 按下「更新」：%s（卡片 %s）\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), version, card_id))
+        log.write(alt_text.t("update_cards.log_pressed", when=time.strftime("%Y-%m-%d %H:%M:%S"), version=version, card_id=card_id))
         log.flush()
         proc = subprocess.Popen([os.path.join(ENGINE, "bin", "altention"), "update", "go", version, "--card", card_id],
                                 cwd=ENGINE, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -126,14 +127,14 @@ class Cards(object):
         if ch is not None:
             return ch, ""
         ch, note = await self.bot.posts.notify_channel(dict(post, notify=True))
-        return ch, note or "（#%s 不存在，改貼在這裡）" % str(post.get("channel") or config.UPDATE_CHANNEL).lstrip("#")
+        return ch, note or alt_text.t("update_cards.posted_here", channel=str(post.get("channel") or config.UPDATE_CHANNEL).lstrip("#"))
 
     async def show(self, post):
         """A card from the spool (altention/dc/card.py): posted, or its message edited in place."""
         c = post.get("card") or {}
         card_id = str(c.get("id") or "")
         if not ID.match(card_id):
-            return await self.bot.audit("卡片的 id 不能用：%r，沒有貼" % card_id[:60])
+            return await self.bot.audit(alt_text.t("update_cards.bad_id", card_id=card_id[:60]))
         async with self.lock(card_id):
             card = load(card_id) or {}
             at = c.get("at") if type(c.get("at")) in (int, float) else None
@@ -147,12 +148,12 @@ class Cards(object):
             else:
                 card["buttons"], dropped = usable(c.get("buttons"))
                 if dropped:
-                    await self.bot.audit("卡片 %s 有 %d 顆按鈕機器人不認得（action 或欄位不對），沒有顯示" % (card_id, len(dropped)))
+                    await self.bot.audit(alt_text.t("update_cards.unknown_buttons", card_id=card_id, n=len(dropped)))
             if "details" in c and not c.get("close"):
                 card["details"] = c.get("details")
             ch, note = await self.target(post, card)
             if ch is None:
-                return await self.bot.audit("卡片 %s 找不到可以貼的頻道" % card_id)
+                return await self.bot.audit(alt_text.t("update_cards.no_channel", card_id=card_id))
             if note and note not in (card.get("notes") or []):
                 card.setdefault("notes", []).insert(0, note.strip())
             if at is not None:
@@ -185,7 +186,7 @@ class Cards(object):
         if len(parts) != 3 or parts[0] != PREFIX:
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("update_cards.owner_only"), ephemeral=True)
             return True
         card_id, bid = parts[1], parts[2]
         async with self.lock(card_id):
@@ -193,49 +194,49 @@ class Cards(object):
             b = next((x for x in (card or {}).get("buttons") or [] if x.get("id") == bid), None)
             if card is None or b is None:  # an old row of buttons (the card changed since): nothing done
                 await interaction.response.edit_message(view=None) if card is None else \
-                    await interaction.response.send_message("這顆按鈕已經換掉了，看卡片現在的樣子。", ephemeral=True)
+                    await interaction.response.send_message(alt_text.t("update_cards.button_replaced"), ephemeral=True)
                 return True
             await interaction.response.defer()
             try:
                 await getattr(self, "do_" + b["action"])(interaction, card_id, card, b)
             except Exception as e:
                 traceback.print_exc()
-                card.setdefault("notes", []).append("❌ 按「%s」時出錯了（%s），沒有做完。" % (b["label"], str(e)[:200]))
+                card.setdefault("notes", []).append(alt_text.t("update_cards.press_failed", label=b["label"], error=str(e)[:200]))
                 await self.put(card_id, card)
-            await self.bot.audit("#%s 卡片 %s：按了「%s」" % (getattr(interaction.channel, "name", "?"), card_id, b["label"]))
+            await self.bot.audit(alt_text.t("update_cards.audit_pressed", channel=getattr(interaction.channel, "name", "?"), card_id=card_id, label=b["label"]))
         return True
 
     async def do_update_go(self, interaction, card_id, card, b):
         card["buttons"] = []  # taken away first: one press is one update (two at once: update go's own lock)
-        card.setdefault("notes", []).append("⏳ 開始更新…（進度會寫在這張卡上）")
+        card.setdefault("notes", []).append(alt_text.t("update_cards.starting"))
         await self.put(card_id, card)
         try:
             start_update(b["arg"], card_id)
         except OSError as e:
-            card["notes"][-1] = "❌ 更新沒有開始：%s。可以跟 Claude 說「更新引擎」。" % e
+            card["notes"][-1] = alt_text.t("update_cards.not_started", error=e)
             await self.put(card_id, card)
 
     async def do_later(self, interaction, card_id, card, b):
         card["buttons"] = []
-        card.setdefault("notes", []).append("之後再說。想更新的時候，跟 Claude 說「更新引擎」就可以。")
+        card.setdefault("notes", []).append(alt_text.t("update_cards.later"))
         await self.put(card_id, card)
 
     async def do_details(self, interaction, card_id, card, b):
-        text = (card.get("details") or "").strip() or "（沒有更多說明）"
+        text = (card.get("details") or "").strip() or alt_text.t("update_cards.no_details")
         ch = self.bot.get_channel(int(card["channel"]))
         if len(text) <= 1900:
             await deliver.deliver(ch, text, reference=discord.MessageReference(message_id=int(card["message"]), channel_id=ch.id,
                                                                                fail_if_not_exists=False),
                                   intent="status")
         else:
-            await deliver.deliver(ch, "要做的事（完整的在附檔）：\n" + text[:600] + "…",
+            await deliver.deliver(ch, alt_text.t("update_cards.details_in_file") + text[:600] + "…",
                                   file=discord.File(io.BytesIO(text.encode("utf-8")), "details.txt"), intent="status")
 
     async def do_ask_claude(self, interaction, card_id, card, b):
         text = (b.get("arg") or "").strip()
         notes = card.setdefault("notes", [])
         if len(text) > ASK_MAX:
-            notes.append("❌ 交給 Claude 的內容太長（%d 字），沒有送出。" % len(text))
+            notes.append(alt_text.t("update_cards.ask_too_long", n=len(text)))
             return await self.put(card_id, card)
         guild = self.bot.get_guild(config.GUILD_ID)
         named = [c for c in getattr(guild, "text_channels", []) if c.name == config.SETUP_CHANNEL]
@@ -245,11 +246,11 @@ class Cards(object):
         card["buttons"] = [x for x in card.get("buttons") or [] if x.get("id") != b["id"]]
         if setup is not None:
             await self.bot.tmux.submit(posts.Origin(setup), text)
-            notes.append("已經交給 <#%d> 的 Claude，請到那裡跟它一起處理。" % setup.id)
+            notes.append(alt_text.t("update_cards.handed", channel_id=setup.id))
             return await self.put(card_id, card)
         ch = self.bot.get_channel(int(card["channel"]))
-        await deliver.deliver(ch, "把附檔交給任一頻道的 Claude（例如說「請讀這個檔，照 update skill 處理」），它會帶你處理。",
+        await deliver.deliver(ch, alt_text.t("update_cards.give_file"),
                               file=discord.File(io.BytesIO(text.encode("utf-8")), "for-claude.txt"), intent="status")
-        notes.append(("#%s 頻道還沒有可以交給的 Claude" if named else "還沒有 #%s 頻道") % config.SETUP_CHANNEL
-                     + "：要交給 Claude 的內容貼在下面的附檔。")
+        notes.append(alt_text.t("update_cards.setup_no_claude" if named else "update_cards.setup_missing",
+                                channel=config.SETUP_CHANNEL))
         await self.put(card_id, card)

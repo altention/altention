@@ -23,14 +23,15 @@ import traceback
 import discord
 
 from altention import config as config_mod
+from altention import text as alt_text
 from altention.connectors.claude_code import sessions as cc_sessions
 from altention.connectors.claude_code import transcript
 
-from . import activity, archive, attachments, awaiting, calls, catalog, catchup, lease as lease_mod, cc_health, cc_watch, config, events, files, history, kinds, layout, messages, peers, posts, process, remote, routes, screens, secretbox, sessions, sources, setup, slash, terminal, tmuxio
+from . import activity, archive, attachments, awaiting, calls, catalog, catchup, categories, lease as lease_mod, cc_health, cc_watch, config, events, files, history, kinds, layout, messages, peers, posts, process, remote, routes, screens, secretbox, sessions, sources, setup, slash, terminal, tmuxio
 from .claude_bridge import run_text, run_turn
 from .tmux_bridge import NotOpened, TmuxBridge, fence
-from . import resets
-from . import agentanswer, ask as ask_mod, envfile, frames, ledger, masking, msgtext, perms, postbox, statewrite, update_cards, util, where as where_mod, reconcile, rename as rename_mod, moving
+from . import models, resets, toclaude
+from . import agentanswer, ask as ask_mod, envfile, frames, framewords, ledger, masking, msgtext, perms, postbox, statewrite, update_cards, util, where as where_mod, reconcile, rename as rename_mod, moving
 from .util import split_message
 from .pauses import clock as clock_shown  # (a time as the owner reads it: the instance's zone)
 from . import deliver as outgoing  # (C-172a P1b; the Bot has a deliver() of its own)
@@ -58,36 +59,24 @@ BUILTINS = ("!help", "!status", "!setup", "!talklimit", "!reset", "!resume", "!r
             "!cwd", "!mode", "!screen", "!key", "!files", "!restart", "!rollback", "!cctest",
             "!agentanswers")
 
-AGENT_ANSWERS_ON = "別的頻道的 Claude 可以替你回答這個頻道的提問、終端機選單和計畫（每次都記在 #audit）。要關掉：`!agentanswers off`"  # C-176; #release
-AGENT_ANSWERS_OFF = "這個頻道不讓別的頻道的 Claude 代答，提問、選單和計畫只有你能回答。要打開：`!agentanswers on`"
-AGENT_ANSWERS_USAGE = "用法：`!agentanswers on`、`!agentanswers off`，不加字是看現在的設定"
 
-HELP = """**內建指令**（不經過 Claude，Claude 壞掉時也能用）
-`!status` 機器人狀態　`!reset` 這個頻道開新對話　`!stop` 中止這個頻道正在跑的工作
-`!resume` 列出最近的對話　`!resume <編號或 id 開頭>` 接回那個對話（`!reset` 之後想回去時用）
-`!rename <名字>` 頻道和 Claude Code 對話一起改名　`!where` 這個頻道的 Claude 現在在哪裡（機器、tmux、對話、資料夾）　`!move session <名字>`／`!move tmux bot`／`!move tmux user <session>` 把這個頻道的 Claude 搬到別的 session 或 tmux　`!recap [幾輪]` 顯示這個頻道的對話最近幾輪（預設 3）　`!commands [refresh]` Claude Code 的指令和 skill 清單
-`!attach` 列出這台機器 tmux 裡的 Claude Code　`!attach <編號> [專案名]` 幫它開一個頻道接上　`!attach project:<專案名>` 或 `!attach all` 一次接上多個　`!detach` 卸下這個頻道　`!archive` 封存這個頻道（任何種類；打字可以接回或恢復）
-`!cwd <路徑>` 設定這個頻道的工作目錄　`!restart` 重啟機器人　`!rollback` 退回上一個正常版本
-`!mode tmux|print` 切換這個頻道的模式（tmux：常駐對話，可中途補充、背景工作會回報；print：每則訊息跑一次，備用）　`!mode retry` 再試一次一般模式
-`!cctest` 用真的 Claude Code 檢查一次（約 5 次 Haiku 對話；通過的版本會留一份，之後新版壞了可以退回）
-`!screen` 看 Claude 的終端機畫面　`!key <按鍵…>` 送按鍵（例如 `!key Down Enter`、`!key Escape`）
-`!files [路徑]` 檔案瀏覽器（從這個頻道的資料夾開始，可以點進資料夾、看檔案、找檔案）
-其他訊息都會交給這個頻道的 Claude 對話處理；`/` 開頭的訊息是 Claude Code 的指令（例如 `/model`）。
-打 `/` 會跳出選單的那幾個（`/status` `/reset` `/resume` `/stop` `/screen` `/key` `/mode` `/cwd` `/attach` `/detach` `/archive` `/usage` `/context` `/compact`）是註冊在 Discord 的版本，功能跟對應的 `!` 指令或 Claude Code 指令相同。"""
-
-SYSTEM_NOTE = """你是使用者在 Discord 上的助理機器人，背後是 Claude Code，可以在這台機器（{host}）上執行指令、讀寫檔案、用 SSH 連到其他機器。
-- 現在在 Discord 頻道 #{channel}，工作目錄 {cwd}。你的回覆會直接貼到 Discord：用繁體中文、精簡、先講結論；長內容放程式碼區塊或分點。
-- 管理 Discord（頻道、分類、主題、發訊息）用 `{root}/tools/dcctl`，先跑 `{root}/tools/dcctl --help`。對話內容不在你的上下文裡時（新對話、使用者提到「剛剛講的」），用 `{root}/tools/dcctl history {channel}` 讀這個頻道最近的訊息；討論串（子代理、workflow、/btw）用 `dcctl threads {channel}` 列出，再用 `dcctl history <討論串 ID>` 讀。刪除頻道、刪檔、強制推送等破壞性動作，先在對話中問使用者並得到明確同意。
-- 機器人自己的程式碼在 {root}（git repo）。修改機器人請照 {root}/CLAUDE.md 的流程（測試 → `./deploy.sh` → 自動重啟，失敗會自動退回）。
-- 機器清單和設定在實例（{instance}：machines.json、plugins.json），服務管理在引擎 {engine}（ops/apply.py、ops/doctor.py）；進度插件整理的各專案進度在 {progress}（STATUS.md、projects/*/STATUS.md）。
-- 絕對不要讀取、輸出或修改 ~/.config/altention/secrets/ 和 ~/.config/dcbot/ 裡的任何東西（那裡是 token 和金鑰）。
-- 最後的回覆裡有要使用者本人決定或動手、不回就沒辦法往下的事時，回覆的第一行用「{mark}」開頭，接一句重點：機器人看到它才會 @ 使用者。在等別的頻道或別的 Claude、已經交給別人去問、報告做完、列出之後可以做的事，都不算。同一件事使用者還沒回之前只加一次，不要每則都加；用 AskUserQuestion 按鈕提問或貼出計畫時也不要加。"""
+# What every channel's Claude is told about where it is (note()): in English whatever the installation's language,
+# with the reply language as a field (v0.8.0 C-117 4d, manager 11-02 point 1). Each line matches the zh-TW line it
+# replaces (manager 11-23: no rule changed in the translation).
+LANGUAGE_TOLD = "language-told"  # in STATE: the language the channels' Claudes were last told (Bot.tell_language())
+SYSTEM_NOTE = """You are the user's assistant bot on Discord, backed by Claude Code. You can run commands on this machine ({host}), read and write files, and connect to other machines over SSH.
+- You are in the Discord channel #{channel}, working directory {cwd}. Your replies are posted to Discord as they are: write in {language}, concisely, conclusion first; put long content in code blocks or bullet points.
+- To manage Discord (channels, categories, topics, posting messages) use `{root}/tools/dcctl`; run `{root}/tools/dcctl --help` first. When the conversation is not in your context (a new conversation, or the user mentions "what we just talked about"), read this channel's recent messages with `{root}/tools/dcctl history {channel}`; list its threads (subagents, workflows, /btw) with `dcctl threads {channel}`, then read one with `dcctl history <thread ID>`. Before destructive actions such as deleting a channel, deleting files or force-pushing, ask the user in the conversation and get an explicit yes.
+- The bot's own code is in {root} (a git repo). To change the bot, follow the process in {root}/CLAUDE.md (tests → `./deploy.sh` → it restarts by itself, and rolls back by itself if that fails).
+- The machine list and settings are in the instance ({instance}: machines.json, plugins.json); services are managed in the engine {engine} (ops/apply.py, ops/doctor.py); the progress plugin's status of each project is in {progress} (STATUS.md, projects/*/STATUS.md).
+- Never read, print or change anything in ~/.config/altention/secrets/ or ~/.config/dcbot/ (the tokens and keys are there).
+- When your final reply holds something the user must decide or do in person, without which nothing can go on, start the reply's first line with "{mark}" followed by one sentence with the point: only when it sees that does the bot @ the user. Waiting on another channel or another Claude, having already handed the question to someone else to ask, reporting work done, and listing what could be done next do not count. Add it only once for the same matter until the user answers, not in every message; do not add it either when asking with AskUserQuestion buttons or posting a plan."""
 
 TMUX_NOTE = """
-- 你是跑在 tmux 裡的互動式 Claude Code（使用者也可以用 `{where}` 直接接手）。每一輪結束時，你**最後一則**文字會貼到 Discord 當作正式回覆；你在工具呼叫之前說的話也會即時以引用的樣式貼出來當進度，所以中途的話保持簡短，結論和要使用者決定的事都放在最後的回覆。使用者可能在你處理到一半時補充訊息。
-- 使用者看不到終端機畫面，但 AskUserQuestion 可以用：問題會變成 Discord 上的按鈕（多選是下拉選單，另有「其他…」讓使用者自己打字），使用者點了你才會拿到答案。需要使用者從幾個明確的選項裡挑時用它；開放式的問題照樣用文字問。plan mode 也可以用：ExitPlanMode 的計畫會貼到 Discord，使用者按按鈕核准或寫下要改什麼。
-- 要把東西貼到某個頻道（報告、紀錄），或跟另一個頻道的 Claude 說話：`{alt} dc post <頻道> "內容"`（長文用 stdin，`--file` 附檔）。對方頻道有 Claude 的話它會收到，並知道是你傳的、怎麼回覆你。收到「這是 #xxx 傳到這個頻道的訊息」時，要回覆就照裡面寫的用 `{alt} dc post` 傳回去。Discord 不支援表格，貼過去的內容用清單。
-- 背景工作（Bash 的 run_in_background）在這個對話裡會一直活著，完成時你會自動被叫起來，把結果回報給使用者即可，不要為了等它而卡住這一輪。機器重開後也要在的常駐服務，仍然走 systemd／ops 流程。"""
+- You are an interactive Claude Code running in tmux (the user can also take over directly with `{where}`). At the end of each turn, your **last** text is posted to Discord as the formal reply; what you say before a tool call is also posted at once, quoted, as progress, so keep what you say midway short, and put conclusions and what the user must decide in the final reply. The user may add messages while you are halfway through.
+- The user cannot see the terminal, but AskUserQuestion works: its questions become buttons on Discord (multiple choice is a drop-down, and there is "Other…" for the user to type their own), and you get the answer only when the user clicks. Use it when the user should pick from a few clear options; ask open questions in text as usual. Plan mode works too: ExitPlanMode's plan is posted to Discord, and the user approves it with a button or writes what to change.
+- To post something to a channel (a report, a record) or talk to another channel's Claude: `{alt} dc post <channel> "content"` (long text through stdin, `--file` attaches a file). If that channel has a Claude, it gets the message and knows it came from you and how to reply to you. When you get a message saying another channel (#xxx) sent it to this channel, reply, if you do, with `{alt} dc post` as it says. Discord has no tables: use lists in what you post there.
+- Background work (Bash's run_in_background) stays alive in this conversation, and you are woken up automatically when it is done: just report its result to the user; do not hold up the turn waiting for it. Resident services that must still be there after the machine restarts still go through systemd / the ops process."""
 
 
 def load_json(path, default):
@@ -157,12 +146,11 @@ def talk_limit_said(st, default):
     has the default (#discord-control met it). Off is said as before."""
     limit = st.get("talk_limit", default)
     free = "".join(" <#%d>" % c for c in st.get("talk_free", []))
-    free = "跟這些頻道不限制：%s" % free if free else ""
+    free = alt_text.t("main.talk_free", free=free) if free else ""
     if limit == 0:
-        return "這個頻道的 Claude 跟別的頻道的 Claude 連續來回：不限制。%s" % free
-    unset = "沒設的頻道不限制" if default == 0 else "沒設的頻道是 %d 次" % default  # (an installation that chose none)
-    return ("這個頻道的上限：最多 %d 次（你一插話就重新計算）。兩個頻道互傳時，以兩邊上限比較大的為準（%s），"
-            "任一邊設成 off 就不限制。要在 %d 次停下，對方頻道也要設成 %d 次以下。%s" % (limit, unset, limit, limit, free))
+        return alt_text.t("main.talk_off", free=free)
+    unset = alt_text.t("main.talk_unset_off") if default == 0 else alt_text.t("main.talk_unset", default=default)  # (an installation that chose none)
+    return (alt_text.t("main.talk_limit", limit=limit, unset=unset, free=free))
 
 
 RELEASE_TAG = re.compile(r"^v\d+\.\d+\.\d+$")
@@ -196,7 +184,9 @@ def holds_board(cid):
 
 
 RECONCILE_SECS = 300  # setup.py reconcile at a start: given up after this long (it moves channels, may run dcctl guide)
-SETUP_FIRST = "請用 setup skill 帶使用者做完設定。"  # what #setup's Claude is told first (setup-in-discord.md 2)
+RECONCILE_HOST_WAIT = 60  # with a standby: seconds it waits for this machine's bot-host to name it (bot_host_here())
+RECONCILE_HOST_POLL = 1
+SETUP_FIRST = toclaude.SETUP_FIRST  # what #setup's Claude is told first (setup-in-discord.md 2)
 SETUP_WAIT_EVERY = 5  # seconds between looks at #setup's folder while the install has not made it yet
 
 
@@ -309,7 +299,6 @@ def engines_note(got):
 
 
 USER_PREFIX = "user:"  # custom_ids a tool's message carries (bot/rules.py); the bot's own never begin so
-USER_BUTTON_SAID = "這個按鈕還沒有接處理（是用工具發的訊息上的按鈕，目前按了不會有動作）。"
 
 
 class Bot(discord.Client):
@@ -379,7 +368,7 @@ class Bot(discord.Client):
         req = load_json(RESTART_FLAG, None) if os.path.exists(RESTART_FLAG) else None
         if req is not None:
             os.remove(RESTART_FLAG)
-        msg = "已上線，版本 `%s`（%s）" % (head, version_note())
+        msg = alt_text.t("main.online", head=head, note=version_note())
         if notice:
             msg = "%s\n%s" % (notice, msg)
         if req and req.get("channel"):
@@ -396,6 +385,8 @@ class Bot(discord.Client):
             self.loop.create_task(self.cc_start())  # C-162: a probe left by the last run closed; the grace after a start
             self.start_lease(guild)  # C-163: nothing at all without a standby
             self.loop.create_task(self.settle_settings())  # C-110: the old settings file, in the background
+            await self.tmux.read_words()  # the "/" menu registered in the installation's language the first time: built
+            # in the default one, it was registered so and then again in its own at every start (v0.8.0 ja review A2)
             await self.sync_menu()
             if catalog.stale(catalog.load()):
                 self.loop.create_task(self.refresh_catalog())
@@ -430,12 +421,33 @@ class Bot(discord.Client):
 
     async def adopt_archived(self, guild):
         """archive.Archive.adopt_all() once per start, on its own task (it edits channels one by one; Discord paces
-        that). Whatever goes wrong is printed and said in #audit; the bot goes on."""
+        that). Whatever goes wrong is printed and said in #audit; the bot goes on. Before it, the bot's categories
+        named in another language than the installation's are renamed (v0.8.0 C-117 4c)."""
+        await self.rename_categories(guild)
         try:
             await self.archive.adopt_all(guild)
         except Exception as e:
             traceback.print_exc()
-            await self.audit("整理封存分類沒有做完：%s" % e)
+            await self.audit(alt_text.t("main.archive_sort_failed", e=e))
+
+    async def bot_host_here(self):
+        """With a standby: wait till this machine's own bot-host says the bot is here (announce_host() writes it in
+        the lease round), RECONCILE_HOST_WAIT at most. Its dcctl asks config.bot_machine(): before that, right after a
+        takeover, it went to the old bot machine, which refused it (the standby, at the takeovers of 11-10 and 11-20). Past
+        the limit it runs anyway, said in the log; a start is never held up by it. True when it is here."""
+        t0 = time.monotonic()
+        while True:
+            try:
+                if config_mod.bot_machine()[2]:
+                    return True
+            except Exception as e:
+                print("[reconcile] where the bot runs cannot be read (%s): run anyway" % e, flush=True)
+                return False
+            if time.monotonic() - t0 >= RECONCILE_HOST_WAIT:
+                print("[reconcile] this machine's bot-host still does not name it after %d s: run anyway (its dcctl may "
+                      "go to another machine)" % RECONCILE_HOST_WAIT, flush=True)
+                return False
+            await asyncio.sleep(RECONCILE_HOST_POLL)
 
     async def reconcile(self):
         """ops/setup.py reconcile --if-changed (C-57 S3) once per start, in a process of its own: it does nothing when
@@ -445,19 +457,21 @@ class Bot(discord.Client):
         script = os.path.join(os.path.dirname(config.ROOT), "ops", "setup.py")
         if not os.path.exists(script):
             return
+        if getattr(self, "lease", None) is not None:
+            await self.bot_host_here()
         try:
             proc = await asyncio.create_subprocess_exec(sys.executable, script, "reconcile", "--if-changed", stdin=asyncio.subprocess.DEVNULL,
                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             out, _ = await asyncio.wait_for(proc.communicate(), RECONCILE_SECS)
         except asyncio.TimeoutError:
             proc.kill()
-            return await self.audit("補齊（setup.py reconcile）%d 秒沒跑完，這次先不管，下次啟動再試" % RECONCILE_SECS)
+            return await self.audit(alt_text.t("main.reconcile_slow", reconcile_secs=RECONCILE_SECS))
         except Exception as e:
-            return await self.audit("補齊（setup.py reconcile）跑不起來：%s" % e)
+            return await self.audit(alt_text.t("main.reconcile_not_run", e=e))
         text = out.decode("utf-8", "replace").strip()
         print("[reconcile] exit %s: %s" % (proc.returncode, text[-1000:]), flush=True)
         if proc.returncode != 0:
-            await self.audit("補齊（setup.py reconcile）沒有做完（結束碼 %s）：%s" % (proc.returncode, text[-500:]))
+            await self.audit(alt_text.t("main.reconcile_failed", returncode=proc.returncode, said=text[-500:]))
 
     async def own_channels(self, guild):
         """#audit at every start. A new installation (no channel ever set up) gets its basic layout first (C-57: the
@@ -472,7 +486,7 @@ class Bot(discord.Client):
                 await self.open_setup(guild)  # #chat comes when setup.py done asks for it (open_chat)
         else:
             self.audit_ch = self.recorded_audit(guild) or \
-                await self.ensure_channel(guild, config.AUDIT_CHANNEL, "機器人做的每件事都記在這裡")
+                await self.ensure_channel(guild, config.AUDIT_CHANNEL, alt_text.t("layout.audit_topic"))
             self.keep_audit(self.audit_ch)
             if not setup_done():  # setup not finished and its channel gone (deleted, or never made): again
                 await self.open_setup(guild, resend=False)
@@ -543,10 +557,76 @@ class Bot(discord.Client):
         try:
             n = await slash.sync(self.tree)
             if n is not None:
-                await self.audit("已向 Discord 註冊 %d 個 `/` 指令" % n)
+                await self.audit(alt_text.t("main.slash_registered", n=n))
             return n
         except Exception as e:  # the "!" commands and plain messages work without it
-            await self.audit("註冊 `/` 指令失敗：%s" % str(e)[:300])
+            await self.audit(alt_text.t("main.slash_failed", why=str(e)[:300]))
+
+    async def rename_categories(self, guild):
+        """bot/categories.rename(), said in #audit when a category was renamed; first, at every start, the bot's
+        categories are kept by their ids while their names can still find them (categories.learn())."""
+        try:
+            categories.learn(guild)
+            said = await categories.rename(guild)
+        except Exception:
+            traceback.print_exc()
+            return
+        if said:
+            await self.audit(said)
+
+    def tell_language(self):
+        """After the installation's language changed (v0.8.0 C-117 4d): each channel's Claude that is listened to
+        (attached panes too) is told with its next message, as a renamed channel's is (note_next). The language last
+        told is kept in state/language-told; none kept (the first start of this version) is kept without a word:
+        those conversations were started in it. Returns how many were told."""
+        lang = messages.loaded.get("lang")
+        path = os.path.join(STATE, LANGUAGE_TOLD)
+        try:
+            with open(path, encoding="utf-8") as f:
+                was = f.read().strip()
+        except OSError:
+            was = None
+        if not lang or was == lang:
+            return 0
+        told = 0
+        if was:
+            name = alt_text.for_claude(lang)
+            note = toclaude.NOTE % (toclaude.LANGUAGE % (name, name))
+            for st in self.channels_state.values():
+                if isinstance(st, dict) and posts.listens(st):
+                    st["note_next"] = ((st.get("note_next") or "") + note).strip()
+                    told += 1
+            if told:
+                self.save()
+        try:
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                f.write(lang + "\n")
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            print("[language] could not keep %s: %s" % (LANGUAGE_TOLD, e), flush=True)
+        return told
+
+    async def menu_language(self):
+        """The "/" menu in the language messages.load() read (v0.8.0 C-117 4b): its words put in again when that
+        language is not theirs, Claude Code's entries too, and registered once the bot is on (on_ready registers
+        it otherwise); nothing when the language is the same. Each Claude is told of a new language (4d)."""
+        self.tell_language()
+        if not slash.relabel(self.tree):
+            return False
+        guild = self.get_guild(config.GUILD_ID)
+        if guild is not None and self.pumping:  # (before on_ready: adopt_archived()'s, at every start)
+            await self.rename_categories(guild)
+            try:  # the engine's own topics in it too (v0.8.0 ja review A9); the owner's own left alone
+                n = await layout.topics_in(guild, messages.loaded["lang"])
+            except Exception:
+                traceback.print_exc()
+                n = 0
+            if n:
+                await self.audit(alt_text.t("layout.topics_worded", n=n))
+        slash.add_catalog(self.tree, catalog.load())
+        if self.pumping:  # (on_ready has run: before it, its own sync_menu() registers what is here now)
+            await self.sync_menu()
+        return True
 
     async def refresh_catalog(self):
         """Ask Claude Code which commands and skills it has, and bring Discord's menu in line."""
@@ -593,7 +673,7 @@ class Bot(discord.Client):
 
     async def fenced_out(self, epoch):
         drop_board_marks()  # C-181: the boards here stop at once, not when these grow old
-        await self.audit("另一台已經接手機器人，這台的機器人結束" + stepped_down_note(self))
+        await self.audit(alt_text.t("main.taken_over") + stepped_down_note(self))
         self.held_back = []
         self.exit_code = 4
         self.arm_end()
@@ -711,10 +791,8 @@ class Bot(discord.Client):
                 self.lease.entries, self.lease.now, self.lease.me, holder, time.time()))
         if self.lease.channel() is None:
             standbys = [n for n, m in (remote.inventory().get("machines") or {}).items()
-                        if lease_mod.role_of(n, {n: m}) == "standby"] or ["<備援的機器>"]
-            await self.audit("設定了備援，但找不到 #%s，備援不會接手（在這台跑 %s 會建好，跑完會重啟機器人一次%s）" % (  # (the standby's mode
-                config.LEASE_CHANNEL, "、".join("altention standby setup %s auto" % n for n in standbys),  # is not known
-                "；原本設成只通知的，auto 換成 notify"))  # here: only doctor asks the standby; #release 11-12)
+                        if lease_mod.role_of(n, {n: m}) == "standby"] or [alt_text.t("main.standby_placeholder")]
+            await self.audit(alt_text.t("main.no_lease_channel", lease_channel=config.LEASE_CHANNEL, command=alt_text.t("text.items_sep").join("altention standby setup %s auto" % n for n in standbys), mode=alt_text.t("main.standby_mode_note")))  # here: only doctor asks the standby; #release 11-12)
             save_later(os.path.join(STATE, "lease-view.json"), {  # C-181: the boards here go by the heartbeat alone
                 "at": time.time(), "machine": self.lease.me, "holder": None, "leaders": [], "machines": {},
                 "no_lease": config.LEASE_CHANNEL})
@@ -728,7 +806,7 @@ class Bot(discord.Client):
             remote.EPOCH = self.lease.epoch  # C-163 section 1.4: every request to another machine says it
             remote.on_old = self.old_bot
         if self.lease.other:
-            await self.audit("%s 已經在負責機器人，這台退下" % self.lease.other + stepped_down_note(self))
+            await self.audit(alt_text.t("main.other_runs_bot", other=self.lease.other) + stepped_down_note(self))
             await self.give_up()
             return True
         if self.leader_ok():
@@ -738,7 +816,7 @@ class Bot(discord.Client):
             if await self.failback_round():  # leader_ok() lapse; #code-review-2 on 4844bb5, manager)
                 return True
         elif self.lease.giving_up():
-            await self.audit("C-163：這台連續 %d 秒不能確定自己是機器人，讓出來" % lease_mod.YIELD_SECS)
+            await self.audit(alt_text.t("main.unsure_yield", yield_secs=lease_mod.YIELD_SECS))
             await self.give_up()
             return True
         return False
@@ -909,7 +987,7 @@ class Bot(discord.Client):
         if code != 0:  # (here now, and there still: they may go twice once that bot runs)
             return await self.audit(messages.lease("failback_back_left", primary=primary, n=len(names),
                                                    standby=remote.this_machine(),
-                                                   names="、".join(names[:5])))
+                                                   names=alt_text.t("text.items_sep").join(names[:5])))
         await self.audit(messages.lease("failback_back", primary=primary, n=len(names), standby=remote.this_machine()))
 
     async def posts_out(self, primary, late=None):
@@ -947,7 +1025,7 @@ class Bot(discord.Client):
         if n != len(items):
             return await self.audit(messages.lease("failback_drain_late" if waited else "failback_left", primary=primary,
                                                    n=len(items), standby=me, mins=self.DRAIN_SECS // 60,
-                                                   names="、".join(i["name"] for i in items[:5])))
+                                                   names=alt_text.t("text.items_sep").join(i["name"] for i in items[:5])))
         for path in paths:
             postbox.done(path)
         await self.audit(messages.lease("failback_drain_moved" if waited else "failback_moved", primary=primary,
@@ -1030,7 +1108,7 @@ class Bot(discord.Client):
                 traceback.print_exc()
             if time.time() - getattr(self, "failback_said_at", 0) >= 3600:  # (#audit once an hour at most)
                 self.failback_said_at = time.time()
-                await self.audit(messages.lease("failback_push_failed", primary=primary, why="；".join(err)[:200] or code))
+                await self.audit(messages.lease("failback_push_failed", primary=primary, why=alt_text.t("text.clause_sep").join(err)[:200] or code))
             await self.let_through()
             return False
         save_json(os.path.join(STATE, "failed-back.json"), {"primary": primary, "at": time.time(), "epoch": self.lease.epoch})
@@ -1054,7 +1132,7 @@ class Bot(discord.Client):
     async def failback_pressed(self, interaction):
         """The ask mode's button ("failback:<epoch>"): only the owner; only this bot's epoch."""
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("main.owner_only"), ephemeral=True)
             return
         epoch = ((interaction.data or {}).get("custom_id") or "").split(":")[-1]
         machines = remote.inventory().get("machines") or {}
@@ -1410,7 +1488,8 @@ class Bot(discord.Client):
                     break               # epoch to send; drill 11-08: the task died on it)
                 if not self.leader_ok():
                     continue
-                stamp = standby.what_matters(self.channels_state, ask_mod.ids())  # (in memory: the state file has one writer: test_kinds)
+                stamp = (standby.what_matters(self.channels_state, ask_mod.ids()),  # (in memory: the state file has one writer: test_kinds)
+                         standby.what_folders(STATE))  # (the #update cards and sources written: C-202)
                 where = standby.what_placed(self.channels_state)
                 waiting = tuple(ask_mod.ids())  # (a question opened or closed: pushed at once, as a placing is: drill
                 # item 12, a question 7 s after a push, the bot down 26 s later: the standby had no such question)
@@ -1441,7 +1520,7 @@ class Bot(discord.Client):
         for host in others:
             err = []
             code, _ = await remote.dcremote(host, "state-in", input=text, timeout=120, err=err)
-            said[host] = {"at": time.time(), "ok": code == 0, "why": "；".join(err)[:200] if code else None}
+            said[host] = {"at": time.time(), "ok": code == 0, "why": alt_text.t("text.clause_sep").join(err)[:200] if code else None}
         try:
             save_json(os.path.join(STATE, "standby-sync.json"), dict(load_json(os.path.join(STATE, "standby-sync.json"), {}), **said))
         except Exception:
@@ -1453,7 +1532,7 @@ class Bot(discord.Client):
         is someone else's; given up."""
         if getattr(self, "lease_over", False):
             return
-        self.loop.create_task(self.audit("%s 說這台的機器人已經不是負責的那台，這台退下" % host
+        self.loop.create_task(self.audit(alt_text.t("main.host_says_not_bot", host=host)
                                          + stepped_down_note(self)))
         self.loop.create_task(self.give_up())
 
@@ -1489,18 +1568,27 @@ class Bot(discord.Client):
             task.cancel()
         self.arm_end()
 
-    def arm_end(self):
+    def arm_end(self, secs=None, why="step-down"):
         """The backstop of end_now(), once: started before close() (#code-review-2 on ac4bed6: a close() that hangs
-        would never reach it), the process ended END_SECS later with the exit code it has then."""
+        would never reach it), the process ended `secs` (END_SECS) later with the exit code it has then. A restart
+        arms it too (RESTART_END_SECS). Ended this way: the next bot to come up says so in #audit (state/notice.txt,
+        what the supervisor's notices go by), with the tasks still not done then (manager 11-20)."""
         if getattr(self, "end_armed", False):
             return
         self.end_armed = True
+        secs = END_SECS if secs is None else secs
+        loop = getattr(self, "loop", None)
 
         def hard():
-            print("[lease] still running %d s after giving up: ending (exit %s)" % (END_SECS, self.exit_code), flush=True)
-            statewrite.WRITER.flush(5)  # (the channels' state handed over is written first, unless the disk hangs)
-            os._exit(self.exit_code)
-        timer = threading.Timer(END_SECS, hard)
+            try:  # (the last backstop: whatever goes wrong in what it says, it ends; #code-review on e02739ac)
+                left = pending_tasks(loop)
+                print("[end] still running %d s after the %s began: ending (exit %s); not done: %s" % (
+                    secs, why, self.exit_code, ", ".join(left) or "-"), flush=True)
+                note_forced_end(why, secs, left)
+                statewrite.WRITER.flush(5)  # (the channels' state handed over is written first, unless the disk hangs)
+            finally:
+                os._exit(self.exit_code)
+        timer = threading.Timer(secs, hard)
         timer.daemon = True
         timer.start()
 
@@ -1568,7 +1656,9 @@ class Bot(discord.Client):
             asked = (asked or time.time()) if wanted else None
             if wanted and (not self.busy_with_work() or time.time() - asked > RESTART_WAIT):
                 self.exit_code = EXIT_RESTART
-                await self.audit("重啟中…（%s）" % ("退回上一版" if os.path.exists(ROLLBACK_FLAG) else "套用新版本"))
+                self.arm_end(RESTART_END_SECS, "restart")  # before anything that may hang: a restart that never
+                # ended kept the bot from exiting for 23 minutes (2026-11-20: a wait() on an ssh to a machine down)
+                await self.audit(alt_text.t("main.restarting_for", why=alt_text.t("main.why_rollback") if os.path.exists(ROLLBACK_FLAG) else alt_text.t("main.why_update")))
                 await self.tmux.shutdown()
                 await self.close()
                 return
@@ -1614,13 +1704,13 @@ class Bot(discord.Client):
             ref = routes.button_ref((interaction.data or {}).get("custom_id"))
             if interaction.type == discord.InteractionType.component and ref is not None:
                 if interaction.user.id != config.OWNER_ID:
-                    return await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+                    return await interaction.response.send_message(alt_text.t("main.owner_only"), ephemeral=True)
                 if not ref:
                     return await interaction.response.edit_message(
-                        content="這份清單已經過期，按鈕不再有作用。要接上對話請重新打 `/attach`。", view=None)
+                        content=alt_text.t("main.attach_list_old"), view=None)
                 await interaction.response.edit_message(view=None)  # one list, one click
                 await interaction.followup.send(await self.attach(interaction.channel, ref))
-                await self.audit("#%s 按鈕：!attach %s" % (getattr(interaction.channel, "name", "DM"), ref))
+                await self.audit(alt_text.t("main.attach_button_audit", channel=getattr(interaction.channel, "name", "DM"), ref=ref))
         except Exception:
             traceback.print_exc()
 
@@ -1629,7 +1719,7 @@ class Bot(discord.Client):
         (C-172b will hand it to a plugin or a Claude), so the one who pressed it is told, alone, instead of Discord's
         "interaction failed"."""
         try:
-            await interaction.response.send_message(USER_BUTTON_SAID, ephemeral=True)
+            await interaction.response.send_message(alt_text.t("main.user_button"), ephemeral=True)
         except Exception:
             traceback.print_exc()
 
@@ -1652,7 +1742,7 @@ class Bot(discord.Client):
         ch = discord.utils.get(guild.text_channels, name=config.SETUP_CHANNEL)
         st = self.channels_state.get(str(ch.id)) if ch is not None else None
         if ch is not None and not (st and st.get("configured")):
-            await self.audit("#%s 已經有了，但不是機器人開的設定頻道，沒有動它" % ch.name)
+            await self.audit(alt_text.t("main.setup_name_taken", name=ch.name))
             return None
         folder = setup_folder()
         if ch is None:
@@ -1660,10 +1750,9 @@ class Bot(discord.Client):
                 if first:
                     await self.open_setup_later(guild, first)
                 else:
-                    await self.audit("要開 #%s，可是設定資料夾 %s 還沒準備好（在機器人那台的引擎跑 ./install.sh），先不開"
-                                     % (config.SETUP_CHANNEL, folder.replace(os.path.expanduser("~"), "~")))
+                    await self.audit(alt_text.t("main.setup_folder_not_ready", setup_channel=config.SETUP_CHANNEL, folder=folder.replace(os.path.expanduser("~"), "~")))
                 return None
-            ch = await self.ensure_channel(guild, config.SETUP_CHANNEL, "設定：一題一題回答，答完機器人的功能就照你的選擇開好")
+            ch = await self.ensure_channel(guild, config.SETUP_CHANNEL, alt_text.t("main.setup_topic"))
             if ch is None:
                 return None
             self.chan(ch).update({"configured": True, "mode": "tmux", "cwd": folder, "permission": "auto"})
@@ -1684,8 +1773,7 @@ class Bot(discord.Client):
 
         async def wait():  # set as setup_waiting before its first await: a second call never starts a second wait
             try:
-                await self.audit("#%s 等安裝做好設定資料夾 %s 就會自己開（安裝沒跑完的話，在機器人那台的引擎再跑一次 ./install.sh）"
-                                 % (config.SETUP_CHANNEL, setup_folder().replace(os.path.expanduser("~"), "~")))
+                await self.audit(alt_text.t("main.setup_waits_install", setup_channel=config.SETUP_CHANNEL, folder=setup_folder().replace(os.path.expanduser("~"), "~")))
                 while not setup_folder_ready():
                     await asyncio.sleep(SETUP_WAIT_EVERY)
                 self.setup_waiting = None
@@ -1718,7 +1806,7 @@ class Bot(discord.Client):
         """A new installation's first start: #chat, a Claude conversation in the bot's own tmux working in the instance
         folder (what the instance's CLAUDE.md is written for), set up already: no settings card. Nothing else is made;
         a channel for changing the bot is opened when wanted (the guide says how)."""
-        ch = await self.ensure_channel(guild, config.CHAT_CHANNEL, "跟 Claude 對話的地方（工作目錄是實例資料夾）")
+        ch = await self.ensure_channel(guild, config.CHAT_CHANNEL, alt_text.t("main.chat_topic"))
         if ch is None:
             return
         st = self.chan(ch)
@@ -1730,8 +1818,7 @@ class Bot(discord.Client):
         st.update({"configured": True, "mode": "tmux"})
         self.save()
         try:
-            await outgoing.deliver(ch, "💬 在這裡打字就是跟 Claude 對話（工作目錄 `%s`）。說明在 #%s；不懂的地方直接在這裡問。"
-                                  % (st["cwd"].replace(os.path.expanduser("~"), "~"), config.GUIDE_CHANNEL), intent="status")
+            await outgoing.deliver(ch, alt_text.t("main.chat_intro", cwd=st["cwd"].replace(os.path.expanduser("~"), "~"), guide_channel=config.GUIDE_CHANNEL), intent="status")
         except discord.HTTPException:
             pass
 
@@ -1865,13 +1952,14 @@ class Bot(discord.Client):
             or remote.this_machine()
         alt = remote.alt()
         data = os.environ.get("ALT_DATA") or os.path.join(alt.root(), "data")
-        text = SYSTEM_NOTE.format(host=machine, channel=getattr(ch, "name", "DM"), cwd=st["cwd"], mark=messages.DISCUSS_MARK,
+        text = SYSTEM_NOTE.format(host=machine, channel=getattr(ch, "name", "DM"), cwd=st["cwd"], mark=messages.discuss_mark(),
                                   root=config.ROOT, engine=os.path.dirname(config.ROOT),
-                                  instance=alt.instance_dir() or "這台還沒有實例", progress=os.path.join(data, "progress"))
+                                  language=alt_text.for_claude(messages.loaded.get("lang")),
+                                  instance=alt.instance_dir() or "none on this machine yet", progress=os.path.join(data, "progress"))
         if self.mode(st) == "tmux":
             session = place.get("session") or (st.get("home") or {}).get("session") or st.get("tmux", "")
             text += TMUX_NOTE.format(alt=remote.altention_cmd(machine), where="tmux attach -t %s" % session + (
-                                         "（在 %s）" % st["home"]["host"] if st["home"].get("host") else "") if st.get("home") else
+                                         " (on %s)" % st["home"]["host"] if st["home"].get("host") else "") if st.get("home") else
                                      "tmux -L %s attach -t %s" % (config.TMUX_SOCKET, session))
         return text
 
@@ -1889,7 +1977,7 @@ class Bot(discord.Client):
             return
         elif message.author.id != config.OWNER_ID:
             if self.user in message.mentions:
-                await self.audit("忽略非擁有者的訊息：%s 在 #%s" % (message.author, getattr(message.channel, "name", "DM")))
+                await self.audit(alt_text.t("main.not_owner_ignored", author=message.author, channel=getattr(message.channel, "name", "DM")))
             return
         if getattr(self, "lease", None) is not None:  # C-163 (only with a standby)
             self.discord_ok()
@@ -1922,8 +2010,7 @@ class Bot(discord.Client):
                     return await self.tmux.btw_ask(parent, message.channel, text)
                 return
             # a subagent's or workflow's log, not a conversation
-            return await outgoing.deliver(message.channel, "這個討論串是子代理或 workflow 的過程紀錄，這裡的訊息不會送給 Claude。要說話請回到 <#%d>。"
-                                          % message.channel.parent_id, intent="status")
+            return await outgoing.deliver(message.channel, alt_text.t("main.thread_not_sent", parent_id=message.channel.parent_id), intent="status")
         text = message.content.strip()
         if (self.channels_state.get(str(message.channel.id)) or {}).get("kind") == "files":
             if text.split(" ")[0] in BUILTINS:
@@ -1982,26 +2069,32 @@ class Bot(discord.Client):
 
     FORWARD_LOOKUP = 5  # seconds the original of a forwarded message may take to be read (who said it)
 
+    @property
+    def OTHER_GUILD(self):
+        """original()'s why for a forward from another server (forwarded_whole() tells it by this very value, read
+        from the table the same way, never by its words: i18n 2b)."""
+        return alt_text.t("main.forward_other_guild")
+
     async def original(self, message, ref):
         """The message a forward was made of, read once to learn who said it (Discord's snapshot of it holds its
         text, its time, its embeds and attachments, and no author): (the message, its channel, None), or (None, the
         channel or None, why it could not be read). Waited for in this message's own handling, FORWARD_LOOKUP
         seconds at most: other channels' messages and the bot's round of events do not wait on it."""
         if getattr(ref, "guild_id", None) and getattr(getattr(message, "guild", None), "id", None) not in (None, ref.guild_id):
-            return None, None, "在別的伺服器，機器人讀不到"
+            return None, None, self.OTHER_GUILD
         ch = self.get_channel(ref.channel_id)
         try:
             if ch is None:
                 ch = await asyncio.wait_for(self.fetch_channel(ref.channel_id), self.FORWARD_LOOKUP)  # (a thread gone to sleep)
             return await asyncio.wait_for(ch.fetch_message(ref.message_id), self.FORWARD_LOOKUP), ch, None
         except asyncio.TimeoutError:
-            return None, ch, "Discord 沒有回應"
+            return None, ch, alt_text.t("main.forward_no_answer")
         except discord.NotFound:
-            return None, ch, "原訊息或它的頻道已經不在"
+            return None, ch, alt_text.t("main.forward_gone")
         except discord.Forbidden:
-            return None, ch, "機器人讀不到那個頻道"
+            return None, ch, alt_text.t("main.forward_no_access")
         except Exception as e:
-            return None, ch, "讀不到（%s）" % type(e).__name__
+            return None, ch, alt_text.t("main.forward_unreadable", name=type(e).__name__)
 
     def forward_place(self, ch):
         """(how the channel a forwarded message comes from is called, the state its replies are remembered in)."""
@@ -2009,7 +2102,7 @@ class Bot(discord.Client):
             return None, {}
         parent = getattr(ch, "parent", None) if getattr(ch, "parent_id", None) else None
         if getattr(ch, "parent_id", None):  # a thread: its replies, if any, are its parent channel's
-            name = "#%s 的討論串「%s」" % (getattr(parent, "name", None) or "?", getattr(ch, "name", "?"))
+            name = alt_text.t("main.thread_of", channel=getattr(parent, "name", None) or "?", thread=getattr(ch, "name", "?"))
             return name, self.channels_state.get(str(ch.parent_id)) or {}
         return "#%s" % getattr(ch, "name", "?"), self.channels_state.get(str(ch.id)) or {}
 
@@ -2027,18 +2120,18 @@ class Bot(discord.Client):
             # Only what the snapshot surely holds: the first line, the content quoted, and a word that the rest was
             # not found out. Never an empty prompt, never the forward dropped (manager, 2026-10-13).
             traceback.print_exc()
-            return "".join(util.forward_context("轉發的訊息", s.content if isinstance(getattr(s, "content", None), str) else "",
-                                                notes=["（查不到其他資訊：內部錯誤，已記下）"]) for s in snaps)
+            return "".join(util.forward_context(alt_text.t("main.forwarded"), s.content if isinstance(getattr(s, "content", None), str) else "",
+                                                notes=[toclaude.FORWARD_UNREAD]) for s in snaps)
 
     async def forwarded_whole(self, message, snaps):
         """forwarded(), when nothing goes wrong: who said each (the channel's agent, the owner, another conversation,
         a notification…), when, its id and link, and its content without the frame the bot put round it
         (bot/frames.py); attachments saved."""
         ref = getattr(message, "reference", None)
-        original, ch, why = (await self.original(message, ref)) if ref is not None and getattr(ref, "channel_id", None) else (None, None, "沒有來源")
+        original, ch, why = (await self.original(message, ref)) if ref is not None and getattr(ref, "channel_id", None) else (None, None, alt_text.t("main.no_source"))
         place, st = self.forward_place(ch)
-        if ch is None and why and why.startswith("在別的伺服器"):
-            place = "別的伺服器"
+        if ch is None and why == self.OTHER_GUILD:
+            place = alt_text.t("main.other_server")
         out = ""
         for s in snaps:
             embeds = [{"author": getattr(getattr(e, "author", None), "name", None), "title": getattr(e, "title", None),
@@ -2058,15 +2151,15 @@ class Bot(discord.Client):
             notes = []
             answered = getattr(getattr(original, "reference", None), "message_id", None) if original is not None else None
             if answered and getattr(original.reference, "type", None) != discord.MessageReferenceType.forward:
-                notes.append("（原訊息是回覆 id %s 的那一則）" % answered)
+                notes.append(toclaude.WAS_REPLY % answered)
             if getattr(s, "edited_at", None):
-                notes.append("（原訊息編輯過）")
+                notes.append(toclaude.WAS_EDITED)
             for e in embeds:
                 if not frames.CARD.match(str(e.get("author") or "")):
                     bits = [str(x).strip() for x in (e.get("title"), (e.get("description") or "")[:300], e.get("url")) if x]
-                    notes.append("（embed：%s）" % "｜".join(bits) if bits else "（embed，沒有文字）")
+                    notes.append(toclaude.EMBED % toclaude.EMBED_SEP.join(bits) if bits else toclaude.EMBED_EMPTY)
             for sticker in getattr(s, "stickers", None) or []:
-                notes.append("（貼圖：%s）" % getattr(sticker, "name", "?"))
+                notes.append(toclaude.STICKER % getattr(sticker, "name", "?"))
             when = s.created_at.astimezone().strftime("%Y-%m-%d %H:%M:%S") if getattr(s, "created_at", None) else None
             shim = type("Forwarded", (), {"attachments": list(s.attachments), "channel": message.channel, "id": message.id})
             saved = await attachments.save(shim, self.works_on(message.channel)) if s.attachments else []
@@ -2121,8 +2214,7 @@ class Bot(discord.Client):
         if self.needs_setup(message.channel, st):  # a new channel: ask where its Claude should live first
             return await self.setup.offer(message.channel, (message, text))
         if st.pop("cwd_from", None):  # say once where a channel opened by hand will work
-            await outgoing.deliver(message.channel, "📁 這個頻道會在 `%s` 工作（沿用「%s」分類裡其他頻道的資料夾）。要換別的地方用 `/cwd`。"
-                                   % (routes.short_cwd(st["cwd"]), message.channel.category.name), intent="status")
+            await outgoing.deliver(message.channel, alt_text.t("main.folder_from_category", folder=routes.short_cwd(st["cwd"]), name=message.channel.category.name), intent="status")
             self.save()
         if self.mode(st) == "tmux":
             if not now and await self.tmux.asks.typed(message.channel, text):  # ("!!…" is said right away, never an answer)
@@ -2191,8 +2283,7 @@ class Bot(discord.Client):
             # this channel's queue, which this turn holds; each waiting on the other forever (#code-review on e36e823)
             await asyncio.wait_for(lock.acquire(), WINDOW_LOCK_SECS)
         except asyncio.TimeoutError:
-            print("[cc] #%s：等不到 rt.lock（%d 秒），不關視窗，照樣用簡易模式（cc_stale 已標，回 tmux 時重開）"
-                  % (getattr(ch, "name", "?"), WINDOW_LOCK_SECS), flush=True)
+            print(alt_text.t("main.window_lock_timeout", channel=getattr(ch, "name", "?"), window_lock_secs=WINDOW_LOCK_SECS), flush=True)
             return
         try:
             t0, said = time.time(), False
@@ -2217,7 +2308,7 @@ class Bot(discord.Client):
             except Exception as e:
                 traceback.print_exc()
                 try:
-                    await outgoing.deliver(message.channel, "出錯了：%s" % e, intent="status")
+                    await outgoing.deliver(message.channel, alt_text.t("main.error", e=e), intent="status")
                 except Exception:
                     traceback.print_exc()
         return self.loop.create_task(run())
@@ -2247,8 +2338,7 @@ class Bot(discord.Client):
         if st and (st.get("pane") or st.get("tmux")):
             where = ("tmux `%s`" % st["home"]["session"]) if st.get("home") else \
                 tmuxio.label(st["pane"]) if st.get("pane") else "`tmux -L %s attach -t %s`" % (config.TMUX_SOCKET, st["tmux"])
-            await self.audit("#%s 被刪了。它的 Claude 沒有關，還在 %s；不需要的話請自己關掉，或用 `/attach` 接到新頻道。"
-                             % (channel.name, where))
+            await self.audit(alt_text.t("main.channel_deleted", name=channel.name, where=where))
         self.in_background("board-gone-%s" % channel.id, lambda: self.board_gone(channel.id))  # C-181: never waited on
 
     async def board_gone(self, cid):
@@ -2264,9 +2354,9 @@ class Bot(discord.Client):
             out, _ = await asyncio.wait_for(proc.communicate(), RECONCILE_SECS)
         except asyncio.TimeoutError:
             proc.kill()
-            return await self.audit("重建看板頻道（setup.py board-gone）%d 秒沒跑完，這次先不管" % RECONCILE_SECS)
+            return await self.audit(alt_text.t("main.board_gone_slow", reconcile_secs=RECONCILE_SECS))
         except Exception as e:
-            return await self.audit("重建看板頻道（setup.py board-gone）跑不起來：%s" % e)
+            return await self.audit(alt_text.t("main.board_gone_not_run", e=e))
         print("[board-gone] exit %s: %s" % (proc.returncode, out.decode("utf-8", "replace").strip()[-1000:]), flush=True)
 
     async def on_guild_role_update(self, before, after):
@@ -2290,17 +2380,16 @@ class Bot(discord.Client):
         if getattr(before, "name", None) == getattr(after, "name", None):
             return
         if self.is_audit(after):  # (C-201 6.2) kept by its ID: still the bot's record, said there
-            return await self.audit("#%s 改名為 #%s：機器人照樣記在這個頻道（認的是頻道 ID），不會另開一個" % (before.name, after.name))
+            return await self.audit(alt_text.t("main.renamed_kept", name=before.name, name2=after.name))
         st = self.channels_state.get(str(after.id))
         if not st or not posts.listens(st):
             return
-        st["note_next"] = "（機器人通知：這個頻道已從 #%s 改名為 #%s，頻道 ID %d。之後提到或讀這個頻道請用新名字或 ID。）" % (
-            before.name, after.name, after.id)
+        st["note_next"] = toclaude.NOTE % (toclaude.RENAMED % (before.name, after.name, after.id))
         self.save()
         if self.renamer.mine_said(after.id, after.name):
             return  # (the bot's own rename: said in its #audit line, the others renamed with it)
         if not st.get("where"):
-            return await self.audit("#%s 改名為 #%s" % (before.name, after.name))
+            return await self.audit(alt_text.t("main.renamed", name=before.name, name2=after.name))
         await self.renamer.follow_discord(after, st, before.name)  # (C-201 2b, owner 11-17 point 2 a)
 
     async def on_guild_channel_create(self, channel):
@@ -2347,10 +2436,10 @@ class Bot(discord.Client):
             except discord.HTTPException:
                 return text
         cards = util.embed_text(replied.embeds)
-        who = "另一個頻道傳來的這則訊息" if cards.startswith("📨") else None
+        who = toclaude.REPLY_TO_POST if cards.startswith("📨") else None
         st = self.channels_state.get(str(getattr(message.channel, "id", ""))) or {}
         if who is None and replied.author.bot and str(replied.id) not in (st.get("turns") or {}):
-            who = "機器人先前的這則訊息"  # not a reply the bot has on record as the channel's agent's (P0-6)
+            who = toclaude.REPLY_TO_BOT  # not a reply the bot has on record as the channel's agent's (P0-6)
         content = msgtext.text_of(msgtext.of_discord(replied), reply=False)  # (C-172a P1a: every reader the same way)
         return util.reply_context(replied.author.bot, content, len(replied.attachments), who=who) + text
 
@@ -2359,6 +2448,11 @@ class Bot(discord.Client):
         st = self.chan(ch)
         name = getattr(ch, "name", "DM")
         note = self.note(ch, st)
+        taken = models.take_next(st) if not st.get("session_id") else None  # a new conversation: the model set
+        # for it (altention dc post --model) is the channel's from now; never in the middle of one
+        if taken is not None:
+            self.save()
+            await outgoing.deliver(ch, models.taken_words(taken.get("value")), silent=True, intent="status")
         try:  # the channel's model and permission mode, as its window would be opened with (C-162: the model too)
             model, permission = await self.tmux.chosen_for(st)
         except NotOpened as e:
@@ -2375,7 +2469,7 @@ class Bot(discord.Client):
             if now - t0 < 15 or now - status["last"] < 5:
                 return
             status["last"] = now
-            body = "處理中…（%d 秒）\n```\n%s\n```" % (now - t0, "\n".join(status["lines"]))
+            body = framewords.said("working", n="%d" % (now - t0)) + "\n```\n%s\n```" % "\n".join(status["lines"])
             try:
                 if status["msg"] is None:
                     status["msg"] = await outgoing.deliver(ch, body, intent="status", keep=False)  # (deleted at the end: not kept)
@@ -2409,10 +2503,11 @@ class Bot(discord.Client):
             await self.tmux.cc.failed("start", ch.id, why=res.error, text=res.error)
         elif not res.error and self.mode(st) == "print":
             self.tmux.cc.worked(ch.id, "json")
-        body = frames.defused(res.text) if not res.error else "出錯了：%s" % res.error  # (P0-6: no reserved frame)
+        body = frames.defused(res.text) if not res.error else alt_text.t("main.error_detail", error=res.error)  # (P0-6: no reserved frame)
         tools = ", ".join("%s×%d" % kv for kv in sorted(res.tools.items(), key=lambda kv: -kv[1]))
         tail = self.print_tail(ch.id, st, res.session_id)
-        footer = "-# %s%.0f 秒 · $%.2f%s" % ((tools + " · ") if tools else "", time.time() - t0, res.cost, tail)
+        footer = "-# %s%s · $%.2f%s" % ((tools + " · ") if tools else "", framewords.said("seconds", n="%.0f" % (time.time() - t0)),
+                                         res.cost, tail)
         if held:  # C-162: said on every reply run lower; what is missing, on the first one at this layer
             footer += "\n" + messages.cc("footer_" + held)
             if st.get("cc_told") != held:
@@ -2421,10 +2516,9 @@ class Bot(discord.Client):
                 self.save()
         elif st.pop("cc_told", None):
             self.save()
-        for part in split_message((body or "（沒有文字回覆）") + "\n" + footer):
+        for part in split_message((body or alt_text.t("main.no_text_reply")) + "\n" + footer):
             await outgoing.deliver(ch, part, intent="reply")
-        await self.audit("#%s：%s → %s（%s）" % (name, text.splitlines()[0][:80],
-                                                "錯誤" if res.error else "完成", footer[3:]))
+        await self.audit(alt_text.t("main.turn_audit", name=name, first=text.splitlines()[0][:80], result=alt_text.t("main.turn_error") if res.error else alt_text.t("main.turn_done"), footer=footer[3:]))
 
     async def resume(self, ch, st, ref):
         """`!resume`: list the directory's recent conversations, or switch this channel to one of them. One at a time
@@ -2433,7 +2527,7 @@ class Bot(discord.Client):
         02708ed); it is told to wait."""
         busy = self.__dict__.setdefault("resuming", set())
         if ch.id in busy:
-            return "這個頻道正在接回另一個對話，等它完成再下一次 `!resume`。"
+            return alt_text.t("main.resume_busy")
         busy.add(ch.id)
         try:
             return await self.resume_now(ch, st, ref)
@@ -2444,40 +2538,21 @@ class Bot(discord.Client):
         words = (ref or "").split()
         quiet = "--quiet" in words  # switched without posting its history (owner's report 2026-10-20: the channel holds it already)
         ref = " ".join(w for w in words if w != "--quiet")
-        far = sessions.elsewhere(st)
-        if far:  # its conversations are in that machine's folder (this machine's folder of the same path, if there
-            # is one, holds others: they were listed, and one of them "switched to": #issues 35). Asked of that
-            # machine; the list and every answer are worded as for a conversation here.
-            items, why = await history.far_sessions(far, st["cwd"])
-            if why:
-                return "這個頻道的對話在 %s 上，%s，所以列不出那台的對話、也沒有換對話。" % (far, why)
-        else:
-            items = cc_sessions.recent(st["cwd"])
-        current = st.get("session_id")
-        taken = [c.get("session_id") for k, c in self.channels_state.items() if k != str(ch.id)]
-        if not ref:
-            return sessions.listing(items, current, st.get("history", []), taken)
-        s = sessions.pick(items, ref)
-        if s is None and far:  # an older one than the list shows, by id: asked of that machine, never looked for
-            # in this machine's folder (whose conversations are others); too short a ref names none, as here
-            if len(ref) >= FIND_MIN:
-                s, why = await history.far_sessions(far, st["cwd"], ref)
-                if why:
-                    return "這個頻道的對話在 %s 上，%s，所以找不了 `%s`、也沒有換對話。" % (far, why, ref)
-        elif s is None:
-            s = cc_sessions.find(st["cwd"], ref)
+        s, far, said = await self.resume_pick(ch, st, ref)
         if s is None:
-            return "找不到 `%s`。先用 `!resume` 看清單。" % ref
-        if s["id"] == current:
-            return "這個頻道已經在 `%s` 這個對話上。" % s["id"][:8]
-        if s["id"] in taken:
-            return "`%s` 正被另一個頻道使用，同一個對話不能同時開兩處。" % s["id"][:8]
+            return said
+        current = st.get("session_id")
         await self.tmux.close(ch)  # one Claude per channel; background work in the old session ends with it
         held = list(st.get("history") or [])  # the channel's conversations before this switch (history.seen())
         sessions.remember(st, current)
         sessions.remember(st, s["id"])
         st["session_id"] = s["id"]
         self.save()
+        await self.resume_show(ch, st, far, s, held, quiet)
+        return alt_text.t("main.resumed", id=s["id"][:8], when=s["title"] or " ".join(s["first"].split())[:40], posted=alt_text.t("main.resumed_quiet") if quiet else "")
+
+    async def resume_show(self, ch, st, far, s, held, quiet):
+        """The history of conversation `s` the channel was switched to, posted (none when `quiet`)."""
         try:
             if quiet:
                 pass
@@ -2487,8 +2562,39 @@ class Bot(discord.Client):
                 await history.show(self, ch, st, s["id"], cc_sessions.transcript(st["cwd"], s["id"]), held=held)
         except Exception:
             traceback.print_exc()
-        return "已切到對話 `%s`（%s）%s。下一則訊息會接回它；原本的對話一樣可以用 `!resume` 換回來。" % (
-            s["id"][:8], s["title"] or " ".join(s["first"].split())[:40], "，沒有貼紀錄" if quiet else "")
+
+    async def resume_pick(self, ch, st, ref):
+        """`!resume [ref]`'s conversation: (it, the machine its file is on or None, None), or (None, that machine,
+        what is said instead: the list when no `ref`, or why not). Nothing is changed."""
+        far = sessions.elsewhere(st)
+        if far:  # its conversations are in that machine's folder (this machine's folder of the same path, if there
+            # is one, holds others: they were listed, and one of them "switched to": #issues 35). Asked of that
+            # machine; the list and every answer are worded as for a conversation here.
+            items, why = await history.far_sessions(far, st["cwd"])
+            if why:
+                return None, far, alt_text.t("main.resume_far_list", far=far, why=why)
+        else:
+            items = cc_sessions.recent(st["cwd"])
+        current = st.get("session_id")
+        taken = [c.get("session_id") for k, c in self.channels_state.items() if k != str(ch.id)]
+        if not ref:
+            return None, far, sessions.listing(items, current, st.get("history", []), taken)
+        s = sessions.pick(items, ref)
+        if s is None and far:  # an older one than the list shows, by id: asked of that machine, never looked for
+            # in this machine's folder (whose conversations are others); too short a ref names none, as here
+            if len(ref) >= FIND_MIN:
+                s, why = await history.far_sessions(far, st["cwd"], ref)
+                if why:
+                    return None, far, alt_text.t("main.resume_far_find", far=far, why=why, ref=ref)
+        elif s is None:
+            s = cc_sessions.find(st["cwd"], ref)
+        if s is None:
+            return None, far, alt_text.t("main.resume_not_found", ref=ref)
+        if s["id"] == current:
+            return None, far, alt_text.t("main.resume_same", id=s["id"][:8])
+        if s["id"] in taken:
+            return None, far, alt_text.t("main.resume_taken", id=s["id"][:8])
+        return s, far, None
 
     async def attach(self, ch, ref, project=""):
         """`!attach`: list the Claude Code panes in the owner's tmux, or give one its own channel."""
@@ -2501,14 +2607,14 @@ class Bot(discord.Client):
             if ref != "all":
                 groups = dict((k, v) for k, v in groups.items() if k == ref[len(routes.PROJECT):])
             done = [await self.attach_one(guild, p, project or name) for name, ps in groups.items() for p in ps]
-            return "\n".join(done) if done else "沒有還沒接上的對話%s。" % ("" if ref == "all" else "屬於這個專案")
+            return "\n".join(done) if done else alt_text.t("main.attach_none", scope="" if ref == "all" else alt_text.t("main.attach_scope_project"))
         pane = routes.pick(panes, ref)
         if pane is None:
-            return "找不到 `%s`。先用 `!attach` 看清單。" % ref
+            return alt_text.t("main.attach_not_found", ref=ref)
         taken = routes.routed_to(pane, routes.load()) or self.recorded_on(pane)
         was = ((self.channels_state.get(str(taken)) or {}).get("pane") or {}).get("pid") if taken else None
         if taken and self.get_channel(int(taken)) and not (was and pane.get("pid") and str(was) != str(pane["pid"])):
-            return "這個對話已經接在 <#%s> 了。" % taken  # (a route from another machine's table: not when the number was the old pane's)
+            return alt_text.t("main.attach_taken", taken=taken)  # (a route from another machine's table: not when the number was the old pane's)
         st = self.chan(ch) if isinstance(ch, discord.TextChannel) else None
         if st is not None and not setup.configured(st) and not self.is_audit(ch) and ch.name != "notifications":
             return await self.attach_here(guild, pane, ch)  # a new channel nobody set up yet: it becomes this pane's
@@ -2519,7 +2625,7 @@ class Bot(discord.Client):
         card = self.setup.cards.pop(ch.id, None)
         if card is not None:
             try:
-                await outgoing.deliver(ch, content="✅ 接上了 tmux 的 `%s`。" % routes.window(pane), view=None, intent="card", edit=card)
+                await outgoing.deliver(ch, content=alt_text.t("main.attached_tmux", target=routes.window(pane)), view=None, intent="card", edit=card)
             except discord.HTTPException:
                 pass
         said = await self.attach_one(guild, pane, None, into=ch)
@@ -2549,8 +2655,8 @@ class Bot(discord.Client):
                  and st["pane"].get("host") == pane.get("host") and not archive.same_pane(st["pane"], pane)]
         if not found:
             return None
-        sid, want = await self.pane_session_id(pane), routes.topic(host, pane)
-        same = [x for x in found if sid and x[1].get("session_id") == sid] + [x for x in found if getattr(x[0], "topic", None) == want]
+        sid, want = await self.pane_session_id(pane), routes.topics(host, pane)  # any language's (one written before a switch)
+        same = [x for x in found if sid and x[1].get("session_id") == sid] + [x for x in found if getattr(x[0], "topic", None) in want]
         for c, st in sorted(same, key=lambda x: (not (sid and x[1].get("session_id") == sid), -(x[1].get("last_active") or 0))):
             if await tmuxio.standing(st["pane"]) == "gone":
                 return c
@@ -2562,10 +2668,10 @@ class Bot(discord.Client):
         host, kept_here = pane.get("host") or remote.this_machine(), None
         if into is not None:
             new, back = into, False
-            project = getattr(getattr(into, "category", None), "name", None) or "無"
+            project = getattr(getattr(into, "category", None), "name", None) or alt_text.t("main.no_category")
         else:
             category = await layout.category(guild, project)
-            archived = discord.utils.get(guild.categories, name=config.ARCHIVE_CATEGORY)
+            archived = next((c for n, c in archive.shelves(guild) if n == 1), None)
             kept = archive.remembered_by(self.channels_state, pane)  # an archived channel that followed this pane
             new = self.get_channel(kept) if kept else None
             if new is None:
@@ -2605,16 +2711,10 @@ class Bot(discord.Client):
         where_mod.put(st, getattr(new, "name", None), pane=address, pane_session=pane["session"])  # (after its folder: in its record too)
         await rename_mod.learn_agent(self, st, getattr(new, "name", None))  # (an adapter's pane: its name in the record, C-198)
         # it was started outside the bot and knows nothing of Discord: told with the first message it gets here
-        st["note_next"] = ("（機器人通知：這個對話已接到 Discord 的 #%s（頻道 ID %d），使用者會在那裡跟你對話。你每輪最後的回覆會貼到 "
-                           "Discord：Discord 不支援表格，用清單。要給使用者看檔案（PDF、圖片、報告）就用 `%s dc post %d "
-                           "--file <路徑> \"說明\"` 傳到頻道（上限 8 MB），不要只在這台電腦上打開。）"
-                           % (new.name, new.id, remote.altention_cmd(pane.get("host")), new.id))
+        st["note_next"] = toclaude.NOTE % (toclaude.ATTACHED % (new.name, new.id, remote.altention_cmd(pane.get("host")), new.id))
         self.save()
         await routes.bind_any(pane, new.id)
-        await outgoing.deliver(new, "🔗 這個頻道%s接上了 **%s** 的 tmux `%s:%s`（`%s`）。\n"
-                       "在這裡打字會送進那個對話，它的回覆會出現在這裡；你在終端機那邊打的內容也會顯示。"
-                       "終端機照常可以用。不需要時用 `!detach` 卸下。"
-                       % ("重新" if back else "", host, pane["session"], pane["window"], routes.short_cwd(pane["cwd"], pane.get("host"))),
+        await outgoing.deliver(new, alt_text.t("main.attached_intro", again=alt_text.t("main.attached_again") if back else "", host=host, session=pane["session"], window=pane["window"], pane=routes.short_cwd(pane["cwd"], pane.get("host"))),
                               intent="status")
         if pane.get("host"):  # its transcript is over there: dcremote reads it
             code, out = await remote.dcremote(pane["host"], "backfill", pane["id"], pane["session"], pane["socket"], timeout=60)
@@ -2641,17 +2741,15 @@ class Bot(discord.Client):
             if path is None:
                 pass
             elif back:  # the channel already holds the earlier history: just say where things stand
-                for part in split_message("📜 **目前的最後幾輪**\n\n" + sessions.recap_text(sessions.recap(path))):
+                for part in split_message(alt_text.t("main.last_turns_head") + sessions.recap_text(sessions.recap(path))):
                     await outgoing.deliver(new, part, silent=True, intent="status")
             else:
                 history.mark(st, sid)  # the channel holds it now (owner's report 2026-10-20)
                 self.save()
                 self.loop.create_task(self.backfill(new, sessions.history_messages(path)))
         if kept_here is not None and st.get("session_id") != had:  # started anew in that window: the old one is not lost
-            await outgoing.deliver(new, "這次接上的是另一個對話。要換回原本的：在終端機那個窗格結束 Claude，再跑 `claude --resume%s`。"
-                                   % (" %s" % had[:8] if had else ""), intent="status")
-        return "已接上 `%s`：<#%d>（分類「%s」%s）。" % (routes.window(pane), new.id, project,
-                                                   "，沿用原本的頻道" if kept_here is not None else "，沿用之前封存的頻道" if back else "")
+            await outgoing.deliver(new, alt_text.t("main.attached_other", id=" %s" % had[:8] if had else ""), intent="status")
+        return alt_text.t("main.attached_channel", target=routes.window(pane), id=new.id, project=project, reuse=alt_text.t("main.reuse_kept") if kept_here is not None else alt_text.t("main.reuse_archived") if back else "")
 
     async def backfill(self, ch, messages):
         """Post a session's whole earlier conversation into its new channel, without notifications. Runs on
@@ -2659,11 +2757,11 @@ class Bot(discord.Client):
         try:
             if not messages:
                 return
-            await outgoing.deliver(ch, "📜 **以下是接上之前的完整對話**（共 %d 則訊息，貼完會有結尾標記；這段期間照常可以打字）" % len(messages),
+            await outgoing.deliver(ch, alt_text.t("main.history_head", n=len(messages)),
                                   silent=True, intent="status", keep=False)  # (a backfill is not kept: a few hundred would push
             for part in messages:                                # the channel's cards and boards out of its 500; manager 11-16)
                 await outgoing.deliver(ch, part, silent=True, intent="status", keep=False)
-            await outgoing.deliver(ch, "📜 **以上是接上之前的對話**，從這裡開始是即時的。", silent=True, intent="status", keep=False)
+            await outgoing.deliver(ch, alt_text.t("main.history_end"), silent=True, intent="status", keep=False)
         except Exception:
             traceback.print_exc()
 
@@ -2675,17 +2773,19 @@ class Bot(discord.Client):
             rec = cc_sessions.of_pane(st["pane"]["id"], st.get("pane_session"))
             sid, cwd = (rec["sessionId"], rec.get("cwd") or cwd) if rec else (sid, cwd)
         if not sid:
-            return "這個頻道還沒有對話。"
+            return alt_text.t("main.recap_none")
         pairs = sessions.recap(cc_sessions.transcript(cwd, sid), n)
-        return "📜 **最近 %d 輪**\n\n%s" % (len(pairs), sessions.recap_text(pairs)) if pairs else "讀不到這個對話的內容。"
+        return alt_text.t("main.recap", n=len(pairs), turns=sessions.recap_text(pairs)) if pairs else alt_text.t("main.recap_unreadable")
 
-    async def detach(self, ch, st, why=kinds.DETACHED):
+    async def detach(self, ch, st, why=kinds.DETACHED, to=None):
         """`!detach`: stop following the session (it keeps running, also a window the bot opened, which from
-        then on is just one of the owner's windows) and put the channel away."""
+        then on is just one of the owner's windows) and put the channel away. `to`: the channel that takes the
+        conversation over (〔移到這裡〕, --unarchive back --force): said here, so the channel tells why it was put
+        away (C-213 (3))."""
         if not st.get("pane"):
-            return "這個頻道沒有接在你的 tmux 上，沒有東西可以卸下（要結束對話用 `/reset`）。"
+            return alt_text.t("main.detach_nothing")
         home = st.get("home")
-        where = ("tmux `%s` 裡的視窗" % home["session"]) if home else tmuxio.label(st["pane"])
+        where = (alt_text.t("main.window_in", session=home["session"])) if home else tmuxio.label(st["pane"])
         await self.tmux.close(ch, kill=False)
         place = archive.where_from(ch, ch.guild)  # where it was, for 接回 to put it back there (C-63)
         rec = dict(archive.record(st, why), **place)
@@ -2695,14 +2795,35 @@ class Bot(discord.Client):
         self.channels_state[str(ch.id)] = dict(((k, st[k]) for k in archive.KEPT_HISTORY if k in st), archived=rec,
                                                cwd=st.get("cwd"))  # for 接回; what it has shown and held stays (owner's report 2026-10-20)
         self.save()
+        if to is not None:  # only words: a failure must not stop the putting away nor the taking over (#code-review on 10c4be8e)
+            try:
+                await outgoing.deliver(ch, messages.chanop("moved_away", to=to.id), intent="status")
+            except discord.HTTPException:
+                print("C-213: the moved-away line in %s was not posted" % ch.id, file=sys.stderr)
+                traceback.print_exc()
         try:
             shelf = await archive.shelf(ch.guild)
             await ch.edit(category=shelf, topic=archive.topic_with(place.get("topic") or "", rec))
         except discord.HTTPException as e:
-            return "已卸下，但頻道沒有移到封存（%s）。對話還在：%s" % (e, where)
-        reuse = "" if home else "；之後對同一個 tmux 視窗 `!attach`，會把這個頻道搬回去沿用"
-        return "已卸下。對話還在原處繼續跑（%s），機器人不再跟著它。這個頻道移到「%s」，不會再處理這裡的訊息%s。" % (
-            where, shelf.name, reuse)
+            return alt_text.t("main.detached_not_archived", e=e, where=where)
+        reuse = "" if home else alt_text.t("main.detach_reuse")
+        return alt_text.t("main.detached", where=where, name=shelf.name, reuse=reuse)
+
+    async def stop_work(self, ch, st):
+        """`!stop`, or another channel's Claude's --stop (bot/chanops.py): (whether something was stopped, the words)."""
+        if st.get("kind") == "terminal":
+            if st.get("pane"):
+                await tmuxio.keys(st["pane"], "C-c")
+            return True, alt_text.t("main.ctrl_c_sent")
+        if self.mode(st) == "tmux":
+            done = await self.tmux.stop(ch)
+            far = None if done else self.tmux.unanswered(ch)
+            return done, alt_text.t("main.stopped") if done else messages.far("command", said=far) if far else alt_text.t("main.nothing_running")
+        p = self.procs.get(str(ch.id))
+        if p:
+            p.kill()
+            return True, alt_text.t("main.stopped")
+        return False, alt_text.t("main.nothing_running")
 
     async def attached_may_switch(self, st, cmd, arg):
         """`!mode print` in a channel attached to the owner's own pane here, once that pane runs no Claude Code (C-162:
@@ -2721,13 +2842,13 @@ class Bot(discord.Client):
         st = self.chan(ch)
         tmux = self.mode(st) == "tmux"
         if st.get("kind") == "files" and cmd in ("!reset", "!resume", "!cwd", "!mode", "!screen", "!key", "!stop", "!detach"):
-            await send("這是檔案頻道，`%s` 不適用。直接打字找檔案或打路徑；要改成別的用途，刪掉頻道重開比較乾淨。" % cmd)
-        elif st.get("pane") and not st.get("home") and cmd in ("!reset", "!resume", "!cwd", "!mode") and \
+            await send(alt_text.t("main.files_channel_no", cmd=cmd))
+        elif st.get("pane") and not st.get("home") and cmd in ("!reset", "!cwd", "!mode") and \
                 not await self.attached_may_switch(st, cmd, arg):
-            await send("這個頻道接的是你自己在 tmux 開的對話，`%s` 不適用。要清空對話就直接發 `/clear`；"
-                       "要換對話請 `!detach` 後再 `!attach`。" % cmd)
+            await send(alt_text.t("main.own_tmux_no", cmd=cmd))
         elif cmd == "!help":
-            await send(HELP)
+            for part in split_message(alt_text.t("main.help")):  # English is over Discord's 2000 (#code-review on 378a03d9)
+                await send(part)
         elif cmd == "!attach":
             ref, _, project = arg.strip().partition(" ")
             view = None if ref else routes.buttons(await tmuxio.claude_panes(everywhere=True), routes.load())
@@ -2745,36 +2866,36 @@ class Bot(discord.Client):
         elif cmd == "!setup":
             pane = st.get("pane")
             if st.get("tmux") or (pane and (not st.get("home") or await tmuxio.exists(pane))):
-                await send("這個頻道已經有 Claude 或終端機在用了。要換掉它先 `/reset`（或 `/detach`），再打 `/setup`。")
+                await send(alt_text.t("main.setup_in_use"))
             else:
                 self.channels_state[str(ch.id)] = {"cwd": st.get("cwd") or os.path.dirname(config.ROOT)}
                 self.save()
                 self.setup.cards.pop(ch.id, None)
                 await self.setup.offer(ch)
-                await send("🛠️ 設定卡在上面。")  # from the "/" menu, an unanswered command shows as failed
+                await send(alt_text.t("main.setup_card_above"))  # from the "/" menu, an unanswered command shows as failed
         elif cmd == "!talklimit":
             want = arg.strip().lower()
-            if want in ("off", "0", "none", "關"):
+            if want in framewords.heard("off", "off", "0", "none"):
                 st["talk_limit"] = 0
             elif want.isdigit():
                 st["talk_limit"] = int(want)
-            elif want in ("default", "預設"):
+            elif want in framewords.heard("default", "default"):
                 st.pop("talk_limit", None)
                 st.pop("talk_free", None)
             elif want:
-                return await send("用法：`!talklimit <次數>`、`!talklimit off`（不限制）、`!talklimit default`")
+                return await send(alt_text.t("main.talklimit_usage"))
             self.save()
             await send(talk_limit_said(st, posts.default_limit()))
         elif cmd == "!agentanswers":  # C-176: may other channels' Claude answer this one's questions, menus, plans
             want = arg.strip().lower()
-            if want in ("off", "關"):
+            if want in framewords.heard("off", "off"):
                 st[agentanswer.FLAG] = False
-            elif want in ("on", "開"):
+            elif want in framewords.heard("on", "on"):
                 st.pop(agentanswer.FLAG, None)
             elif want:
-                return await send(AGENT_ANSWERS_USAGE)
+                return await send(alt_text.t("main.agentanswers_usage"))
             self.save()
-            await send(AGENT_ANSWERS_ON if agentanswer.allowed(st) else AGENT_ANSWERS_OFF)
+            await send(alt_text.t("main.agentanswers_on" if agentanswer.allowed(st) else "main.agentanswers_off"))
         elif cmd == "!rename":
             await send(await self.rename(ch, st, arg))
         elif cmd == "!move":  # C-201 2c1 (bot/moving.py)
@@ -2782,14 +2903,11 @@ class Bot(discord.Client):
         elif cmd == "!commands":
             cat = await self.refresh_catalog() if arg.strip() == "refresh" else catalog.load()
             if cat is None:
-                await send("還沒有清單（Claude Code 沒有回應）。稍後再試 `!commands refresh`。")
+                await send(alt_text.t("main.commands_none"))
             else:
-                menu = "　".join("`/%s`" % e["name"] for e in cat["entries"])
-                rest = "　".join("`%s`" % n for n in cat["all"] if n not in [e["run"] for e in cat["entries"]])
-                for part in split_message("**選單裡有的 Claude Code 指令和 skill**（%d 個）\n%s\n\n"
-                                          "**其他的用 `/cc` 執行**（`command` 欄可以打字搜尋）\n%s\n"
-                                          "-# 清單每天更新一次；裝了新的 skill 之後用 `/commands refresh:True` 立刻更新"
-                                          % (len(cat["entries"]), menu, rest)):
+                menu = alt_text.t("main.menu_sep").join("`/%s`" % e["name"] for e in cat["entries"])
+                rest = alt_text.t("main.menu_sep").join("`%s`" % n for n in cat["all"] if n not in [e["run"] for e in cat["entries"]])
+                for part in split_message(alt_text.t("main.commands", n=len(cat["entries"]), menu=menu, rest=rest)):
                     await send(part)
         elif cmd == "!recap":
             for part in split_message(self.recap(st, arg.strip())):
@@ -2810,70 +2928,53 @@ class Bot(discord.Client):
             shown = messages.cc(("status_json" if cc_health.json_alone() else "status_" + held),  # (the screen is fine)
                                 version=cc_health.broken_version("json" if cc_health.json_alone() else "tmux") or "?") if held else \
                 "`%s`" % self.mode(st)
-            info = "版本 `%s`（%s）· 已上線 %d 分鐘 · 進行中 %d 個工作\n這個頻道：模式 %s，工作目錄 `%s`，對話 `%s`" % (
-                git("rev-parse", "--short", "HEAD"), version_note(), up // 60, busy,
-                shown, st["cwd"], st.get("session_id", "（尚未開始）"))
+            info = alt_text.t("main.status", head=git("rev-parse", "--short", "HEAD"), note=version_note(), mins=up // 60, busy=busy, shown=shown, cwd=st["cwd"], session=st.get("session_id", alt_text.t("main.not_started")))
             if remote.problem:
-                info += "\n⚠️ 機器清單讀不出來（%s），先當成只有這台：%s" % (time.strftime("%H:%M", time.localtime(remote.problem[0])), remote.problem[1])
+                info += alt_text.t("main.status_list_unreadable", at=time.strftime("%H:%M", time.localtime(remote.problem[0])), why=remote.problem[1])
             bad = events.bad_summary(os.path.join(STATE, "events"))
             if bad:
-                info += "\n⚠️ 處理失敗、移到 `state/events-bad/` 的事件：%d 個（最新 %s）" % bad
+                info += alt_text.t("main.status_events_bad", n=bad[0], newest=bad[1])
             ctx = st.get("context")
             if st.get("session_id") and not (st.get("pane") or {}).get("host"):  # read it fresh where it is readable
                 ctx = transcript.context(cc_sessions.transcript(st["cwd"], st["session_id"])) or ctx
             if ctx:
-                info += "\ncontext：%dk / %dk tokens（%s，模型 `%s`）" % (
-                    ctx[0] // 1000, transcript.window(ctx[1]) // 1000, events.context_share(ctx)[8:], ctx[1])
+                info += alt_text.t("main.status_context", used=ctx[0] // 1000, window=transcript.window(ctx[1]) // 1000, share=events.context_share(ctx)[8:], model=ctx[1])
             if st.get("pane"):
                 how = await tmuxio.standing(st["pane"])
-                info += "\nClaude Code 對話名稱：`%s`（其他對話用這個名字傳訊息給它）" % (peers.name_of(st) or "不明")
-                info += "\n接上的對話：%s（%s）" % (tmuxio.label(st["pane"]), messages.far("status") if how == "unknown" else
-                                               "Claude 不在這個窗格了" if how == "gone" else "處理中" if st.get("busy") else "待命")
+                info += alt_text.t("main.status_name", name=peers.name_of(st) or alt_text.t("main.name_unknown"))
+                info += alt_text.t("main.status_attached", pane=tmuxio.label(st["pane"]), how=messages.far("status") if how == "unknown" else
+                                               alt_text.t("main.claude_gone") if how == "gone" else alt_text.t("main.busy") if st.get("busy") else alt_text.t("main.idle"))
             elif tmux and st.get("tmux"):
                 shown = await self.tmux.screen(ch, 1)
-                info += "\ntmux：`tmux -L %s attach -t %s`（%s%s）" % (
-                    config.TMUX_SOCKET, st["tmux"],
-                    "未啟動，下一則訊息會自動開" if shown is None else ("處理中" if st.get("busy") else "待命"),
-                    "，背景工作 %d 個" % st["bg"] if st.get("bg") else "")
+                info += alt_text.t("main.status_tmux", tmux_socket=config.TMUX_SOCKET, tmux=st["tmux"], state=alt_text.t("main.not_running") if shown is None else (alt_text.t("main.busy") if st.get("busy") else alt_text.t("main.idle")), bg=alt_text.t("main.bg_jobs", bg=st["bg"]) if st.get("bg") else "")
             await send(info)
         elif cmd == "!reset":
             await resets.new_conversation(self, ch, st)  # (the same way as a Claude's --reset)
-            await send("這個頻道已開始新的對話。原本的對話可以用 `!resume` 接回。")
+            await send(alt_text.t("main.reset_done"))
+        elif cmd == "!resume" and moving.owners(st) and arg.strip():  # the owner's own pane: as /move does it (C-164 C1)
+            await self.mover.resume_command(ch, st, arg.strip(), send)
         elif cmd == "!resume":
             await send(await self.resume(ch, st, arg.strip()))
-        elif cmd == "!stop" and st.get("kind") == "terminal":
-            if st.get("pane"):
-                await tmuxio.keys(st["pane"], "C-c")
-            await send("已送出 Ctrl-C。")
-        elif cmd == "!stop" and tmux:
-            done = await self.tmux.stop(ch)
-            far = None if done else self.tmux.unanswered(ch)
-            await send("已中止。" if done else messages.far("command", said=far) if far else "這個頻道沒有正在跑的工作。")
         elif cmd == "!stop":
-            p = self.procs.get(str(ch.id))
-            if p:
-                p.kill()
-                await send("已中止。")
-            else:
-                await send("這個頻道沒有正在跑的工作。")
+            await send((await self.stop_work(ch, st))[1])
         elif cmd == "!cwd":
             path = os.path.expanduser(arg.strip())
             if not os.path.isdir(path):
-                await send("找不到資料夾：`%s`" % path)
+                await send(alt_text.t("main.no_folder", path=path))
             else:
                 await self.tmux.close(ch)
                 sessions.remember(st, st.get("session_id"))  # still the channel's own: !resume can take it up again
                 st["cwd"] = path
                 st.pop("session_id", None)  # a session is tied to its directory
                 self.save()
-                await send("工作目錄改為 `%s`，並開始新的對話。" % path)
+                await send(alt_text.t("main.cwd_done", path=path))
         elif cmd == "!cctest":  # C-162 section 5.1 B: by hand only (it spends a few Haiku turns)
-            await self.audit("C-162：`!cctest`（#%s）" % getattr(ch, "name", "?"))
+            await self.audit(alt_text.t("main.cctest_audit", channel=getattr(ch, "name", "?")))
             await send(await self.tmux.cc.cctest(send))
         elif cmd == "!mode":
             want = arg.strip()
             if want == "retry":  # C-162 section 2.3: the probe now; it passing lets this machine's channels go back up
-                await self.audit("C-162：`!mode retry`（#%s）" % getattr(ch, "name", "?"))
+                await self.audit(alt_text.t("main.retry_audit", channel=getattr(ch, "name", "?")))
                 await send(await self.tmux.cc.retry(say=send))
             elif want not in ("tmux", "print"):
                 await send(messages.cc("mode_usage", mode=messages.cc("mode_" + self.mode(st))))
@@ -2885,12 +2986,12 @@ class Bot(discord.Client):
                 alone = cc_health.json_alone()  # stream-json broken, the screen fine: said so (#code-review-2 on e36e823)
                 await send(messages.cc("mode_held_json" if alone else "mode_held", want=want, mode=messages.cc("mode_" + held),
                                        version=cc_health.broken_version("json" if alone else "tmux") or "?") if held else
-                           "這個頻道改為 `%s` 模式，對話會接續。" % want)
+                           alt_text.t("main.mode_done", want=want))
         elif cmd == "!screen":
             t = await self.tmux.live_target(ch)
             far = None if t else self.tmux.unanswered(ch)
             await screens.post(self, ch, t, send) if t else await send(
-                messages.far("command", said=far) if far else "這個頻道沒有正在跑的 tmux 對話。")
+                messages.far("command", said=far) if far else alt_text.t("main.no_tmux"))
         elif cmd == "!files":
             root = (st.get("files") or {}).get("root") or st["cwd"]
             await self.files.open(ch, files.host_of(st), root, send=send, target=arg.strip() or None)
@@ -2898,16 +2999,16 @@ class Bot(discord.Client):
             shown = await self.tmux.key(ch, arg.split())
             far = self.tmux.unanswered(ch) if shown is None and arg.split() else None
             await send(fence(shown) if shown is not None else messages.far("command", said=far) if far else
-                       "用法：`!key Down Enter`（這個頻道要有正在跑的 tmux 對話）")
+                       alt_text.t("main.key_usage"))
         elif cmd == "!restart":
             save_json(RESTART_FLAG, {"channel": str(ch.id)})
-            await send("重啟中（tmux 裡的對話不受影響）。")
+            await send(alt_text.t("main.restarting"))
         elif cmd == "!rollback":
             save_json(ROLLBACK_FLAG, {"channel": str(ch.id)})
-            await send("等目前的工作結束後退回上一個正常版本。")
+            await send(alt_text.t("main.rollback_after"))
         else:
-            await send("不認得的指令，輸入 `!help` 看說明。")
-        await self.audit("#%s 指令：%s" % (getattr(ch, "name", "DM"), text[:100]))
+            await send(alt_text.t("main.unknown_command"))
+        await self.audit(alt_text.t("main.command_audit", channel=getattr(ch, "name", "DM"), text=text[:100]))
 
 
 def discord_warnings(out=None):
@@ -2943,6 +3044,8 @@ def move_settings():
     if not line:
         return "", done
     print("[botmove] %s" % line, flush=True)
+    if getattr(line, "code", None) == "waiting":  # nothing new written: the copy was said when it was made
+        return "", done
     said = os.path.join(config.STATE, "botmove-said")
     try:
         with open(said, encoding="utf-8") as f:
@@ -2961,6 +3064,38 @@ def move_settings():
 
 
 END_SECS = 30  # give_up(): the process still here this long after its start task was cancelled → os._exit
+RESTART_END_SECS = 60  # a restart: still here this long after it began → os._exit(EXIT_RESTART) (one is ~3 s)
+
+
+ALWAYS_THERE = ("watch_restart", "Client.", "pump", "main")  # tasks a running bot always has: named last
+
+
+def pending_tasks(loop, most=5):
+    """The coroutines of the tasks not done yet (at most `most`), read from another thread when the loop may hang:
+    what the forced end names (a snapshot; nothing is touched). Those a bot always has go last: the set has no
+    order, and the one that hangs is the one to see (#code-review-2 on e02739ac)."""
+    try:
+        tasks = [t for t in list(asyncio.all_tasks(loop)) if not t.done()] if loop is not None else []
+        names = [getattr(t.get_coro(), "__qualname__", None) or t.get_name() for t in tasks]
+        return sorted(names, key=lambda n: any(w in n for w in ALWAYS_THERE))[:most]
+    except Exception:  # (the set changed under us, a loop closed: nothing to name)
+        return []
+
+
+def note_forced_end(why, secs, left):
+    """state/notice.txt gains the line the next bot says before 已上線 (in #audit)."""
+    line = messages.lease("forced_restart" if why == "restart" else "forced_end", secs=secs,
+                          tasks=alt_text.items(left) if left else "-")
+    try:
+        path = NOTICE
+        prev = ""
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                prev = f.read().strip()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write((prev + "\n" if prev else "") + line)
+    except OSError:
+        pass
 
 
 async def run_bot(bot, token):
@@ -2983,8 +3118,7 @@ def ended(signum, frame):
 
 def main():
     if not config.TOKEN or not config.OWNER_ID:
-        sys.exit("缺少設定：機器人的 token 和擁有者的 ID 都要有。在自己的終端機跑 %s discord"
-                 % os.path.join(os.path.dirname(config.ROOT), "install.sh"))
+        sys.exit(alt_text.t("main.missing_settings", command=os.path.join(os.path.dirname(config.ROOT), "install.sh")))
     os.makedirs(STATE, exist_ok=True)
     with open(os.path.join(STATE, "bot.pid"), "w") as f:
         f.write(str(os.getpid()))

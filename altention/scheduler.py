@@ -84,6 +84,7 @@ import sys
 import time
 
 from . import config, plugin
+from altention import text as alt_text
 
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 LATE_DEFAULT = 3 * 3600
@@ -104,6 +105,12 @@ EPOCH = datetime.datetime(1970, 1, 1)
 class ScheduleError(ValueError):
     """A schedule file (or a time zone) that cannot be used; the message says what is wrong, for its owner."""
 
+
+
+def rounds(n):
+    """The count in a problem said every round ("round 3 in a row"); cron_schedule.to_say leaves it out by these
+    same words (i18n 2b: never by words of its own)."""
+    return alt_text.t("scheduler.rounds", n=n)
 
 class StateUnreadable(Exception):
     """The state file is there but cannot be read or understood. Never the same as "nothing was served"."""
@@ -261,7 +268,7 @@ def zone_dirs():
 def zone(name):
     """The Zone of an IANA name ("Asia/Taipei"); ScheduleError when this machine does not know it."""
     if not isinstance(name, str) or not re.match(r"^[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+)*$", name):
-        raise ScheduleError("時區名稱不對：%r（要像 Asia/Taipei）" % (name,))
+        raise ScheduleError(alt_text.t("scheduler.bad_zone", name=name))
     for folder in zone_dirs():
         try:
             with open(os.path.join(folder, name), "rb") as f:
@@ -273,7 +280,7 @@ def zone(name):
             return found
         except (OSError, ValueError, struct.error, IndexError, TypeError, ArithmeticError, UnicodeError):
             continue
-    raise ScheduleError("這台機器找不到時區 %s 的資料" % name)
+    raise ScheduleError(alt_text.t("scheduler.zone_missing", name=name))
 
 
 _MISSING = object()
@@ -290,15 +297,15 @@ def timezone():
     try:
         core = config.settings().get("core", _MISSING)
     except config.ConfigError as e:
-        return None, "setting", "實例設定讀不出來，不知道時區：%s" % e
+        return None, "setting", alt_text.t("scheduler.settings_unreadable", e=e)
     if core is _MISSING or (isinstance(core, dict) and "timezone" not in core):
         return SystemZone(), "system-default", None
     if not isinstance(core, dict):
-        return None, "setting", "core.timezone 不能用：實例設定的 core 不是物件"
+        return None, "setting", alt_text.t("scheduler.core_not_object")
     try:
         return zone(core["timezone"]), "setting", None
     except ScheduleError as e:
-        return None, "setting", "core.timezone 不能用：%s" % e
+        return None, "setting", alt_text.t("scheduler.timezone_unusable", e=e)
 
 
 # ------------------------------------------------------------------------------------------ schedule files
@@ -306,14 +313,15 @@ def duration(text, units="mh"):
     """Seconds of "10m", "3h" (and "45s" where units allow it)."""
     m = re.match(r"^(\d+)([%s])$" % units, text) if isinstance(text, str) else None
     if not m:
-        raise ScheduleError("時間長度要像 %s，不是 %r" % ("、".join("10" + u for u in units), text))
+        raise ScheduleError(alt_text.t("scheduler.duration", examples=alt_text.items("10" + u for u in units),
+                                       text=text))
     return int(m.group(1)) * {"s": 1, "m": 60, "h": 3600}[m.group(2)]
 
 
 def _clock(text):
     m = re.match(r"^(\d{1,2}):(\d{2})$", text) if isinstance(text, str) else None
     if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
-        raise ScheduleError("at 要是 24 小時制的 HH:MM，不是 %r" % (text,))
+        raise ScheduleError(alt_text.t("scheduler.at_format", text=text))
     return int(m.group(1)) * 60 + int(m.group(2))
 
 
@@ -322,7 +330,7 @@ def _days(days):
         return None
     if isinstance(days, list) and days and all(d in DAYS for d in days):
         return sorted({DAYS.index(d) for d in days})
-    raise ScheduleError('days 要是 "daily" 或 mon…sun 的清單，不是 %r' % (days,))
+    raise ScheduleError(alt_text.t("scheduler.days_format", days=days))
 
 
 def stable_name():
@@ -333,11 +341,11 @@ def stable_name():
         listed = config.inventory().get("machines") or {}
         name = config.name_of(config.stated_name()) or config.name_of(config.hostname())
     except config.ConfigError as e:
-        return None, "機器清單讀不出來（%s）" % e
+        return None, alt_text.t("scheduler.machines_unreadable", e=e)
     if not listed:
-        return None, "沒有機器清單"
+        return None, alt_text.t("scheduler.no_machines")
     if name is None:
-        return None, "這台不在機器清單上"
+        return None, alt_text.t("scheduler.not_listed")
     return name, None
 
 
@@ -354,7 +362,7 @@ def machine_spread(every, host=None):
     if host is None:
         host = hostname()
         if host is None:
-            return 0, stable_name()[1] or "這台沒有穩定的機器名"
+            return 0, stable_name()[1] or alt_text.t("scheduler.no_name")
     minute = int(hashlib.md5(host.encode()).hexdigest(), 16) % 60
     return minute % max(1, every // 60) * 60, why
 
@@ -366,59 +374,59 @@ def machine_offset(every, host=None):
 
 def _when(when, host=None):
     if not isinstance(when, dict):
-        raise ScheduleError("when 要是物件")
+        raise ScheduleError(alt_text.t("scheduler.when_object"))
     kinds = [k for k in ("at", "every", "once") if k in when]
     if len(kinds) != 1:
-        raise ScheduleError("when 要有 at、every、once 其中一個（只能一個）")
+        raise ScheduleError(alt_text.t("scheduler.when_one"))
     if kinds[0] == "at":
         return {"kind": "at", "at": _clock(when["at"]), "days": _days(when.get("days"))}
     if kinds[0] == "every":
         every = duration(when["every"])
         if not 60 <= every <= 86400:
-            raise ScheduleError("every 要在 1m 到 24h 之間")
+            raise ScheduleError(alt_text.t("scheduler.every_range"))
         by_machine, note = when.get("offset") == "machine", None
         if by_machine:
             offset, note = machine_spread(every, host)
         else:
             offset = duration(when["offset"]) if "offset" in when else 0
         if offset >= every:
-            raise ScheduleError("offset 要比 every 小")
+            raise ScheduleError(alt_text.t("scheduler.offset_small"))
         return {"kind": "every", "every": every, "offset": offset, "offset_by": "machine" if by_machine else None,
                 "offset_note": note}
     try:
         once = datetime.datetime.strptime(when["once"], "%Y-%m-%d %H:%M")
     except (TypeError, ValueError):
-        raise ScheduleError("once 要像 2026-10-08 09:00，不是 %r" % (when["once"],))
+        raise ScheduleError(alt_text.t("scheduler.once_format", once=when["once"]))
     return {"kind": "once", "once": once}
 
 
 def _do(do):
     if not isinstance(do, dict) or ("message" in do) == ("run" in do):
-        raise ScheduleError("do 要有 message 或 run 其中一個（只能一個）")
+        raise ScheduleError(alt_text.t("scheduler.do_one"))
     log = do.get("log")
     if log is not None and (not isinstance(log, str) or not log.strip()):
-        raise ScheduleError("log 要是檔案路徑")
+        raise ScheduleError(alt_text.t("scheduler.log_path"))
     if "message" in do:
         if not isinstance(do["message"], str) or not do["message"].strip():
-            raise ScheduleError("message 不能是空的")
+            raise ScheduleError(alt_text.t("scheduler.message_empty"))
         channel = do.get("channel")
         if channel is not None and not isinstance(channel, (str, int)):
-            raise ScheduleError("channel 要是名稱或 ID")
+            raise ScheduleError(alt_text.t("scheduler.channel_kind"))
         return _traced(do, {"message": do["message"], "channel": None if channel is None else str(channel), "log": log,
                             "retry": False})
     if not isinstance(do["run"], str) or not do["run"].strip():
-        raise ScheduleError("run 不能是空的")
+        raise ScheduleError(alt_text.t("scheduler.run_empty"))
     output = do.get("output", "none")
     if output not in OUTPUTS:
-        raise ScheduleError("output 要是 %s 其中一個，不是 %r" % ("、".join(OUTPUTS), output))
+        raise ScheduleError(alt_text.t("scheduler.output_kind", choices=alt_text.items(OUTPUTS), output=output))
     timeout = do.get("timeout")
     if isinstance(timeout, str):
         timeout = duration(timeout, "smh")
     if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
-        raise ScheduleError("timeout 要是秒數或像 30s、10m 的長度")
+        raise ScheduleError(alt_text.t("scheduler.timeout_kind"))
     env = do.get("env") or {}
     if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
-        raise ScheduleError("env 要是「名稱: 文字」的物件")
+        raise ScheduleError(alt_text.t("scheduler.env_kind"))
     return _traced(do, {"run": do["run"], "output": output, "timeout": timeout, "env": dict(env), "log": log,
                         "retry": False})
 
@@ -432,7 +440,7 @@ def _traced(do, parsed):
 
 def _retry(do, parsed):
     if "retry" in do and not isinstance(do["retry"], bool):
-        raise ScheduleError("retry 要是 true 或 false")
+        raise ScheduleError(alt_text.t("scheduler.retry_bool"))
     parsed["retry"] = do.get("retry", False)
     return parsed
 
@@ -454,7 +462,7 @@ def _late(value, default):
         return default
     late = duration(value)
     if late > LATE_MAX:
-        raise ScheduleError("late 最多 %d 天" % (LATE_MAX // 86400))
+        raise ScheduleError(alt_text.t("scheduler.late_max", days=LATE_MAX // 86400))
     return late
 
 
@@ -468,51 +476,51 @@ def parse(data, host=None):
     if isinstance(data, list):
         data = {"items": data}
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
-        raise ScheduleError("要有 items 清單")
+        raise ScheduleError(alt_text.t("scheduler.items_needed"))
     channel = data.get("channel")
     if channel is not None and not isinstance(channel, (str, int)):
-        raise ScheduleError("channel 要是名稱或 ID")
+        raise ScheduleError(alt_text.t("scheduler.channel_kind"))
     file_late = _late(data.get("late"), None)
     items, seen = [], set()
     for n, raw in enumerate(data["items"]):
-        label = "第 %d 項" % (n + 1)
+        label = alt_text.t("scheduler.item_number", n=n + 1)
         try:
             if not isinstance(raw, dict):
-                raise ScheduleError("要是物件")
+                raise ScheduleError(alt_text.t("scheduler.item_object"))
             name = raw.get("name")
             if not isinstance(name, str) or not name.strip():
-                raise ScheduleError("要有 name")
-            label = "「%s」" % name
+                raise ScheduleError(alt_text.t("scheduler.name_needed"))
+            label = alt_text.t("scheduler.item_name", name=name)
             if name in seen:
-                raise ScheduleError("name 重複了")
+                raise ScheduleError(alt_text.t("scheduler.name_twice"))
             seen.add(name)
             if "when" in raw or "do" in raw:
                 when, do = _when(raw.get("when"), host), _retry(raw.get("do") or {}, _do(raw.get("do")))
             # COMPAT: 還用舊格式（at、days、text）的排程檔；各插件的排程檔都改成 when 和 do 之後（階段 4）
             else:  # the older form: at, days, text beside the name
                 if "text" not in raw:
-                    raise ScheduleError("要有 when 和 do（舊格式是 at、days、text）")
+                    raise ScheduleError(alt_text.t("scheduler.when_do_needed"))
                 when = _when({"at": raw.get("at"), "days": raw.get("days")}, host)
                 do = _do({"message": raw["text"]})
             if "message" in do and do["channel"] is None and channel is not None:
                 do["channel"] = str(channel)
             default = file_late if file_late is not None else when["every"] if when["kind"] == "every" else LATE_DEFAULT
             if raw.get("timezone") not in (None, "machine"):
-                raise ScheduleError('timezone 只能是 "machine"（照這台機器的時區），不寫就照實例的時區')
+                raise ScheduleError(alt_text.t("scheduler.timezone_machine"))
             if not isinstance(raw.get("enabled", True), bool):
-                raise ScheduleError("enabled 要是 true 或 false，不是 %r" % (raw["enabled"],))
+                raise ScheduleError(alt_text.t("scheduler.enabled_bool", enabled=raw["enabled"]))
             if not isinstance(raw.get("scheduler", True), bool):
-                raise ScheduleError("scheduler 要是 true 或 false，不是 %r" % (raw["scheduler"],))
+                raise ScheduleError(alt_text.t("scheduler.scheduler_bool", scheduler=raw["scheduler"]))
             forbidden = getattr(plugin, "forbidden_run", None)  # the rule lives with the plugin files
             if forbidden is not None and forbidden(raw):
-                raise ScheduleError('同步和引擎更新不進排程器；要留在自己的 cron 行就標 "scheduler": false')
+                raise ScheduleError(alt_text.t("scheduler.no_sync"))
             item = {"name": name, "enabled": raw.get("enabled", True), "do": do, "order": n,
                     "late": _late(raw.get("late"), default), "timezone": raw.get("timezone"),
                     "mark": _mark(when, raw.get("timezone")), "scheduler": raw.get("scheduler", True)}
             item.update(when)
             items.append(item)
         except ScheduleError as e:
-            raise ScheduleError("%s：%s" % (label, e))
+            raise ScheduleError(alt_text.t("scheduler.labelled", label=label, e=e))
     return {"channel": None if channel is None else str(channel), "items": items}
 
 
@@ -524,16 +532,16 @@ def load(path, host=None):
         with open(os.path.expanduser(path), encoding="utf-8") as f:
             data = json.load(f)
     except OSError as e:
-        raise ScheduleError("讀不到（%s）" % (e.strerror or e))
+        raise ScheduleError(alt_text.t("scheduler.unreadable", why=e.strerror or e))
     except ValueError as e:
-        raise ScheduleError("不是正確的 JSON（%s）" % e)
+        raise ScheduleError(alt_text.t("scheduler.not_json", e=e))
     name = None
     if isinstance(data, dict) and "items" not in data and ("schedules" in data or isinstance(data.get("name"), str)):
         name = data["name"] if isinstance(data.get("name"), str) else None
         raw = data
         data = data.get("schedules", [])  # a plugin that schedules nothing: an empty schedule, not a broken file
         if not isinstance(data, list):
-            raise ScheduleError("schedules 要是清單")
+            raise ScheduleError(alt_text.t("scheduler.schedules_list"))
         if name and data:
             data = overridden(name, raw, path, host)
     out = parse(data, host)
@@ -570,13 +578,16 @@ def describe(item):
                                  "daily" if item["days"] is None else ",".join(DAYS[d] for d in item["days"]))
     elif item["kind"] == "every":
         when = "every %s" % _span(item["every"]) + (" offset %s" % _span(item["offset"]) if item["offset"] else "")
-        when += "（依機器%s）" % ("：" + item["offset_note"] + "，用 0" if item["offset_note"] else "") if item["offset_by"] else ""
+        if item["offset_by"]:
+            when += alt_text.t("scheduler.by_machine_note", note=item["offset_note"]) if item["offset_note"] else \
+                alt_text.t("scheduler.by_machine")
     else:
         when = "once %s" % item["once"].strftime("%Y-%m-%d %H:%M")
     what = "message" if "message" in item["do"] else "run"
-    return "%s：%s %s（%s，late %s%s）%s" % (item["name"], "開" if item["enabled"] else "關", when, what, _span(item["late"]),
-                                        "，機器時區" if item["timezone"] else "",
-                                        "" if item["scheduler"] else "（留在 cron，排程器不接手）")
+    return alt_text.t("scheduler.item_line", name=item["name"], when=when, what=what, late=_span(item["late"]),
+                      state=alt_text.t("scheduler.on" if item["enabled"] else "scheduler.off"),
+                      zone=alt_text.t("scheduler.machine_zone") if item["timezone"] else "",
+                      cron="" if item["scheduler"] else alt_text.t("scheduler.kept_in_cron"))
 
 
 def _span(seconds):
@@ -689,8 +700,7 @@ def _plan(schedules, state, now, tz):
             limit = FUTURE_ROUNDS * item["every"] if item["kind"] == "every" else FUTURE_MAX
             ahead = entry is not None and entry["slot"] - now > limit
             if ahead:
-                notes.append((path, "「%s」的紀錄比現在晚 %s 以上（時鐘跳過？），重設起點，從現在開始算"
-                              % (item["name"], _span(limit))))
+                notes.append((path, alt_text.t("scheduler.clock_jumped", name=item["name"], span=_span(limit))))
             if ahead or entry is None or entry["state"] == "off" or entry.get("when") not in (None, item["mark"]):
                 new = {"key": key, "path": path, "item": item, "state": "seen", "was": was}
                 fresh.append(new)
@@ -701,8 +711,8 @@ def _plan(schedules, state, now, tz):
                         new["start"] = slot - 1
                         found.append({"key": key, "path": path, "item": item, "slot": slot, "_file": n, "retry": False})
                     elif slot < now:
-                        notes.append((path, "「%s」這一筆 once（%s）第一次見到時已經過期，不會發"
-                                      % (item["name"], item["once"].strftime("%Y-%m-%d %H:%M"))))
+                        notes.append((path, alt_text.t("scheduler.once_past", name=item["name"],
+                                                       once=item["once"].strftime("%Y-%m-%d %H:%M"))))
                 continue
             if tz is None and needs_zone(item):
                 held.append({"key": key, "path": path, "item": item})
@@ -733,7 +743,8 @@ def _judge(paths, state, now, tz, host, loaded=None):
     out = _plan(schedules, state, now, tz)
     out["problems"] = list(problems) + out.pop("notes")
     if out["held"]:
-        out["problems"].append(("core.timezone", "不知道時區，這些項目先不做：%s" % "、".join(d["item"]["name"] for d in out["held"])))
+        names = alt_text.items(d["item"]["name"] for d in out["held"])
+        out["problems"].append(("core.timezone", alt_text.t("scheduler.zone_held", names=names)))
     return out
 
 
@@ -786,17 +797,17 @@ def _read_entries(path):
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as e:
-        raise StateUnreadable("%s 存在但讀不出來（%s）" % (path, e))
+        raise StateUnreadable(alt_text.t("scheduler.state_unreadable", path=path, e=e))
     sent = data.get("sent", {}) if isinstance(data, dict) else None
     if not isinstance(sent, dict):
-        raise StateUnreadable("%s 的內容不是排程器的狀態" % path)
+        raise StateUnreadable(alt_text.t("scheduler.state_not_state", path=path))
     out = {}
     for key, value in sent.items():
         if (isinstance(value, dict) and isinstance(value.get("slot"), int) and not isinstance(value["slot"], bool)
               and value.get("state") in STATES):
             out[key] = dict(value)
             continue
-        raise StateUnreadable("%s 裡「%s」的紀錄看不懂" % (path, key))
+        raise StateUnreadable(alt_text.t("scheduler.entry_unreadable", path=path, entry=key))
     return out
 
 
@@ -908,7 +919,7 @@ def claim(machine, key, slot, now=None, tz=None, dry=False, mark=None, retry=Fal
     try:
         return _update(machine, dry, change)
     except OSError as e:
-        raise StateUnwritable("%s 寫不進去（%s）" % (sent_path(machine, dry), e.strerror or e))
+        raise StateUnwritable(alt_text.t("scheduler.unwritable", path=sent_path(machine, dry), why=e.strerror or e))
 
 
 def finish(machine, key, slot, ok, note="", now=None, dry=False):
@@ -947,7 +958,7 @@ def forget(machine, path, dry=False):
     try:
         return _update(machine, dry, change)
     except OSError as e:
-        raise StateUnwritable("%s 寫不進去（%s）" % (sent_path(machine, dry), e.strerror or e))
+        raise StateUnwritable(alt_text.t("scheduler.unwritable", path=sent_path(machine, dry), why=e.strerror or e))
 
 
 def _split_key(key):
@@ -1013,8 +1024,8 @@ def note_files(machine, good, bad, now=None, dry=False, labels=None):
                 mine = count >= NOTIFY_AFTER and (told is None or at - told >= NOTIFY_AGAIN or at < told)
                 if mine:
                     told = at
-                    tell.append("排程器連續 %d 輪讀不懂%s排程檔 %s，裡面的項目都停著：%s"
-                                % (count, "插件「%s」的" % plugin_name if plugin_name else "", p, why))
+                    whose = alt_text.t("scheduler.whose_plugin", plugin_name=plugin_name) if plugin_name else ""
+                    tell.append(alt_text.t("scheduler.file_unreadable_rounds", count=count, whose=whose, path=p, why=why))
                 new[real] = {"plugin": plugin_name, "count": count, "since": was.get("since", at), "last": at,
                              "told": told, "why": why}
             if new != old:
@@ -1229,11 +1240,11 @@ def start_round(paths, machine, now=None, tz=None, host=None, dry=False, labels=
         out["zone"] = tz
         if tz is None:
             count, tell = note_bad_round(machine, problem, now, dry, "zone")
-            text = "%s；需要時區的項目先不做（連續第 %d 輪）" % (problem, count)
+            text = alt_text.t("scheduler.zone_wait", problem=problem, rounds=rounds(count))
             out["problems"].append(("core.timezone", text))
             lines.append({"file": "core.timezone", "problem": text})
             if tell:
-                out["notify"].append("排程器連續 %d 輪拿不到時區，照時刻跑的項目都停著：%s" % (count, problem))
+                out["notify"].append(alt_text.t("scheduler.zone_rounds", count=count, problem=problem))
         else:
             clear_bad_rounds(machine, dry, "zone")
     loaded = _load_all(paths, host)
@@ -1244,18 +1255,18 @@ def start_round(paths, machine, now=None, tz=None, host=None, dry=False, labels=
         except StateUnreadable as e:
             count, tell = note_bad_round(machine, str(e), now, dry, "state")
             if count < NOTIFY_AFTER:
-                raise StateUnreadable("%s；這一輪不做也不寫（連續第 %d 輪）" % (e, count))
+                raise StateUnreadable(alt_text.t("scheduler.round_skipped", e=e, rounds=rounds(count)))
             try:
                 aside = set_aside(machine, now, dry)
             except OSError as moved:
                 if tell:
-                    out["notify"].append("排程器的狀態連續 %d 輪讀不出來，也移不開，這台的排程都停著：%s" % (count, e))
-                raise StateUnreadable("%s；移不開（%s），這一輪不做也不寫（連續第 %d 輪）" % (e, moved, count))
+                    out["notify"].append(alt_text.t("scheduler.state_rounds", count=count, e=e))
+                raise StateUnreadable(alt_text.t("scheduler.state_stuck", e=e, moved=moved, rounds=rounds(count)))
             state = read_state(machine, dry)
             if aside:
-                text = "狀態連續 %d 輪讀不出來，已改名留著：%s；重新開始，每一項都當成第一次見到（這一輪不發）" % (count, aside)
+                text = alt_text.t("scheduler.state_set_aside", count=count, aside=aside)
                 out["problems"].append((sent_path(machine, dry), text))
-                out["notify"].append("排程器的%s（%s）" % (text, e))
+                out["notify"].append(alt_text.t("scheduler.notify_state", text=text, e=e))
         j = _judge(paths, state, now, tz, host, loaded)
         out["problems"] += [p for p in j["problems"] if p[0] != "core.timezone"]
         out["fresh"], out["held"], out["gone"], out["not_mine"] = j["fresh"], j["held"], j["gone"], j["not_mine"]
@@ -1289,7 +1300,7 @@ def record_only(paths, machine, now=None, tz=None, host=None, labels=None):
                 finish(machine, d["key"], d["slot"], True, now=now, dry=True)
                 found.append(d)
         except (StateUnreadable, StateUnwritable) as e:
-            problems.append((sent_path(machine, True), "「%s」沒有領到，不做：%s" % (d["item"]["name"], e)))
+            problems.append((sent_path(machine, True), alt_text.t("scheduler.not_claimed", name=d["item"]["name"], e=e)))
             whole = False
     record(machine, [{"at": zone.iso(now), "file": d["path"], "item": d["item"]["name"], "slot": zone.iso(d["slot"]),
                       "do": "message" if "message" in d["item"]["do"] else "run", "late": now - d["slot"],
@@ -1351,11 +1362,11 @@ def check(paths, out=None):
         try:
             schedule = load(path)
         except ScheduleError as e:
-            out.write("%s：讀不懂（%s）\n" % (path, e))
+            out.write(alt_text.t("scheduler.check_unreadable", path=path, e=e))
             bad = 1
             continue
         if not schedule["items"]:
-            out.write("%s：沒有任何項目\n" % path)
+            out.write(alt_text.t("scheduler.check_empty", path=path))
         for item in schedule["items"]:
             out.write("%s · %s\n" % (path, describe(item)))
     return bad
@@ -1364,7 +1375,7 @@ def check(paths, out=None):
 def main(argv):
     if len(argv) >= 2 and argv[0] == "--check":
         return check(argv[1:])
-    sys.stderr.write("用法：python3 -m altention.scheduler --check 排程檔…\n")
+    sys.stderr.write(alt_text.t("scheduler.usage"))
     return 2
 
 

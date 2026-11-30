@@ -15,6 +15,7 @@ import time
 from altention.connectors.claude_code import process as cc_process
 from altention.connectors.claude_code import screen as cc_screen  # (this module has a screen() of its own)
 from altention.connectors.claude_code import typist as cc_typing
+from . import wordscore
 
 
 # How a message is typed (the pace, the new-line key, the Escapes' gap, vim) is the connector's: cc_typing.
@@ -91,9 +92,11 @@ def label(t):
     if isinstance(t, dict):  # (a server's name, as a pane taken over is kept before its window is found, reads -L, and
         # an id not known yet is said so: drill 11-08 showed "tmux -S dcbot（窗格 ?）")
         sock, pane_id = str(t.get("socket") or ""), t.get("id")
-        where = ("的 tmux %s %s" % ("-S" if "/" in sock else "-L", sock)) if sock else "機器人的 tmux"
-        return "%s%s（%s）" % ("%s 上" % t["host"] if t.get("host") else "", where if t.get("host") else where.lstrip("的 "),
-                             "窗格 %s" % pane_id if pane_id not in (None, "", "?") else "窗格還沒找到")
+        pane = wordscore.t("tmuxio.pane", pane_id=pane_id) if pane_id not in (None, "", "?") else wordscore.t("tmuxio.pane_not_found")
+        if not sock:
+            return wordscore.t("tmuxio.label_host_bot" if t.get("host") else "tmuxio.label_bot", host=t.get("host"), pane=pane)
+        return wordscore.t("tmuxio.label_host_socket" if t.get("host") else "tmuxio.label_socket", host=t.get("host"),
+                           flag="-S" if "/" in sock else "-L", socket=sock, pane=pane)
     return "tmux -L %s attach -t %s" % (bot_socket(), t)
 
 
@@ -468,7 +471,7 @@ async def open_window(socket, session, window_name, cwd, argv, env=None, host=No
     if code != 0 or not pane.startswith("%"):
         # has-session's own failure only matters when the next step failed too ("can't find session" is how it
         # says no; anything else, like the shell's "not found", explains a "duplicate session" that follows)
-        return _not_opened(host, session, said + (tried or ["%s 結束碼 %s，沒有給新視窗的編號" % (cmd[0], code)]), why)
+        return _not_opened(host, session, said + (tried or [wordscore.t("tmuxio.no_window_id", command=cmd[0], code=code)]), why)
     return dict({"socket": socket, "id": pane, "pid": pid}, **({"host": host} if host else {}))
 
 
@@ -491,8 +494,8 @@ async def socket_folder(socket, host=None):
 
 
 def _not_opened(host, session, said, why):
-    text = "；".join(dict.fromkeys(s for s in said if s))
-    print("open_window: %s%s: %s" % ("%s 上的 " % host if host else "", session, text or "沒有說原因"), flush=True)
+    text = wordscore.t("tmuxio.said_sep").join(dict.fromkeys(s for s in said if s))
+    print("open_window: %s%s: %s" % ("%s:" % host if host else "", session, text or "no reason given"), flush=True)  # (supervisor.out only)
     if why is not None and text:
         why.append(text)
     return None
@@ -677,10 +680,14 @@ def parse_look(out):
     return found
 
 
+SKIPPED = "the bot's own server on this machine: not looked at"  # (look_sockets: never read as gone)
+
+
 async def look_sockets(with_bot=True):
     """C-201's look at this machine: {socket path: {"panes": [...]} or {"gone": True} (the socket's server is not
-    there) or {"error": why} (not known)} for every server in this user's own socket folder (socket_dir(): only this
-    uid's), the bot's own too when `with_bot`; never the test servers (dcbot-*, dctest*). Read only. The folder
+    there) or {"error": why} (not known; a server in `skip`: SKIPPED)} for every server in this user's own socket
+    folder (socket_dir(): only this uid's), the bot's own too when `with_bot`; never the test servers (dcbot-*,
+    dctest*). Read only. The folder
     itself not readable: {"error": why} (a socket's key is its path, never "error")."""
     d, out = socket_dir(), {}
     try:
@@ -690,9 +697,12 @@ async def look_sockets(with_bot=True):
     except OSError as e:
         return {"error": str(e)}
     for n in names:
-        if n.startswith(("dcbot-", "dctest")) or n in _set.get("skip", ()) or (n == _set.get("socket") and not with_bot):
+        if n.startswith(("dcbot-", "dctest")) or (n == _set.get("socket") and not with_bot):
             continue
         sock, err = os.path.join(d, n), []
+        if n in _set.get("skip", ()):  # (dcremote: this machine's bot server. Said, not left out: a look from the bot
+            out[sock] = {"error": SKIPPED}  # that took over took its panes for gone, 11-20; not known there)
+            continue
         code, text = await tmux("list-panes", "-a", "-F", LOOK_FORMAT, socket=sock, err=err)
         if code == 0:
             out[sock] = {"panes": parse_look(text)}

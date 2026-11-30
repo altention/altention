@@ -1,0 +1,14 @@
+{
+ "terminal.no_shell_why": "Could not open a shell in tmux `{session}` ({why})",
+ "terminal.no_shell": "Could not open a shell in tmux `{session}`",
+ "terminal.rerun": "🔁 Run again",
+ "terminal.screen": "📺 Screen",
+ "terminal.error": "Something went wrong: {error}",
+ "terminal.running": "\n-# ⏳ Running",
+ "terminal.finished": "\n-# {mark} exit code {code} · {secs:.0f} s",
+ "terminal.running_for": "\n-# ⏳ Running {secs:.0f} s",
+ "terminal.full_output": "Full output:",
+ "terminal.owner_only": "Only the owner can use this.",
+ "terminal.no_shell_open": "(no shell open)",
+ "terminal.command_gone": "Cannot find this command any more."
+}

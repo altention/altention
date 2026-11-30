@@ -11,6 +11,7 @@ and the picture is posted without one (checked here, for both). Standard library
 import json
 import os
 import re
+from altention import text as alt_text
 
 SIDECAR = ".source.json"
 MAX_SOURCE = 64 * 1024        # bytes of UTF-8
@@ -21,24 +22,24 @@ LANG = re.compile(r"[A-Za-z0-9+-]{1,20}")
 def check(obj):
     """(the object as kept, None) or (None, why)."""
     if not isinstance(obj, dict):
-        return None, "不是一個物件"
+        return None, alt_text.t("sources.not_object")
     out = {}
     for key in ("kind", "tool"):
         v = obj.get(key)
         if not isinstance(v, str) or not " ".join(v.split()):
-            return None, "%s 要是一段字" % key
+            return None, alt_text.t("sources.not_text", field=key)
         if len(" ".join(v.split())) > MAX_WORDS:
-            return None, "%s 超過 %d 字" % (key, MAX_WORDS)
+            return None, alt_text.t("sources.too_long", field=key, max_words=MAX_WORDS)
         out[key] = " ".join(v.split())
     lang = obj.get("lang")
     if not isinstance(lang, str) or not LANG.fullmatch(lang):
-        return None, "lang 只能是英數字、+、-（最多 20 字）"
+        return None, alt_text.t("sources.lang")
     out["lang"] = lang
     source = obj.get("source")
     if not isinstance(source, str) or not source.strip():
-        return None, "source 要是一段字"
+        return None, alt_text.t("sources.source_not_text")
     if len(source.encode("utf-8")) > MAX_SOURCE:
-        return None, "source 超過 %d KB" % (MAX_SOURCE // 1024)
+        return None, alt_text.t("sources.source_too_big", kb=MAX_SOURCE // 1024)
     out["source"] = source
     return out, None
 
@@ -54,6 +55,6 @@ def sidecar(path):
             data = f.read(MAX_SOURCE * 2 + 4096)  # (JSON escapes: a source within the limit fits in this)
         obj = json.loads(data.decode("utf-8"))
     except (OSError, ValueError) as e:
-        return None, "讀不懂 %s（%s）" % (os.path.basename(side), e.__class__.__name__)
+        return None, alt_text.t("sources.unreadable", file=os.path.basename(side), name=e.__class__.__name__)
     got, why = check(obj)
-    return got, (why and "%s：%s" % (os.path.basename(side), why))
+    return got, (why and alt_text.t("sources.in_file", file=os.path.basename(side), why=why))

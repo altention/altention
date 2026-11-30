@@ -1,0 +1,20 @@
+{
+ "card.button_dict": "a button must be a dict: {b!r}",
+ "card.button_id": "a button's id is letters, digits and .-_ only, at most 20: {id!r}",
+ "card.button_label": "button {id} needs a label, at most {label_max:d} characters",
+ "card.button_style": "button {id}'s style can only be {styles}",
+ "card.button_action": "button {id}'s action can only be {actions}",
+ "card.update_go_arg": "update_go's arg must be a version (vX.Y.Z): {arg!r}",
+ "card.ask_claude_arg": "ask_claude's arg needs words",
+ "card.card_id": "card_id is letters, digits and .-_ only, at most 40: {card_id!r}",
+ "card.no_text": "a card needs content",
+ "card.text_str": "text must be a string",
+ "card.cut": "\n…(too long, the rest is cut)",
+ "card.buttons_max": "at most {buttons_max:d} buttons",
+ "card.button_id_twice": "two buttons have the same id",
+ "card.details": "details must be a string, at most {details_max:d} characters",
+ "card.from_name": "altention update on {host}",
+ "card.not_sent": "could not be sent: {name}: {e}",
+ "card.not_sent_said": "could not be sent: {said}",
+ "card.exit_code": "exit code {code:d}"
+}

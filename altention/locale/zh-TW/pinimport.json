@@ -1,0 +1,5 @@
+{
+ "pinimport.imported": "[ledger] 先前釘選的 dcctl 訊息匯入完成：{n:d} 則{by_channel}（之後 dcctl edit 照 ledger 判斷）",
+ "pinimport.by_channel": "（{channels}）",
+ "pinimport.channel_count": "<#{channel}> {n:d} 則"
+}

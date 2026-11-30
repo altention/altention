@@ -1,0 +1,10 @@
+{
+ "transcripts.bad_id": "Not a valid conversation id ({sid!r})",
+ "transcripts.no_record": "Cannot find this conversation's record ({record})",
+ "transcripts.unexpected_file": "The record has a file it should not have: {name!r}",
+ "transcripts.not_regular": "The record's {name} is not a regular file",
+ "transcripts.link_or_special": "The record has a link or special file: {name!r}",
+ "transcripts.unreadable": "Cannot read the record ({error})",
+ "transcripts.wrong_size": "{name} has the wrong size ({got:d}, should be {size:d})",
+ "transcripts.no_jsonl": "The record has no {sid}.jsonl"
+}

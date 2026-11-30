@@ -1,0 +1,8 @@
+{
+ "home_git.not_repo": "{folder}はgit repoではありません。何もコミットしていません",
+ "home_git.inside_repo": "{folder}は独立したrepoではなく、{top}の中のフォルダーです：{top}全体まで一緒にコミットしないよう、ここではコミットしません",
+ "home_git.is_engine": "{folder}はエンジンです：-Cはプラグインのデータrepo（秘書のフォルダー）専用です。エンジンのコミットには-Cは不要です",
+ "home_git.is_instance": "{folder}はインスタンス（あなたの設定）です：-Cはプラグインのデータrepo（秘書のフォルダー）専用です。設定を変えたら、説明どおりインスタンスの中でコミットします",
+ "home_git.said": "home-git：{why}",
+ "home_git.busy": "home-git：{e}（別の同期かデプロイがまだ実行中です）。しばらくしてからもう一度試してください"
+}

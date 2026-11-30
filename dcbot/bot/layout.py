@@ -10,16 +10,18 @@ import asyncio
 
 import discord
 
-from . import config
+from altention import text as alt_text
 
-GUIDE_TOPIC = "機器人的使用說明和更新紀錄。這裡不聊天，機器人不會回應這個頻道的訊息。"  # as tools/dcctl's guide() makes it
-UPDATE_TOPIC = "引擎更新的消息：有新版、更新好了、出了問題，都在這裡。這裡不聊天。"
+from . import categories, config
+
+# The channels' topics, in the installation's language when the channel is made (layout.guide_topic: as tools/dcctl's
+# guide() makes it; layout.update_topic: ops/setup.py makes #update with it too). Never read back.
 
 
 def system_is_last(guild):
     """Is the system category there and below every other category?"""
     cats = list(getattr(guild, "categories", []) or [])
-    system = next((c for c in cats if c.name == config.SYSTEM_CATEGORY), None)
+    system = categories.system(cats)
     return system is not None and all(c.position < system.position for c in cats if c is not system)
 
 
@@ -28,7 +30,7 @@ async def keep_system_last(guild):
     channel before the first one whose position is at least the one asked for (abc.GuildChannel._move): asking for
     the last category's own position would put it just above that one (#code-review of 1af1489), so one past it."""
     cats = list(getattr(guild, "categories", []) or [])
-    system = next((c for c in cats if c.name == config.SYSTEM_CATEGORY), None)
+    system = categories.system(cats)
     if system is None:
         return
     last = max(c.position for c in cats)
@@ -50,6 +52,19 @@ async def new_category(guild, name):
     return cat
 
 
+async def system_category(guild):
+    """The system category, made (at the bottom, its id kept: bot/categories.py) when there is none."""
+    loop = asyncio.get_running_loop()
+    if MAKING.get("loop") is not loop:
+        MAKING.update(loop=loop, lock=asyncio.Lock())
+    async with MAKING["lock"]:
+        cat = categories.system(guild.categories)
+        if cat is None:
+            cat = await new_category(guild, config.SYSTEM_CATEGORY)
+            categories.keep("system", cat.id)
+        return cat
+
+
 MAKING = {}  # the running loop's lock: one category made at a time, in this bot (a lock belongs to one loop)
 
 
@@ -61,6 +76,8 @@ async def category(guild, name):
     loop = asyncio.get_running_loop()
     if MAKING.get("loop") is not loop:
         MAKING.update(loop=loop, lock=asyncio.Lock())
+    if name in categories.names("system"):  # (altention dc post --move-to <the system category's name>)
+        return await system_category(guild)
     async with MAKING["lock"]:
         return discord.utils.get(guild.categories, name=name) or await new_category(guild, name)
 
@@ -79,14 +96,51 @@ async def channel_in(guild, name, topic, cat):
     return ch
 
 
+# The topics the engine writes with no field in them (v0.8.0 ja review A9): a channel whose topic is one of these as
+# another language words it is given the installation's when the language changes; any other topic (the owner's own,
+# one with a field: an attached pane's, which the reconcile's look words again) is left alone.
+TOPICS = ("main.setup_topic", "main.chat_topic", "setup.dashboard_topic", "setup.secretary_topic", "setup.tour_topic",
+          "layout.guide_topic", "dcctl.guide_topic", "layout.update_topic", "layout.audit_topic", "posts.topic_log",
+          "posts.topic_notify", "standby.lease_topic")
+
+
+def topic_now(topic, language):
+    """`topic` in `language`, when it is one of TOPICS in another language; None when it is not (or already is)."""
+    if not isinstance(topic, str) or not topic:
+        return None
+    for key in TOPICS:
+        want = alt_text.lookup(key, language)
+        if not want or topic == want:
+            continue
+        if any(topic == alt_text.lookup(key, other) for other in alt_text.LANGUAGES if other != language):
+            return want
+    return None
+
+
+async def topics_in(guild, language):
+    """Every text channel whose topic topic_now() words anew, edited (one edit a channel: Discord allows two in ten
+    minutes). How many were. Never raises: one Discord refuses is printed and the rest go on."""
+    done = 0
+    for ch in list(getattr(guild, "text_channels", []) or []):
+        want = topic_now(getattr(ch, "topic", None), language)
+        if want is None:
+            continue
+        try:
+            await ch.edit(topic=want)
+            done += 1
+        except discord.HTTPException as e:
+            print("[layout] #%s topic: %s" % (getattr(ch, "name", "?"), e), flush=True)
+    return done
+
+
 async def first_layout(guild):
     """A new installation's basic layout. Returns the #audit channel (or None)."""
     try:
-        system = await category(guild, config.SYSTEM_CATEGORY)
+        system = await system_category(guild)
     except discord.HTTPException as e:
         print("[layout] could not make %s: %s" % (config.SYSTEM_CATEGORY, e), flush=True)
         system = None
-    audit = await channel_in(guild, config.AUDIT_CHANNEL, "機器人做的每件事都記在這裡", system)
-    await channel_in(guild, config.GUIDE_CHANNEL, GUIDE_TOPIC, system)
-    await channel_in(guild, config.UPDATE_CHANNEL, UPDATE_TOPIC, None)
+    audit = await channel_in(guild, config.AUDIT_CHANNEL, alt_text.t("layout.audit_topic"), system)
+    await channel_in(guild, config.GUIDE_CHANNEL, alt_text.t("layout.guide_topic"), system)
+    await channel_in(guild, config.UPDATE_CHANNEL, alt_text.t("layout.update_topic"), None)
     return audit

@@ -98,7 +98,7 @@ class Forwarded(unittest.TestCase):
         return marks.plain(asyncio.run(self.bot.forwarded(forward(snaps, **kw))))
 
     def line(self, who, mid=5):
-        return "[%s] %s (id %s)\n連結：https://discord.com/channels/1/77/%s\n" % (self.when, who, mid, mid)
+        return "[%s] %s (id %s)\nLink: https://discord.com/channels/1/77/%s\n" % (self.when, who, mid, mid)
 
     def test_the_channels_agents_reply_without_the_status_line(self):
         self.channel(Original(Author(BOT)))
@@ -120,6 +120,35 @@ class Forwarded(unittest.TestCase):
                 (Snap("很久以前的回覆\n-# 3 秒 · context 9%"), "機器人在 #秘書 的訊息（分不出是回覆還是通知）", "> 很久以前的回覆\n")):
             self.assertEqual(self.text([snap]), HEAD + self.line(who) + quoted, who)
 
+    def test_a_board_kept_by_its_id_is_said_by_its_title(self):
+        """i18n 2b (manager): a board the real posts.board() wrote under its id, a later part of it forwarded: said by
+        its title, as last shown, never by the id."""
+        from bot import posts
+
+        class Msg(object):
+            def __init__(self, mid):
+                self.id = mid
+
+        ch = self.channel(Original(Author(BOT)))
+        sent = []
+
+        async def send(text, **kw):
+            sent.append(text)
+            return Msg(500 + len(sent))
+        ch.send = send
+        ch.get_partial_message = Msg
+        self.bot.chans = getattr(self.bot, "chans", {})
+        with mock.patch.object(self.bot, "save", lambda: None), mock.patch("builtins.print"):
+            asyncio.run(posts.Posts(self.bot).board(ch, "week", "x" * 2500 + "\n" + "y" * 2500, {"board": "本週",
+                                                                                               "board_id": "week"}))
+        st = self.bot.channels_state["77"]
+        self.assertEqual((st["boards"], st["board_titles"]), ({"week": list(range(501, 501 + len(sent)))}, {"week": "本週"}))
+        self.assertGreater(len(sent), 1)
+        self.assertEqual(util.board_of(st, 502), "本週")
+        got = self.text([Snap("y" * 20)], message_id=502)
+        self.assertIn("#秘書 的看板「本週」", got)
+        self.assertNotIn("week", got)
+
     def test_the_owners_own_words_and_somebody_elses_keep_what_looks_like_a_frame(self):
         self.channel(Original(Author(OWNER)))
         self.assertEqual(self.text([Snap(">>> 我自己打的\n-# 小字")]), HEAD + self.line("使用者（在 #秘書）") + "> >>> 我自己打的\n> -# 小字\n")
@@ -139,7 +168,10 @@ class Forwarded(unittest.TestCase):
         self.bot.fetch_channel = gone
         self.assertEqual(self.text([Snap("x")]), HEAD + self.line("別的頻道 的訊息（查不到是誰說的：原訊息或它的頻道已經不在）") + "> x\n")
         got = self.text([Snap("", [Embed("📨 來自 #a", "卡片的字")])], guild_id=2)
-        self.assertEqual(got, HEAD + "[%s] 別的伺服器 的訊息（查不到是誰說的：在別的伺服器，機器人讀不到） (id 5)\n連結：https://discord.com/channels/2/77/5\n> 卡片的字\n" % self.when)
+        self.assertEqual(got, HEAD + "[%s] 別的伺服器 的訊息（查不到是誰說的：在別的伺服器，機器人讀不到） (id 5)\nLink: https://discord.com/channels/2/77/5\n> 卡片的字\n" % self.when)
+        with mock.patch.object(type(self.bot), "OTHER_GUILD", "on another server"):  # i18n 2b: by the value, any words
+            got = self.text([Snap("", [Embed("📨 來自 #a", "卡片的字")])], guild_id=2)
+        self.assertIn("別的伺服器 的訊息（查不到是誰說的：on another server）", got)
 
     def test_the_lookup_waits_five_seconds_at_most_and_only_in_this_messages_own_handling(self):
         ch = self.channel(Original(Author(OWNER)), slow=30)
@@ -155,7 +187,7 @@ class Forwarded(unittest.TestCase):
         self.channel(Original(Author(OWNER), reference=type("R", (), {"message_id": 4, "type": discord.MessageReferenceType.default})()))
         got = self.text([Snap("看這個", [Embed(None, "預覽的說明" * 100, "標題", "https://example.org/a")], stickers=[type("S", (), {"name": "貓"})()],
                               edited=WHEN)])
-        self.assertEqual(got, HEAD + self.line("使用者（在 #秘書）") + "> 看這個\n（原訊息是回覆 id 4 的那一則）\n（原訊息編輯過）\n（embed：標題｜%s｜https://example.org/a）\n（貼圖：貓）\n"
+        self.assertEqual(got, HEAD + self.line("使用者（在 #秘書）") + "> 看這個\n(the original replies to message id 4)\n(the original was edited)\n(embed: 標題 | %s | https://example.org/a)\n(sticker: 貓)\n"
                          % ("預覽的說明" * 100)[:300])
 
     def test_attachments_are_saved_as_before(self):
@@ -203,7 +235,7 @@ class Forwarded(unittest.TestCase):
             return await self.bot.held_text(held[1])
         both = marks.plain(asyncio.run(go()))
         self.assertEqual(both, HEAD + self.line("使用者（在 #秘書）") + "> 第一則\n" + HEAD + self.line("使用者（在 #秘書）", 6) + "> 第二則\n")
-        self.assertEqual(util.THEN, "（使用者接著說：）")
+        self.assertEqual(util.THEN, "(The user goes on:)")
         import inspect
         from bot import main as botmain
         self.assertIn('(util.THEN + "\\n" if forwarded and text else "")', inspect.getsource(botmain.Bot.on_message))
@@ -306,7 +338,7 @@ class InOrder(unittest.TestCase):
         """What Discord hands over was written from the library's classes: should a field be other than thought, the
         forward still goes, with what the snapshot surely holds, and says the rest was not found out (#code-review:
         it went as an empty prompt, or not at all). Never an empty prompt, never the forward dropped."""
-        plain = HEAD + "轉發的訊息\n> %s\n（查不到其他資訊：內部錯誤，已記下）"
+        plain = HEAD + "轉發的訊息\n> %s\n(nothing else about it could be read: an internal error, noted)"
         no_time, no_text, odd_embed = Snap("還是要送到的內容"), Snap(None), Snap("有怪 embed 的")
         no_time.created_at, no_text.content, odd_embed.embeds = "not a time", 12345, 7
         with mock.patch("traceback.print_exc") as said:
@@ -314,7 +346,7 @@ class InOrder(unittest.TestCase):
             self.assertEqual(self.run_([(0, self.message(snap=no_time)), (0.05, self.message("請看"))], 0), [plain % "還是要送到的內容" + "\n" + util.THEN + "\n請看"])
             self.assertEqual(self.run_([(0, self.message(snap=odd_embed))], 0), [plain % "有怪 embed 的"])
             got = self.run_([(0, self.message(snap=no_text))], 0)
-            self.assertTrue(len(got) == 1 and got[0].startswith(HEAD) and "> （沒有文字）" in got[0], got)
+            self.assertTrue(len(got) == 1 and got[0].startswith(HEAD) and "> (no text)" in got[0], got)
             self.assertGreaterEqual(said.call_count, 3, "written to the log each time")
 
     def test_a_forward_with_no_reference_and_a_message_with_an_empty_list_of_snapshots(self):

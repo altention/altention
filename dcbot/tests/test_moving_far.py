@@ -8,6 +8,7 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.
 from altention import testing as _testing  # noqa: E402
 _testing.guard_home()  # tests never touch the real home (altention/testing.py)
 import base64  # noqa: E402
+import errno  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
@@ -15,6 +16,9 @@ import tarfile  # noqa: E402
 import tempfile  # noqa: E402
 import asyncio  # noqa: E402
 import stat  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+import time  # noqa: E402
 import types  # noqa: E402
 import unittest  # noqa: E402
 from unittest import mock  # noqa: E402
@@ -73,19 +77,33 @@ class Far(Base):
                     return 0, json.dumps({"bytes": transcripts.size(args[1], args[2], home=self.far_home)})
                 except transcripts.Refused as e:
                     return 3, json.dumps({"error": str(e)})
-            if args[0] in ("transcript-out", "transcript-in"):
+            if args[0] == "transcript-free":
                 if self.far["engine_old"]:
                     if err is not None:
-                        err.append("dcremote：不認得 %s" % args[0])
+                        err.append("dcremote: unknown command %s / ALT-UNKNOWN-COMMAND %s" % (args[0], args[0]))
                     return 1, ""
-                try:
-                    if args[0] == "transcript-out":
-                        return 0, transcripts.pack(args[1], args[2], home=self.far_home)
-                    return 0, json.dumps(transcripts.unpack(input, args[1], args[2], home=self.far_home))
-                except transcripts.Refused as e:
-                    return 3, json.dumps({"error": str(e)})
+                free = self.far.get("free", transcripts.free(args[1], home=self.far_home))
+                return 0, json.dumps({"bytes": free})
             return 1, ""
-        for name, f in (("dcremote", dcremote), ("this_machine", lambda: "lap"), ("hosts", lambda channels=None: ["far"]),
+
+        async def spawn(host, args, err=None):
+            """The real dcremote, as a process of its own, with that machine's HOME (manager 11-21: the stream)."""
+            self.calls.append(args[0])
+            if host == "far" and not self.far["reach"]:
+                if err is not None:
+                    err.append("ssh: connect to host far: timed out")
+                return None
+            assert host in (None, "far"), host
+            run = [sys.executable, moving.remote.DCREMOTE] + list(args)
+            if host == "far" and self.far.get("stream"):
+                run = self.far["stream"](args)
+            if host == "far" and self.far["engine_old"]:  # (an engine of before the stream: as its dcremote says it)
+                run = [sys.executable, "-c", "import sys; print('dcremote: unknown command %s\\nALT-UNKNOWN-COMMAND %s'"
+                       " % (sys.argv[1], sys.argv[1]), file=sys.stderr); sys.exit(1)", args[0]]
+            return await asyncio.create_subprocess_exec(
+                *run, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                env=dict(os.environ, HOME=self.far_home if host == "far" else self.home))
+        for name, f in (("dcremote", dcremote), ("spawn", spawn), ("this_machine", lambda: "lap"), ("hosts", lambda channels=None: ["far"]),
                         ("inventory", lambda: {"machines": {"lap": {}, "far": {"hostname": "far.lab"}, "box": {}}})):
             q = mock.patch.object(moving.remote, name, f)
             q.start()
@@ -143,7 +161,7 @@ class ToAnotherMachine(Far):
             with open(os.path.join(base, rel)) as a, open(os.path.join(far, rel)) as c:
                 self.assertEqual(a.read(), c.read(), rel)
         self.assertTrue(os.path.exists(os.path.join(base, "s1.jsonl")), "the old record kept")
-        self.assertIn("搬到", st["note_next"])
+        self.assertIn("has moved from", st["note_next"])
         self.assertEqual(self.world.max_same, 1)
         self.assertEqual(len(b.audits), 1)
         self.assertIn("far", b.audits[0])
@@ -264,6 +282,20 @@ class ToAnotherMachine(Far):
         self.assertIsNone(self.world.find("dc-a-7"))
         self.assertEqual(self.world.max_same, 1)
 
+    def test_an_older_engine_where_it_is_refused_before_anything(self):
+        """The sending side's engine has no transcript-send (nor transcript-free): refused at room(), the old
+        Claude never ended (manager 11-21, #code-review's low on d71ed9f6)."""
+        k, b, ch = self.from_far()
+        self.far["engine_old"] = True
+        msg, cards = self.card()
+        self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "lap", "card": msg}))
+        self.assertIn("far 的引擎太舊", cards[-1])
+        self.assertIn("舊的沒動", cards[-1])
+        self.assertEqual(self.world.panes[k]["claude"], "s1", "the old Claude untouched")
+        self.assertFalse([x for x in self.world.log if x[0] == "send-keys"], "nothing typed over there")
+        self.assertNotIn("transcript-send", self.calls)
+        self.assertIsNone(self.world.find("dc-a-7"))
+
     def test_that_machine_not_answering_at_first_nothing_sent(self):
         k, b, ch = self.from_far()
         self.world.unanswered = True
@@ -271,7 +303,7 @@ class ToAnotherMachine(Far):
         self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "lap", "card": msg}))
         self.assertIn("問不到 far", cards[-1])
         self.assertFalse([x for x in self.world.log if x[0] == "send-keys"], "nothing typed over there")
-        self.assertNotIn("transcript-out", self.calls)
+        self.assertNotIn("transcript-send", self.calls)
         self.assertIsNone(self.world.find("dc-a-7"))
 
     def test_two_moves_at_once_each_its_own_answers(self):
@@ -299,58 +331,203 @@ class ToAnotherMachine(Far):
         msg, cards = self.card()
         self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "far", "card": msg}))
         self.assertIn("引擎太舊", cards[-1])
-        self.assertIn("原本的位置接回", cards[-1])
+        self.assertIn("舊的沒動", cards[-1], "refused at its room, before anything is touched")
+        self.assertNotIn("transcript-send", self.calls)
         self.assertEqual(self.world.find("dc-a-7")["claude"], "s1")
         self.assertFalse(any(p["socket"] == FAR for p in self.world.panes.values()), "nothing opened there")
         self.assertEqual(self.world.max_same, 1)
 
 
+DCBOT = os.path.dirname(os.path.dirname(moving.remote.DCREMOTE))  # (a stand-in side imports bot/ from there)
+
+
 class TooBig(Far):
     from_far = ToAnotherMachine.from_far
-    """Manager 11-20 (drill B: a 213 MiB record took the bot to 583 MB): a record over BIG is not carried when the
-    bot's machine has less than MEM_TIMES its size free; nothing touched, the card says it, #audit has a line."""
-    def small(self, free):
-        for name, value in (("BIG", 10), ("MEM_TIMES", 4)):
-            q = mock.patch.object(moving, name, value)
-            q.start()
-            self.addCleanup(q.stop)
-        q = mock.patch.object(moving.transcripts, "mem_available", lambda: free)
-        q.start()
-        self.addCleanup(q.stop)
+    """Manager 11-21 (the record streamed): at most CAP; room where it goes of 2 times its size and 1 GB (ROOM);
+    else refused before anything is touched, the card says why (past CAP: how to move it by hand), #audit has a line.
+    The time by its size; a copy that breaks off leaves nothing half there, the original untouched."""
+    def limits(self, cap=None, room=None):
+        for name, value in (("CAP", cap), ("ROOM", room)):
+            if value is not None:
+                q = mock.patch.object(moving, name, value)
+                q.start()
+                self.addCleanup(q.stop)
 
-    def test_a_big_record_on_that_machine_refused_nothing_touched(self):
+    def test_past_the_cap_refused_nothing_touched_how_by_hand(self):
         k, b, ch = self.from_far()
-        self.small(free=20)  # the record ~40 bytes: 4 times that is more than 20
+        self.limits(cap=10)  # the record ~40 bytes
         msg, cards = self.card()
         self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "lap", "card": msg}))
         self.assertTrue(cards[-1].startswith("❌"), cards)
         self.assertIn("這個對話紀錄太大", cards[-1])
-        self.assertIn("機器人這台記憶體不夠", cards[-1])
         self.assertIn("什麼都沒動", cards[-1])
+        self.assertIn("claude --resume s1", cards[-1])
+        self.assertIn("~/.claude/projects/%s/s1.jsonl" % transcripts.encoded(self.far_folder), cards[-1])
         self.assertEqual(self.world.panes[k]["claude"], "s1", "the old Claude untouched")
         self.assertFalse([x for x in self.world.log if x[0] == "send-keys"], "nothing typed over there")
-        self.assertNotIn("transcript-out", self.calls)
+        self.assertNotIn("transcript-send", self.calls)
         self.assertEqual(len(b.audits), 1, b.audits)
         self.assertIn("太大", b.audits[0])
 
-    def test_a_big_record_here_refused_for_an_agent_too(self):
+    def test_no_room_there_refused_for_an_agent_too(self):
         self.world.add(BOT, "dc-a-7", claude="s1")
-        record(self.home, self.folder, "s1")
+        base = record(self.home, self.folder, "s1")
+        n = transcripts.size(self.folder, "s1", home=self.home)
+        self.far["free"] = 2 * n + 99  # ROOM: 2 times and 100 more
+        self.limits(room=(2, 100))
         b, ch = self.bot({"tmux": "dc-a-7", "session_id": "s1", "cwd": self.folder})
-        self.small(free=20)
         msg, cards = self.card()
         self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "far", "card": msg, "by": "#x", "why": "w"}))
-        self.assertIn("這個對話紀錄太大", cards[-1])
+        self.assertIn("far 的空間不夠", cards[-1])
         self.assertEqual(self.world.find("dc-a-7")["claude"], "s1")
         self.assertEqual(len(b.audits), 1, b.audits)
-        self.assertNotIn("transcript-out", self.calls)
-
-    def test_enough_memory_carried(self):
-        k, b, ch = self.from_far()
-        self.small(free=10 ** 9)
-        msg, cards = self.card()
-        self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "lap", "card": msg}))
+        self.assertNotIn("transcript-send", self.calls)
+        self.far["free"] = 2 * n + 100
+        self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "far", "card": msg}))
         self.assertTrue(cards[-1].startswith("✅"), cards)
+        self.assertTrue(os.path.isfile(os.path.join(transcripts.project_dir(self.far_folder, self.far_home), "s1.jsonl")))
+        self.assertTrue(os.path.isfile(os.path.join(base, "s1.jsonl")), "the original kept")
+
+    def test_room_not_known_refused(self):
+        self.world.add(BOT, "dc-a-7", claude="s1")
+        record(self.home, self.folder, "s1")
+        self.far["free"] = None
+        b, ch = self.bot({"tmux": "dc-a-7", "session_id": "s1", "cwd": self.folder})
+        msg, cards = self.card()
+        self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "far", "card": msg}))
+        self.assertIn("看不出 far 還剩多少空間", cards[-1])
+        self.assertNotIn("transcript-send", self.calls)
+
+    def test_the_time_by_its_size(self):
+        self.assertEqual(moving.copy_secs(0), 60)
+        self.assertEqual(moving.copy_secs(1), 90)
+        self.assertEqual(moving.copy_secs(100 * moving.MB), 90)
+        self.assertEqual(moving.copy_secs(100 * moving.MB + 1), 120)
+        self.assertEqual(moving.copy_secs(None), moving.copy_secs(moving.CAP), "not known: as the biggest")
+        self.assertEqual(moving.copy_secs(moving.CAP), 60 + 30 * 21)
+
+    def test_too_long_ended_nothing_half_there_original_kept(self):
+        """The taker hangs half way: ended at the time, told to end first (its temporary folder goes), the old
+        Claude back. The stand-in is the real transcript-take, its stdin read slower than the time."""
+        self.world.add(BOT, "dc-a-7", claude="s1")
+        base = record(self.home, self.folder, "s1")
+        slow = ("import signal, sys, time\nsys.path[:0] = [%r]\nfrom bot import transcripts as t\n"
+                "signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))\n"
+                "class Slow:\n    def read(self, n=-1):\n        time.sleep(1)\n"
+                "        return sys.stdin.buffer.read(min(n, 16) if n and n > 0 else 16)\n"
+                "t.unpack_stream(Slow(), sys.argv[1], 's1')\n" % DCBOT)
+        self.far["stream"] = lambda args: [sys.executable, "-c", slow, args[1]] if args[0] == "transcript-take" else \
+            [sys.executable, moving.remote.DCREMOTE] + list(args)
+        q = mock.patch.object(moving, "copy_secs", lambda size: 2)
+        q.start()
+        self.addCleanup(q.stop)
+        b, ch = self.bot({"tmux": "dc-a-7", "session_id": "s1", "cwd": self.folder})
+        msg, cards = self.card()
+        self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "far", "card": msg}))
+        self.assertIn("超過 2 秒", cards[-1])
+        self.assertIn("原本的位置接回", cards[-1])
+        there = transcripts.project_dir(self.far_folder, self.far_home)
+        self.assertTrue(os.path.isdir(there), "it had begun")
+        self.assertFalse([n for n in os.listdir(there) if n.startswith(".move-")], "the half copy removed")
+        self.assertFalse(os.path.exists(os.path.join(there, "s1.jsonl")))
+        self.assertTrue(os.path.isfile(os.path.join(base, "s1.jsonl")), "the original untouched")
+        self.assertEqual(self.world.find("dc-a-7")["claude"], "s1")
+
+    def test_the_taker_refusing_at_once_back_soon_its_reason(self):
+        """#code-review's must-fix on d71ed9f6: the real transcript-take ends first (its projects folder not
+        writable), the record bigger than any pipe's buffer: carry() back at once with that reason, not at the
+        time limit; nothing left there, the original untouched, the old Claude back."""
+        self.world.add(BOT, "dc-a-7", claude="s1")
+        base = record(self.home, self.folder, "s1", lines=[os.urandom(3000).hex() for _ in range(2000)])  # ~12 MB
+        projects = os.path.join(self.far_home, ".claude", "projects")
+        os.makedirs(projects)
+        os.chmod(projects, 0o500)
+        self.addCleanup(os.chmod, projects, 0o700)
+        b, ch = self.bot({"tmux": "dc-a-7", "session_id": "s1", "cwd": self.folder})
+        msg, cards = self.card()
+        t0 = time.monotonic()
+        self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "far", "card": msg}))
+        self.assertLess(time.monotonic() - t0, 30, "back soon (the time limit for 12 MB is 90 s)")
+        self.assertIn("對話紀錄寫不進", cards[-1])
+        self.assertNotIn("超過", cards[-1])
+        self.assertIn("原本的位置接回", cards[-1])
+        self.assertEqual(os.listdir(projects), [])
+        self.assertTrue(os.path.isfile(os.path.join(base, "s1.jsonl")))
+        self.assertEqual(self.world.find("dc-a-7")["claude"], "s1")
+
+    def test_the_sender_failing_after_a_whole_stream_nothing_put_in_place(self):
+        """#code-review-2's low: a sender that wrote all of a good stream and then failed: the taker is ended before
+        its stdin closes, so it never puts it in place (closing its stdin instead would)."""
+        self.world.add(BOT, "dc-a-7", claude="s1")
+        base = record(self.home, self.folder, "s1")
+        whole = ("import sys, time; sys.path[:0] = [%r]; from bot import transcripts as t; "
+                 "t.pack_stream(sys.argv[1], 's1', sys.stdout.buffer); time.sleep(1); sys.exit(1)" % DCBOT)
+        spawn = moving.remote.spawn
+
+        async def bad(host, args, err=None):
+            if args[0] != "transcript-send":
+                return await spawn(host, args, err)
+            self.calls.append(args[0])
+            return await asyncio.create_subprocess_exec(
+                sys.executable, "-c", whole, args[1], stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, env=dict(os.environ, HOME=self.home))
+        q = mock.patch.object(moving.remote, "spawn", bad)
+        q.start()
+        self.addCleanup(q.stop)
+        b, ch = self.bot({"tmux": "dc-a-7", "session_id": "s1", "cwd": self.folder})
+        msg, cards = self.card()
+        self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "far", "card": msg}))
+        self.assertIn("對話紀錄沒有複製過去", cards[-1])
+        there = transcripts.project_dir(self.far_folder, self.far_home)
+        self.assertFalse(os.path.exists(os.path.join(there, "s1.jsonl")), "a whole stream, yet not put in place")
+        self.assertFalse([n for n in os.listdir(there) if n.startswith(".move-")] if os.path.isdir(there) else [])
+        self.assertTrue(os.path.isfile(os.path.join(base, "s1.jsonl")))
+
+    def test_a_taker_ending_after_the_pipes_filled_back_at_once(self):
+        """Both reviewers on b0d6053f: the taker ends once the sender has filled every pipe (it read nothing); what
+        the sender wrote is read off, so the move is back at once, not after reap's 5 s."""
+        self.world.add(BOT, "dc-a-7", claude="s1")
+        record(self.home, self.folder, "s1", lines=[os.urandom(3000).hex() for _ in range(2000)])  # ~12 MB
+        late = "import json, time; time.sleep(1.5); print(json.dumps({'error': 'late no'})); raise SystemExit(3)"
+        self.far["stream"] = lambda args: [sys.executable, "-c", late] if args[0] == "transcript-take" else \
+            [sys.executable, moving.remote.DCREMOTE] + list(args)
+        b, ch = self.bot({"tmux": "dc-a-7", "session_id": "s1", "cwd": self.folder})
+        msg, cards = self.card()
+        t0 = time.monotonic()
+        self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "far", "card": msg}))
+        self.assertLess(time.monotonic() - t0, 5, "1.5 s and the rest; not 1.5 + 5")
+        self.assertIn("late no", cards[-1])
+
+    def test_the_sender_breaking_off_nothing_put_in_place(self):
+        """The sending side ends half way (its stream cut): the taker never puts it in place."""
+        self.world.add(BOT, "dc-a-7", claude="s1")
+        base = record(self.home, self.folder, "s1", lines=["x%d" % i * 700 for i in range(300)])
+        cut = ("import io, sys; sys.path[:0] = [%r]; from bot import transcripts as t; b = io.BytesIO(); "
+               "t.pack_stream(sys.argv[1], 's1', b); v = b.getvalue(); sys.stdout.buffer.write(v[:len(v) // 2]); "
+               "sys.stdout.flush(); sys.exit(1)" % DCBOT)
+        real = self.far.get("stream")
+        spawn = moving.remote.spawn
+
+        async def half(host, args, err=None):
+            if args[0] != "transcript-send":
+                return await spawn(host, args, err)
+            self.calls.append(args[0])
+            return await asyncio.create_subprocess_exec(
+                sys.executable, "-c", cut, args[1], stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, env=dict(os.environ, HOME=self.home))
+        self.assertIsNone(real)
+        q = mock.patch.object(moving.remote, "spawn", half)
+        q.start()
+        self.addCleanup(q.stop)
+        b, ch = self.bot({"tmux": "dc-a-7", "session_id": "s1", "cwd": self.folder})
+        msg, cards = self.card()
+        self.go(b.mover.go(ch, {"cid": "7", "kind": "machine", "target": "far", "card": msg}))
+        self.assertIn("對話紀錄沒有複製過去", cards[-1])
+        there = transcripts.project_dir(self.far_folder, self.far_home)
+        self.assertFalse(os.path.exists(os.path.join(there, "s1.jsonl")))
+        self.assertFalse([n for n in os.listdir(there) if n.startswith(".move-")] if os.path.isdir(there) else [])
+        self.assertTrue(os.path.isfile(os.path.join(base, "s1.jsonl")))
+        self.assertEqual(self.world.find("dc-a-7")["claude"], "s1")
 
     def test_size_counts_the_record_and_its_folder(self):
         base = record(self.home, self.folder, "s1")
@@ -612,6 +789,22 @@ class ByAgent(Far):
                 return
 
 
+class Spawn(unittest.TestCase):
+    def test_this_machines_side_carries_the_epoch(self):
+        """#code-review-2's low: remote.spawn(None, …) runs this machine's dcremote with the bot's epoch, as a
+        request over ssh carries it (a machine that has seen a standby refuses a request without one)."""
+        got = []
+
+        async def exec_(*argv, **kw):
+            got.append(argv)
+        with mock.patch.object(moving.remote, "EPOCH", 7), mock.patch.object(moving.remote.asyncio, "create_subprocess_exec", exec_):
+            asyncio.run(moving.remote.spawn(None, ["transcript-free", "/w"]))
+        with mock.patch.object(moving.remote, "EPOCH", None), mock.patch.object(moving.remote.asyncio, "create_subprocess_exec", exec_):
+            asyncio.run(moving.remote.spawn(None, ["transcript-free", "/w"]))
+        self.assertEqual(got[0][1:], (moving.remote.DCREMOTE, "--epoch", "7", "transcript-free", "/w"))
+        self.assertEqual(got[1][1:], (moving.remote.DCREMOTE, "transcript-free", "/w"))
+
+
 class Transcripts(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -681,6 +874,85 @@ class Transcripts(unittest.TestCase):
             with self.assertRaises(transcripts.Refused):
                 transcripts.unpack(data, "/w", "s1", home=self.b)
         self.assertFalse(os.path.exists(os.path.join(transcripts.project_dir("/w", self.b), "s1.jsonl")))
+
+    def stream(self):
+        record(self.a, "/w", "s1", lines=["%d %s" % (i, os.urandom(40).hex()) for i in range(3000)])
+        buf = io.BytesIO()
+        transcripts.pack_stream("/w", "s1", buf, home=self.a)
+        return buf.getvalue()
+
+    def test_a_stream_cut_short_refused_nothing_left(self):
+        """Manager 11-21: a stream that breaks off puts nothing in place and leaves no temporary folder; cut where
+        the tar has ended but the gzip has not (its length and sum missing) too."""
+        data = self.stream()
+        for cut in (data[:len(data) // 2], data[:-8], data[:-1]):
+            with self.assertRaises(transcripts.Refused):
+                transcripts.unpack_stream(io.BytesIO(cut), "/w", "s1", home=self.b)
+            base = transcripts.project_dir("/w", self.b)
+            self.assertEqual(os.listdir(base), [], len(cut))
+        self.assertEqual(transcripts.unpack_stream(io.BytesIO(data), "/w", "s1", home=self.b), {"files": 3, "kept": None})
+
+    def test_a_temporary_folder_of_a_process_gone_removed_another_kept(self):
+        base = transcripts.project_dir("/w", self.b)
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        for name in (".move-s1-%d" % gone.pid, ".move-s1-%d" % os.getppid(), ".move-s2-%d" % gone.pid, ".move-s1-x"):
+            os.makedirs(os.path.join(base, name, "s1"))
+        transcripts.unpack_stream(io.BytesIO(self.stream()), "/w", "s1", home=self.b)
+        self.assertEqual(sorted(n for n in os.listdir(base) if n.startswith(".")),
+                         sorted([".move-s1-%d" % os.getppid(), ".move-s2-%d" % gone.pid, ".move-s1-x"]))
+
+    def test_told_to_end_half_way_its_temporary_folder_removed(self):
+        """The real dcremote transcript-take, a SIGTERM while its stdin is still open: nothing left there."""
+        data = self.stream()
+        env = dict(os.environ, HOME=self.b)
+        p = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                           "tools", "dcremote"), "transcript-take", "/w", "s1"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        p.stdin.write(data[:len(data) // 2])
+        p.stdin.flush()
+        base = transcripts.project_dir("/w", self.b)
+        for _ in range(100):
+            if os.path.isdir(base) and [n for n in os.listdir(base) if n.startswith(".move-")]:
+                break
+            time.sleep(0.05)
+        self.assertTrue([n for n in os.listdir(base) if n.startswith(".move-")], "it had begun")
+        p.terminate()
+        p.communicate(timeout=20)
+        self.assertEqual(p.returncode, 143)
+        self.assertEqual(os.listdir(base), [])
+
+    def test_a_write_failing_half_way_is_the_places_a_bad_gzip_the_streams(self):
+        """Both reviewers' lows on b0d6053f: no room half way (ENOSPC while a file is written) is said as the place
+        that cannot be written, nothing left; a stream whose gzip head is broken is said as one that cannot be read."""
+        data = self.stream()
+
+        def full(src, dst):
+            dst.write(src.read(100))
+            raise OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(transcripts.shutil, "copyfileobj", full):
+            with self.assertRaises(transcripts.Refused) as e:
+                transcripts.unpack_stream(io.BytesIO(data), "/w", "s1", home=self.b)
+        self.assertIn("寫不進", str(e.exception))
+        self.assertIn("No space left on device", str(e.exception))
+        self.assertEqual(os.listdir(transcripts.project_dir("/w", self.b)), [])
+        with self.assertRaises(transcripts.Refused) as e:
+            transcripts.unpack_stream(io.BytesIO(b"not a gzip at all, " * 50), "/w", "s1", home=self.b)
+        self.assertIn("讀不出來", str(e.exception))
+        self.assertIn("BadGzipFile", str(e.exception))
+        self.assertEqual(os.listdir(transcripts.project_dir("/w", self.b)), [])
+
+    def test_free_room_where_it_would_be_written(self):
+        self.assertIsInstance(transcripts.free("/w", home=self.b), int, "its folder not there yet: the nearest above")
+        self.assertGreater(transcripts.free("/w", home=self.b), 0)
+
+    def test_the_stream_and_the_base64_the_same_record(self):
+        data = self.stream()
+        got = transcripts.unpack(base64.b64encode(data).decode(), "/w", "s1", home=self.b)
+        self.assertEqual(got["files"], 3)
+        with open(os.path.join(transcripts.project_dir("/w", self.a), "s1.jsonl"), "rb") as a, \
+                open(os.path.join(transcripts.project_dir("/w", self.b), "s1.jsonl"), "rb") as b:
+            self.assertEqual(a.read(), b.read())
 
 
 if __name__ == "__main__":

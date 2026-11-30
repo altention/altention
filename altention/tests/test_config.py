@@ -128,6 +128,26 @@ class Broken(Base):
         write(path, {"machines": {"box": {"ssh": ["local"]}}})
         self.assertIn("box", config.inventory()["machines"], "fixed: read again (its mtime changed)")
 
+    def test_its_words_in_the_installations_language_and_never_round_again(self):
+        """C-117: a ConfigError says itself in core.language; plugins.json itself broken (read again while finding the
+        language) says it in the default language, without going round."""
+        inst = os.path.join(self.home, "altention", "instance")
+        write(os.path.join(inst, "plugins.json"), {"core": {"language": "en"}})
+        write(os.path.join(inst, "machines.json"), "{half writ")
+        en = text.table("en", "config")["config.broken"].split("{path}")[1]
+        with mock.patch.dict(config._failed, clear=True):
+            with self.assertRaises(config.ConfigError) as e:
+                config.inventory()
+        self.assertIn(en, str(e.exception))
+        write(os.path.join(inst, "plugins.json"), "{half writ")
+        zh = text.table("zh-TW", "config")["config.broken"].split("{path}")[1]
+        with mock.patch.dict(config._failed, clear=True):
+            with self.assertRaises(config.ConfigError) as e:
+                config.load("plugins.json")
+            self.assertIn(zh, str(e.exception))
+            self.assertEqual(text.lang(), "zh-TW")
+        self.assertEqual(config._saying, [], "nothing left behind")
+
     def test_stray_bot_settings_do_not_beat_the_list(self):
         write(os.path.join(self.home, "altention", "instance", "machines.json"), {"machines": {"main": {"ssh": ["MAIN"], "roles": ["dcbot"]}}})
         write(os.path.join(self.home, ".config", "dcbot", "env"), "x")
@@ -168,9 +188,12 @@ class Text(Base):
     def test_every_language_uses_the_same_fields(self):
         import string
         fields = lambda s: sorted(f for _, f, _, _ in string.Formatter().parse(s) if f)  # noqa: E731
-        for lang, table in text.TEXT.items():
-            for key, value in table.items():
-                self.assertEqual(fields(value), fields(text.TEXT[text.DEFAULT].get(key, value)), (lang, key))
+        for lang in os.listdir(text.locale_dir()):  # (v0.8.0 1b: the tables are altention/locale/<language>/<area>.json)
+            if not os.path.isdir(os.path.join(text.locale_dir(), lang)):
+                continue
+            for name in os.listdir(os.path.join(text.locale_dir(), lang)):
+                for key, value in text.table(lang, name[:-5]).items():
+                    self.assertEqual(fields(value), fields(text.table(text.DEFAULT, name[:-5]).get(key, value)), (lang, key))
         self.assertIn("{age}", text.t("post.offline"), "no fields given: the text as it is")
         self.assertIn("離線", text.t("post.offline", wrong="x"), "a missing field: the text, no exception")
 
@@ -182,7 +205,9 @@ class Text(Base):
         self.assertIn("離線", text.t("post.offline", age=""))
         self.assertEqual(text.t("no.such.key"), "no.such.key")
         write(os.path.join(self.home, "altention", "instance", "plugins.json"), {"core": {"language": "en"}})
-        self.assertIn("離線", text.t("post.offline", age=""), "no English yet: zh-TW")
+        with mock.patch.dict(text._tables, {("en", "post"): {}}):  # (post.offline has English since i18n 3e2)
+            self.assertIn("離線", text.t("post.offline", age=""), "no English for the key: zh-TW")
+        self.assertIn("offline", text.t("post.offline", age=""), "English when the table has it")
 
 
 if __name__ == "__main__":

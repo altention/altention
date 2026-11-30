@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 
 from . import plugin, plugin_update, statefile
-from .text import t as _t
+from .text import t as _t, tn as _tn
 
 ORG = "altention"
 API = "https://api.github.com"
@@ -124,13 +124,13 @@ def _repos(etag):
         if status == 304 and page == 0:
             return None, etag
         if status != 200:
-            raise Unreached("GitHub 回 %s" % status)
+            raise Unreached(_t("catalog.github_status", status=status))
         try:
             got = json.loads(body.decode("utf-8"))
         except ValueError:
-            raise Unreached("GitHub 的回應讀不懂")
+            raise Unreached(_t("catalog.github_unreadable"))
         if not isinstance(got, list):
-            raise Unreached("GitHub 的回應不是清單")
+            raise Unreached(_t("catalog.github_not_list"))
         out += [r for r in got if isinstance(r, dict)]
         if page == 0:
             first_etag = {k.lower(): v for k, v in h.items()}.get("etag")
@@ -201,7 +201,7 @@ def _file(name, tag, rel):
     if status == 404:
         return None
     if status != 200:
-        raise Unreached("raw.githubusercontent.com 回 %s" % status)
+        raise Unreached(_t("catalog.raw_status", status=status))
     if len(body) > FILE_MOST:
         return None
     return body.decode("utf-8", "replace")
@@ -217,23 +217,30 @@ def plain(text, most):
     return text if len(text) <= most else text[:most - 1].rstrip() + "…"
 
 
-NOT_THERE = "沒有 plugin.json（或太大）"  # left out with nothing read: looked for again next time
+class Why(str):
+    """Why a plugin is left out, for people (the words), with `read` for refresh(): False when there was nothing to
+    read (looked for again next time). i18n 2b: decided here, never from the words."""
+    def __new__(cls, words, read=True):
+        s = str.__new__(cls, words)
+        s.read = read
+        return s
 
 
 def entry(name, tag):
     """({repo, version, plugin, points}, None) for plugin-<name> at `tag`, or (None, why it is left out); `why`
-    ends with NOT_THERE when there was none to read (refresh() looks again), else it was read and not taken."""
+    is a Why whose read is False when there was none to read (refresh() looks again), else it was read and not
+    taken."""
     text = _file(name, tag, "plugin.json")
     if text is None:
-        return None, "%s %s" % (tag, NOT_THERE)
+        return None, Why(_t("catalog.not_there", tag=tag), read=False)  # nothing read: looked for again next time
     try:
         d = plugin.check(json.loads(text), "plugin-%s:%s:plugin.json" % (name, tag))
     except plugin.NewerEngine:
         return None, _t("catalog.newer_engine", tag=tag)
     except (ValueError, plugin.PluginError) as e:
-        return None, "%s 的 plugin.json 讀不懂：%s" % (tag, str(e)[:200])
+        return None, _t("catalog.json_unreadable", tag=tag, error=str(e)[:200])
     if d.get("name") != name:
-        return None, "%s 的 plugin.json 的 name 是 %r，不是 %r" % (tag, d.get("name"), name)
+        return None, _t("catalog.wrong_name", tag=tag, got=d.get("name"), name=name)
     for key, most in WORDS.items():
         if isinstance(d.get(key), str):
             d[key] = plain(d[key], most)
@@ -301,29 +308,29 @@ def refresh(deadline=None, force=False, now=None):
                 plugins[name] = got
             else:
                 left_out.append({"repo": "plugin-%s" % name, "version": tag, "why": why,
-                                 "read": not why.endswith(NOT_THERE)})
+                                 "read": getattr(why, "read", True)})
     except Limited as e:
         d["wait_until"] = e.reset
         _save(d)
-        return "limited", "GitHub 限流，%s 之後再看官方插件清單" % time.strftime("%H:%M", time.localtime(e.reset))
+        return "limited", _t("catalog.limited", at=time.strftime("%H:%M", time.localtime(e.reset)))
     except Unreached as e:
         fails = int(d.get("fails") or 0) + 1
         d.update(fails=fails, wait_until=now + min(BACKOFF_MAX, BACKOFF_FIRST * 2 ** (fails - 1)))
         _save(d)
-        return "unreached", "連不上 GitHub，官方插件清單用上次的（%s）" % e
+        return "unreached", _t("catalog.unreached", e=e)
     same = repos is None and plugins == d["plugins"] and left_out == list(was_out.values())
     d.update(plugins=plugins, left_out=left_out, fails=0, wait_until=0)
     if same and not partial:
         d.update(at=now)
         _save(d)
-        return "same", "官方插件清單沒有變"
+        return "same", _t("catalog.same")
     if partial:  # the rest next round: neither the day's mark nor the ETag, so all of it is looked at again
         d.pop("etag", None)
     else:
         d.update(at=now, etag=etag)
     _save(d)
-    return ("partial" if partial else "fresh"), "官方插件清單：%d 個%s" % (
-        len(plugins), "（時間到了，其他的下一輪看）" if partial else "")
+    return ("partial" if partial else "fresh"), _tn("catalog.count", len(plugins),
+                                                    partial=_t("catalog.partial") if partial else "")
 
 
 ASK_LIMIT = 60  # seconds the look before #setup's questions may take (more than LOOK_LEAST: one repository at least)
@@ -337,7 +344,7 @@ def look_before_asking(limit=ASK_LIMIT):
     try:
         return refresh(deadline=time.time() + limit, force=True)
     except Exception as e:  # the list is a convenience: the questions go on without it
-        return "error", "官方插件清單沒看成（%s: %s），用上次的" % (type(e).__name__, str(e)[:120])
+        return "error", _t("catalog.look_failed", name=type(e).__name__, error=str(e)[:120])
 
 
 # ------------------------------------------------------------------------------------------ told in #update
@@ -383,7 +390,13 @@ def news(named=()):
 
 def news_text(new):
     """The #update line for news(): each plugin's title and pitch, and how to put it on."""
-    return "🧩 官方插件清單多了：%s。要裝的話，到 #setup 跟 Claude 說%s。" % ("；".join(
-        "%s（%s）%s" % (e["plugin"].get("title", n), n, "：" + e["plugin"]["pitch"].rstrip("。") if e["plugin"].get("pitch") else "")
-        for n, e in new), "「裝 %s」" % new[0][0] if len(new) == 1 else "「裝」加上括號裡的名稱")
+    def one(n, e):
+        title, pitch = plugin.words(e["plugin"], "title") or n, plugin.words(e["plugin"], "pitch")
+        if not pitch:
+            return _t("catalog.news_item", title=title, name=n)
+        pitch = pitch.rstrip("。")  # i18n: keep (the plugin's own full stop, taken off its words)
+        return _t("catalog.news_item_pitch", title=title, name=n, pitch=pitch)
+
+    how = _t("catalog.news_how_one", name=new[0][0]) if len(new) == 1 else _t("catalog.news_how_many")
+    return _t("catalog.news", plugins=_t("catalog.news_sep").join(one(n, e) for n, e in new), how=how)
 

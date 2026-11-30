@@ -1,0 +1,18 @@
+{
+ "filecore.not_regular": "Not a regular file",
+ "filecore.blocked_file_short": "This file cannot be viewed",
+ "filecore.blocked_place": "This location cannot be viewed (it holds keys or tokens)",
+ "filecore.folder_not_found": "Folder not found: {path}",
+ "filecore.cannot_read": "Cannot read it: {error}",
+ "filecore.blocked_file": "This file cannot be viewed (keys or tokens)",
+ "filecore.is_folder": "This is a folder",
+ "filecore.offset_not_int": "offset and length must be integers",
+ "filecore.offset_negative": "offset and length cannot be negative",
+ "filecore.changed_while_reading": "The file was replaced or changed while it was being read; read it again from the start",
+ "filecore.too_big_size": "The file is too big ({size}) to send on Discord",
+ "filecore.too_big": "The file is too big to send on Discord",
+ "filecore.file_not_found": "File not found: {path}",
+ "filecore.not_regular_view": "This is not a regular file and cannot be viewed",
+ "filecore.unknown_op": "Unknown operation: {what}",
+ "filecore.went_wrong": "Something went wrong: {error}"
+}

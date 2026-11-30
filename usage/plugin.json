@@ -1,6 +1,7 @@
 {
   "format": 1,
   "name": "usage",
+  "language": "zh-TW",
   "title": "用量統計",
   "description": "每小時把各機器的用量和訂閱額度（usage.subscription_limits 設 false 就不讀）更新到 Discord 的看板，樣本累積在本機。（預設開著）",
   "pitch": "在 #dashboard 放一個看板，顯示每台機器用了多少 Claude 和訂閱額度還剩多少。讀訂閱額度會每小時用 haiku 送一個最小的請求，算進 5 小時的額度（不要可以關）。",
@@ -70,6 +71,22 @@
       "paths": [
         "usage/spend.py"
       ]
+    }
+  },
+  "i18n": {
+    "en": {
+      "title": "Usage",
+      "description": "Every hour updates a Discord board with each machine's usage and subscription limits (not read when usage.subscription_limits is false); the samples are kept on this machine. (On by default)",
+      "pitch": "Puts a board in #dashboard showing how much Claude each machine used and how much of your subscription allowance is left. Reading the allowance sends one minimal haiku request each hour, which counts toward the 5-hour limit (you can turn it off).",
+      "keep": "A board shows how much Claude each machine used",
+      "lose": "No view of how much Claude each machine used"
+    },
+    "ja": {
+      "title": "使用量",
+      "description": "1 時間ごとに各マシンの使用量とサブスクリプションの上限（usage.subscription_limits を false にすると読みません）を Discord のボードに更新し、サンプルはこのマシンにためます。（既定でオン）",
+      "pitch": "#dashboard にボードを置き、各マシンが Claude をどれだけ使ったか、サブスクリプションの上限がどれだけ残っているかを表示します。上限を読むために 1 時間ごとに haiku で最小のリクエストを 1 つ送り、5時間の上限に数えられます（不要ならオフにできます）。",
+      "keep": "ボードで各マシンの Claude の使用量が見える",
+      "lose": "各マシンの Claude の使用量が見えない"
     }
   }
 }

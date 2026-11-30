@@ -97,3 +97,34 @@ def write_settings(path, deny, hook):
     """Write settings() to `path` (whole or not at all); a file that says the same already is left as it is.
     True when it was written."""
     return put(path, json.dumps(settings(deny, hook), indent=1))
+
+
+# ------------------------------------------------------------------ the owner's own way of starting it (C-201 n1)
+OWNER_COMMAND = "core.claude_command"
+
+
+def owner_command_problem(value):
+    """What is wrong with core.claude_command as written (a code for the caller's words: "type", "empty", "entry"
+    with the key), None when it is fine or not written. A string, or {machine: string, "*": string} (manager 11-21)."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return ("empty", None) if not value.strip() else None
+    if not isinstance(value, dict) or not value:
+        return ("type", None)
+    for key, one in value.items():
+        if not isinstance(one, str) or not one.strip():
+            return ("entry", key)
+    return None
+
+
+def owner_command(machine, value):
+    """How the owner starts Claude on `machine` themselves (core.claude_command: a wrapper such as `cc`, typed into
+    or run by their own shell as written), None when not written for it or written wrongly (owner_command_problem()
+    says so; the plain way is used then)."""
+    if owner_command_problem(value) is not None or value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip()
+    one = next((v for k, v in value.items() if machine and k.lower() == machine.lower()), value.get("*"))
+    return one.strip() if isinstance(one, str) else None

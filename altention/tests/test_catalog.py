@@ -263,6 +263,13 @@ class Rounds(Rig):
         catalog.refresh(now=self.now + 2 * catalog.DAY + 2)
         self.assertTrue([u for u in self.asked(catalog.RAW) if "plugin-empty" in u], "looked for again at the same tag")
 
+    def test_one_without_plugin_json_is_looked_for_again_whatever_the_words(self):
+        """i18n 2b: refresh() knows nothing was read from entry()'s Why, never from its words."""
+        from altention import text
+        with mock.patch.object(text, "lang", return_value="en"):  # (the words: the table's, i18n 3e2)
+            self.test_one_without_plugin_json_is_looked_for_again()
+        self.assertIn("has no plugin.json", catalog.load()["left_out"][0]["why"])
+
     def test_not_reached_keeps_the_list_and_backs_off(self):
         def down(url, headers):
             raise catalog.Unreached("no network")

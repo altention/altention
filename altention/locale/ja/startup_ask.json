@@ -1,0 +1,8 @@
+{
+ "startup_ask.dialog": "🔔 **Claude Codeの起動前に決めてください**\n```\n{text}\nこのフォルダのCLAUDE.mdはフォルダ外のファイルを参照しています。「Yes」を選ぶと、Claudeはそれらのファイルを会話に読み込みます（ファイル読み取りツールを通らないため、シークレットの保護では防げません）。それらのファイルを信頼できる場合だけ「Yes」を選んでください。「No」でも会話は始められますが、それらのファイルは読み込みません。決めるまで、このチャンネルのClaudeはここで止まります。{note}",
+ "startup_ask.question": "🔔 Claude Code起動前の質問：{note}",
+ "startup_ask.owner_only": "オーナーだけが使えます。",
+ "startup_ask.gone": "🔔 Claude Code起動前の質問はもう画面にありません（ターミナルで回答されたか、Claudeが終了しました）。送信していません。",
+ "startup_ask.chosen": "🔔 Claude Code起動前の質問：{title}\n✅「{option}」を選びました",
+ "startup_ask.audit_chosen": "#{channel} 起動前の質問「{title}」：「{option}」を選択"
+}

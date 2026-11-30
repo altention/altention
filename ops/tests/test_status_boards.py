@@ -98,7 +98,7 @@ class Channels(World):
             "100000000000000005": conv(archived=True),
             "100000000000000006": conv(tmux=None),  # a conversation channel with no session kept: not listed
         })
-        self.assertEqual(self.texts()["頻道"], "\n".join([
+        self.assertEqual(self.texts()["channels"], "\n".join([
             "- <#100000000000000001> · __**在忙**__ · context 76% · 17:05 · host-a",
             "- <#100000000000000002> · 背景工作 1 · context 33% · 16:45 · host-b",
             "- <#100000000000000003> · 閒著 · context 16% · 10-12 08:19 · host-a",
@@ -106,7 +106,7 @@ class Channels(World):
 
     def test_only_the_most_recent_are_listed_and_the_total_stays(self):
         self.put("channels.json", {str(100000000000000040 + i): conv(last_active=at(10, i)) for i in range(20)})
-        lines = self.texts()["頻道"].splitlines()
+        lines = self.texts()["channels"].splitlines()
         self.assertEqual(len(lines), 16)
         self.assertTrue(lines[0].startswith("- <#100000000000000059> "), lines[0])
         self.assertEqual(lines[-1], "共 20 個對話頻道，0 個在忙；只列最近 15 個")
@@ -120,7 +120,7 @@ class Channels(World):
             "100000000000000005": "not a channel",
             "100000000000000006": conv(context=[], pane={"host": 7}, tmux=None),
         })
-        text = self.texts()["頻道"]
+        text = self.texts()["channels"]
         lines = text.splitlines()
         self.assertEqual(lines[0], "- <#100000000000000006> · 閒著 · context 不明 · 17:04 · host-a", "a pane with no machine named: here")
         self.assertEqual([l.split(" · ", 1)[1] for l in lines[1:5]], ["閒著 · context 不明 · 時間不明 · host-a"] * 4, text)
@@ -130,13 +130,13 @@ class Channels(World):
 
     def test_no_file_a_broken_file_another_shape(self):
         want = "讀不到機器人的頻道狀態（dcbot/state/channels.json）"
-        self.assertEqual(self.texts()["頻道"], want)
+        self.assertEqual(self.texts()["channels"], want)
         self.put("channels.json", '{"100000000000000001": {"kind": "conv', raw=True)
-        self.assertEqual(self.texts()["頻道"], want)
+        self.assertEqual(self.texts()["channels"], want)
         self.put("channels.json", [1, 2])
-        self.assertEqual(self.texts()["頻道"], want)
+        self.assertEqual(self.texts()["channels"], want)
         self.put("channels.json", {})
-        self.assertEqual(self.texts()["頻道"], "目前沒有對話頻道")
+        self.assertEqual(self.texts()["channels"], "目前沒有對話頻道")
 
 
 class Machines(World):
@@ -149,7 +149,7 @@ class Machines(World):
         self.put("channels.json", {"100000000000000001": conv(), "100000000000000002": conv()})
         self.records(healthy("host-a", at(17, 3)) + healthy("host-b", at(16, 52))
                      + [rec("core.reachable", "host-c", "fail", "連不上"), rec("progress.single", None)])
-        self.assertEqual(self.texts()["機器和機器人"], "\n".join([
+        self.assertEqual(self.texts()["machines"], "\n".join([
             "- host-a · 連得上 · 引擎 abc1234 · 上次同步 17:03",
             "- host-b · 連得上 · 引擎 abc1234 · 上次同步 16:52",
             "- host-c · **連不上**",
@@ -158,31 +158,31 @@ class Machines(World):
     def test_old_records_say_from_when(self):
         self.bot()
         self.records(healthy("host-a", at(15, 3)), when=at(15, 8))
-        self.assertEqual(self.texts()["機器和機器人"].splitlines()[-1], "-# 機器的資料是 15:08 的，之後沒有新的檢查結果")
+        self.assertEqual(self.texts()["machines"].splitlines()[-1], "-# 機器的資料是 15:08 的，之後沒有新的檢查結果")
         self.records(healthy("host-a", at(16, 33)), when=NOW - boards.STALE + 5)
-        self.assertNotIn("-#", self.texts()["機器和機器人"])
+        self.assertNotIn("-#", self.texts()["machines"])
 
     def test_no_records_broken_records(self):
         self.bot()
         none = "-# 系統檢查還沒跑完第一輪（每 15 分鐘一次），或結果檔讀不懂"
-        self.assertEqual(self.texts()["機器和機器人"], "機器人：host-a（16:28 起來）\n" + none)
+        self.assertEqual(self.texts()["machines"], "機器人：host-a（16:28 起來）\n" + none)
         for raw in ('{"at": 1, "rec', "[]", '{"at": "now", "records": []}', '{"at": 1e999, "records": []}',
                     '{"at": 5, "records": {"a": 1}}'):
             self.records(None, raw=raw)
-            self.assertEqual(self.texts()["機器和機器人"].splitlines()[-1], none, raw)
+            self.assertEqual(self.texts()["machines"].splitlines()[-1], none, raw)
         self.records([7, "x", {"machine": "host-a"}, {"id": "core.reachable", "machine": "host-a", "status": "ok"},
                       {"id": "core.engine", "machine": "host-a", "value": 12},
                       {"id": "core.last-sync-ok", "machine": "host-a", "value": "soon"}])
-        self.assertEqual(self.texts()["機器和機器人"].splitlines()[0], "- host-a · 連得上 · 引擎 不明 · 上次同步 時間不明")
+        self.assertEqual(self.texts()["machines"].splitlines()[0], "- host-a · 連得上 · 引擎 不明 · 上次同步 時間不明")
 
     def test_the_bot_without_a_start_or_a_heartbeat(self):
         self.records([])
-        self.assertEqual(self.texts()["機器和機器人"], "機器人：host-a 沒有啟動紀錄（還沒通過啟動後的自我檢查，或沒在跑）；**讀不到心跳**")
+        self.assertEqual(self.texts()["machines"], "機器人：host-a 沒有啟動紀錄（還沒通過啟動後的自我檢查，或沒在跑）；**讀不到心跳**")
         self.bot(beat=at(16, 50))
-        self.assertEqual(self.texts()["機器和機器人"], "機器人：host-a（16:28 起來）；**心跳停了**（最後 16:50）")
+        self.assertEqual(self.texts()["machines"], "機器人：host-a（16:28 起來）；**心跳停了**（最後 16:50）")
         self.put("ready", "abc notatime\n", raw=True)
         self.put("heartbeat", "soon", raw=True)
-        self.assertEqual(self.texts()["機器和機器人"], "機器人：host-a 沒有啟動紀錄（還沒通過啟動後的自我檢查，或沒在跑）；**讀不到心跳**")
+        self.assertEqual(self.texts()["machines"], "機器人：host-a 沒有啟動紀錄（還沒通過啟動後的自我檢查，或沒在跑）；**讀不到心跳**")
 
 
 def lease_view(me, holder, wall, machines):
@@ -207,7 +207,7 @@ class StandbyLines(World):
         self.put("heartbeat", "%d" % (NOW - 20), raw=True)
 
     def lines(self, here="host-a"):
-        return dict(boards.boards(now=NOW, here=here))["機器和機器人"].splitlines()
+        return dict(boards.boards(now=NOW, here=here))["machines"].splitlines()
 
     def test_the_primary_with_its_standby_ready(self):
         self.put("lease-view.json", lease_view("host-a", "host-a", NOW - 30,
@@ -248,10 +248,10 @@ class StandbyLines(World):
                                                {"host-b": (True, 0, 0), "host-a": (False, 900, 900)}), raw=True)
         self.records(healthy("host-b", at(16, 55)) + [rec("core.reachable", "host-a", "fail", "ssh 連不上")], when=at(17, 0))
         texts = dict(boards.boards(now=NOW, here="host-b"))
-        self.assertNotIn(boards.GAP_DOWN % ("host-a", "host-b"), texts["機器和機器人"] + texts["需要注意的事"])
-        self.assertIn("ssh 連不上", texts["需要注意的事"])
+        self.assertNotIn(boards.GAP_DOWN % ("host-a", "host-b"), texts["machines"] + texts["attention"])
+        self.assertIn("ssh 連不上", texts["attention"])
         self.records(healthy("host-b", at(16, 30)), when=at(16, 35))  # (from before it took over)
-        self.assertEqual(dict(boards.boards(now=NOW, here="host-b"))["需要注意的事"], boards.GAP_DOWN % ("host-a", "host-b"))
+        self.assertEqual(dict(boards.boards(now=NOW, here="host-b"))["attention"], boards.GAP_DOWN % ("host-a", "host-b"))
 
     def test_a_standby_being_the_bot_never_shows_doctors_old_records_as_nothing_wrong(self):
         """manager on 68d35325 (#code-review-2's low item): core's watch runs on the primary only; on the standby its
@@ -260,12 +260,12 @@ class StandbyLines(World):
         self.put("lease-view.json", lease_view("host-b", "host-b", NOW - 30,
                                                {"host-b": (True, 0, 0), "host-a": (False, 900, 900)}), raw=True)
         texts = dict(boards.boards(now=NOW, here="host-b"))
-        self.assertNotIn("host-b · 連得上", texts["機器和機器人"])
-        self.assertEqual(texts["需要注意的事"], (boards.GAP_DOWN % ("host-a", "host-b")), "not 目前沒有, not the old records")
+        self.assertNotIn("host-b · 連得上", texts["machines"])
+        self.assertEqual(texts["attention"], (boards.GAP_DOWN % ("host-a", "host-b")), "not 目前沒有, not the old records")
         self.put("posts-failed/a.json", {})
-        self.assertEqual(dict(boards.boards(now=NOW, here="host-b"))["需要注意的事"],
+        self.assertEqual(dict(boards.boards(now=NOW, here="host-b"))["attention"],
                          "- 有 1 則通知送不出去，機器人會再試\n" + (boards.GAP_DOWN % ("host-a", "host-b")), "the bot's own items stay")
-        self.assertIn("舊的問題", dict(boards.boards(now=NOW, here="host-a"))["需要注意的事"], "the primary as before")
+        self.assertIn("舊的問題", dict(boards.boards(now=NOW, here="host-a"))["attention"], "the primary as before")
 
 
 class Attention(World):
@@ -273,7 +273,7 @@ class Attention(World):
         self.records(healthy("host-a", at(17, 3)))
         self.put("ownerless-sessions.json", {"at": NOW, "kept": []})
         self.put("channels-unreachable.json", {"at": NOW, "channels": []})
-        self.assertEqual(self.texts()["需要注意的事"], "目前沒有")
+        self.assertEqual(self.texts()["attention"], "目前沒有")
 
     def test_the_words(self):
         fresh = "這台記下 2 則要通知的事，最新一則（2026-10-13T07:46:05+0800，sync）：引擎更新沒有跑完"
@@ -292,7 +292,7 @@ class Attention(World):
         self.put("channels-unreachable.json", {"at": NOW, "channels": [
             {"channel": "100000000000000007", "since": NOW - 900, "events": 3, "why": "…"}]})
         self.put("turn-ends-late.json", {"at": NOW, "count": 4, "since": at(12, 1)})
-        self.assertEqual(self.texts()["需要注意的事"], "\n".join([
+        self.assertEqual(self.texts()["attention"], "\n".join([
             "- **有問題** host-b：" + ("引擎 同步 失敗 " + "很長" * 100)[:140] + "…",
             "- **有問題** 全部機器：進度跑在兩台上",
             "- host-a：" + fresh,
@@ -307,25 +307,25 @@ class Attention(World):
         self.records([rec("w.%d" % i, "host-a", "warn", "慢 %d" % i) for i in range(14)]
                      + [rec("f.%d" % i, "host-b", "fail", "壞 %d" % i) for i in range(3)])
         self.put("turn-ends-late.json", {"at": NOW, "count": 4, "since": at(12, 1)})
-        lines = self.texts()["需要注意的事"].splitlines()
+        lines = self.texts()["attention"].splitlines()
         self.assertEqual(lines[:3], ["- **有問題** host-b：壞 %d" % i for i in range(3)])
         self.assertEqual(lines[3:15], ["- host-a：慢 %d" % i for i in range(12)])
         self.assertEqual(lines[15:], ["另有 3 項沒有列出"])
         self.records([rec("w.%d" % i, "host-a", "warn", "慢 %d" % i) for i in range(15)])
         os.remove(os.path.join(self.state, "turn-ends-late.json"))
-        self.assertEqual(len(self.texts()["需要注意的事"].splitlines()), 15, "fifteen fit")
+        self.assertEqual(len(self.texts()["attention"].splitlines()), 15, "fifteen fit")
 
     def test_an_alert_three_days_old_to_the_second(self):
         msg = "這台記下 1 則要通知的事，最新一則（2026-10-10T17:0%d:00+0800，sync）：x"
         self.records([rec("core.alerts", "host-a", "warn", msg % 7, 1)])
-        self.assertEqual(self.texts()["需要注意的事"], "- host-a：" + msg % 7)
+        self.assertEqual(self.texts()["attention"], "- host-a：" + msg % 7)
         self.records([rec("core.alerts", "host-a", "warn", msg % 5, "many")])
-        self.assertEqual(self.texts()["需要注意的事"], "- 另有 1 則超過 3 天的舊提醒（最近一則 10-10）")
+        self.assertEqual(self.texts()["attention"], "- 另有 1 則超過 3 天的舊提醒（最近一則 10-10）")
 
     def test_old_or_missing_records_are_not_called_nothing(self):
-        self.assertEqual(self.texts()["需要注意的事"], "-# 系統檢查還沒跑完第一輪（每 15 分鐘一次），或結果檔讀不懂")
+        self.assertEqual(self.texts()["attention"], "-# 系統檢查還沒跑完第一輪（每 15 分鐘一次），或結果檔讀不懂")
         self.records([rec("sync.engine", "host-a", "warn", "慢")], when=at(15, 8))
-        self.assertEqual(self.texts()["需要注意的事"], "- host-a：慢\n-# 機器的資料是 15:08 的，之後沒有新的檢查結果")
+        self.assertEqual(self.texts()["attention"], "- host-a：慢\n-# 機器的資料是 15:08 的，之後沒有新的檢查結果")
 
     def test_files_of_another_shape(self):
         self.records([rec("x.y", "host-a", "warn"), {"id": "a.b", "status": "fail", "machine": 5, "msg": None}])
@@ -333,19 +333,19 @@ class Attention(World):
                            ("turn-ends-late.json", {"count": "lots", "since": None})):
             self.put(name, data)
         self.put("posts-failed", "a file, not a folder", raw=True)
-        self.assertEqual(self.texts()["需要注意的事"], "- **有問題** 全部機器：a.b\n- host-a：x.y")
+        self.assertEqual(self.texts()["attention"], "- **有問題** 全部機器：a.b\n- host-a：x.y")
         self.put("ownerless-sessions.json", "{", raw=True)
         self.put("channels-unreachable.json", {"channels": [5, {"since": 1}]})
         self.put("turn-ends-late.json", {"count": 2})
-        self.assertEqual(self.texts()["需要注意的事"].splitlines()[2:],
+        self.assertEqual(self.texts()["attention"].splitlines()[2:],
                          ["- Discord 拿不到 2 個頻道", "- 有 2 次回覆等到上限才收尾（從 時間不明 算起）"])
 
 
 class Waiting(World):
     def test_nothing(self):
-        self.assertEqual(self.texts()["在等你的事"], "目前沒有")
+        self.assertEqual(self.texts()["waiting"], "目前沒有")
         os.makedirs(os.path.join(self.state, "asks"))
-        self.assertEqual(self.texts()["在等你的事"], "目前沒有")
+        self.assertEqual(self.texts()["waiting"], "目前沒有")
 
     def test_the_words(self):
         self.put("asks/b.json", {"channel": "100000000000000002", "questions": [{}, {}, {}], "answers": {"0": "x"}, "ts": at(16, 40)})
@@ -354,7 +354,7 @@ class Waiting(World):
         self.put("asks/d.json", '{"channel": "10', raw=True)
         self.put("asks/e.json", {"questions": [{}]})
         self.put("asks/.f.json.tmp", {"channel": "100000000000000009"})
-        self.assertEqual(self.texts()["在等你的事"], "\n".join([
+        self.assertEqual(self.texts()["waiting"], "\n".join([
             "- <#100000000000000003> · 提問還沒回答完 · 從 時間不明 等到現在",
             "- <#100000000000000001> · 計畫等你核准 · 從 10-12 09:05 等到現在",
             "- <#100000000000000002> · 提問還有 2 題沒回答 · 從 16:40 等到現在"]))
@@ -365,9 +365,9 @@ class Waiting(World):
         self.put("asks/a.json", {"channel": "100000000000000001", "questions": [{}], "answers": {}, "ts": at(16, 33),
                                  "host": "host-b", "owed": {"behavior": "deny"}})
         self.put("asks/b.json", {"channel": "100000000000000002", "kind": "plan", "questions": [{}], "ts": at(16, 34), "owed": None})
-        self.assertEqual(self.texts()["在等你的事"], "目前沒有")
+        self.assertEqual(self.texts()["waiting"], "目前沒有")
         self.put("asks/c.json", {"channel": "100000000000000003", "questions": [{}], "answers": {}, "ts": at(16, 40), "host": "host-b"})
-        self.assertEqual(self.texts()["在等你的事"], "- <#100000000000000003> · 提問還有 1 題沒回答 · 從 16:40 等到現在")
+        self.assertEqual(self.texts()["waiting"], "- <#100000000000000003> · 提問還有 1 題沒回答 · 從 16:40 等到現在")
 
     def test_setup_not_done_waits_first(self):
         """C-48: #setup's questions left are the first thing waiting for the owner, until setup.done."""
@@ -378,7 +378,7 @@ class Waiting(World):
             with open(os.path.join(inst, "plugins.json"), "w") as f:
                 json.dump({"format": 1, "setup": {"done": done}}, f)
             with mock.patch.dict(os.environ, {"ALT_INSTANCE": inst}):
-                lines = self.texts()["在等你的事"].splitlines()
+                lines = self.texts()["waiting"].splitlines()
             self.assertTrue(lines[0].startswith(first), lines)
             self.assertEqual(len(lines), 1 if done else 2)
 
@@ -394,7 +394,7 @@ class Waiting(World):
             "100000000000000006": {"blocked": {"kind": "api_error", "since": at(15, 3), "detail": "API 錯誤（overloaded）"}},
             "100000000000000007": {"blocked": {"kind": "a_new_one", "since": "then"}},
             "100000000000000008": {"blocked": "x"}, "100000000000000009": {}})
-        self.assertEqual(self.texts()["在等你的事"], "\n".join([
+        self.assertEqual(self.texts()["waiting"], "\n".join([
             "- <#100000000000000002> · 終端機有對話框等你按 · 從 16:30 起",
             "- <#100000000000000001> · 提問還有 1 題沒回答 · 從 16:40 等到現在",
             "",
@@ -407,7 +407,7 @@ class Waiting(World):
 
     def test_nothing_here_speaks_of_permission_dialogs(self):
         self.put("asks/a.json", {"channel": "100000000000000001", "questions": [{}], "answers": {}, "ts": at(16, 40)})
-        for text in (self.texts()["在等你的事"], boards.waiting_board(os.path.join(self.tmp, "nowhere"), NOW)):
+        for text in (self.texts()["waiting"], boards.waiting_board(os.path.join(self.tmp, "nowhere"), NOW)):
             self.assertNotIn("權限", text)
             self.assertNotIn("對話框", text)
 
@@ -490,23 +490,24 @@ class Round(World):
         with open(boards.posted_path(), encoding="utf-8") as f:
             texts = {n: r["text"] for n, r in json.load(f)["boards"].items()}
         texts.update(other)
-        return "\n".join("[10-13 17:00:00] 機器人 (id %d)\n📌 **%s**\n-# 更新於 10-13 17:06\n%s\n" % (self.made[n], n, t)
+        return "\n".join("[10-13 17:00:00] 機器人 (id %d)\n📌 **%s**\n-# 更新於 10-13 17:06\n%s\n" % (self.made[n], boards.TITLE.get(n, n), t)
                          for n, t in texts.items() if n in self.made)
 
     def test_the_four_are_made_one_a_round_in_order_each_only_once_the_one_before_is_there(self):
         self.auto = False
         self.assertEqual(self.main(), (0, ""))
         first = self.calls[0]
-        self.assertEqual((os.path.basename(first[0]), first[1:4], len(first)), ("post", [self.channel, "--board", "頻道"], 5))
-        self.assertTrue(first[4].startswith("- <#100000000000000001> · 閒著"), first[4])
-        self.assertEqual(self.names(), ["頻道"], "one board a round: four at once are posted by the bot in any order")
-        self.spool("頻道")
+        self.assertEqual(first[4:6], ["--title", "頻道"], "its title with it (i18n 2b)")
+        self.assertEqual((os.path.basename(first[0]), first[1:4], len(first)), ("post", [self.channel, "--board", "channels"], 7))
+        self.assertTrue(first[6].startswith("- <#100000000000000001> · 閒著"), first[6])
+        self.assertEqual(self.names(), ["channels"], "one board a round: four at once are posted by the bot in any order")
+        self.spool("channels")
         self.step()
         self.assertEqual(self.names(), [], "handed over, still in the spool: nothing behind it")
         os.remove(os.path.join(self.state, "posts", "%020d-0.json" % 0))
         self.step()
         self.assertEqual(self.names(), [], "taken up but not in the bot's state yet: the next waits")
-        self.bot_makes("頻道")
+        self.bot_makes("channels")
         for want in ORDER_REST:
             self.step()
             self.assertEqual(self.names(), [want])
@@ -523,7 +524,7 @@ class Round(World):
             self.step()
             self.assertEqual(self.names(), [])
         self.step()
-        self.assertEqual(self.names(), ["頻道"], "more than MAKING: the bot dropped it, or Discord refused")
+        self.assertEqual(self.names(), ["channels"], "more than MAKING: the bot dropped it, or Discord refused")
 
     def test_unchanged_boards_are_not_handed_over_again_and_a_changed_one_alone_is(self):
         self.now = at(16, 59)
@@ -535,7 +536,7 @@ class Round(World):
             self.assertEqual(self.calls, [], "nothing changed: nothing handed over, so no board's 更新於 moves")
         self.put("asks/a.json", {"channel": "100000000000000001", "questions": [{}], "answers": {}, "ts": at(17, 0)})
         self.step()
-        self.assertEqual(self.names(), ["在等你的事"])
+        self.assertEqual(self.names(), ["waiting"])
         self.assertEqual(self.reads, [], "none of these rounds was at a minute that reads back")
 
     def all_made(self):
@@ -562,14 +563,14 @@ class Round(World):
         os.remove(os.path.join(self.state, "asks", "a.json"))
         self.put("asks/b.json", {"channel": "100000000000000001", "kind": "plan", "questions": [{}], "answers": {}, "ts": at(17, 20)})
         self.step()
-        self.assertEqual(self.names(), ["在等你的事"])
-        self.assertIn("計畫等你核准", [c[4] for c in self.calls if c[3] == "在等你的事"][0], "the latest, not what it was meanwhile")
+        self.assertEqual(self.names(), ["waiting"])
+        self.assertIn("計畫等你核准", [c[-1] for c in self.calls if c[3] == "waiting"][0], "the latest, not what it was meanwhile")
 
     def test_a_version_still_in_the_spool_is_not_followed_by_another(self):
         self.all_made()
         self.put("asks/a.json", {"channel": "100000000000000001", "questions": [{}], "answers": {}, "ts": at(17, 0)})
-        self.spool("在等你的事", n=1)
-        self.spool("在等你的事", channel="100000000000000021", n=2)  # another channel's board of the same name: not ours
+        self.spool("waiting", n=1)
+        self.spool("waiting", channel="100000000000000021", n=2)  # another channel's board of the same name: not ours
         self.spool("每天", n=3)
         self.put("posts/.half.json", "{", raw=True)
         self.put("posts/%020d-9.json" % 9, "{", raw=True)
@@ -577,7 +578,33 @@ class Round(World):
         self.assertEqual(self.names(), [])
         os.remove(os.path.join(self.state, "posts", "%020d-1.json" % 1))
         self.step()
-        self.assertEqual(self.names(), ["在等你的事"])
+        self.assertEqual(self.names(), ["waiting"])
+
+    def test_boards_kept_by_their_titles_before_are_the_same_boards(self):
+        """i18n 2b: a bot that still keeps the boards by their titles (one of before, or before its adopt()), what was
+        handed over noted by title, and a spool post with the title alone: the same boards, none made again."""
+        self.all_made()
+        self.made = {boards.TITLE[n]: i for n, i in self.made.items()}
+        self.save()
+        with open(boards.posted_path(), encoding="utf-8") as f:
+            was = json.load(f)
+        was["boards"] = {boards.TITLE[n]: r for n, r in was["boards"].items()}
+        self.put(boards.posted_path(), was)
+        self.step()
+        self.assertEqual(self.names(), [], "nothing made or handed over again")
+        self.assertEqual(sorted(boards.made(self.state, self.channel)), sorted(boards.ORDER))
+        self.spool(boards.TITLE["waiting"], n=4)
+        self.assertEqual(boards.waiting_in_spool(self.state, self.channel), {"waiting"})
+        self.assertEqual(sorted(boards.read_posted(self.channel)), sorted(boards.ORDER), "read as by id")
+        self.made = dict([("machines", self.made[boards.TITLE["machines"]] + 100)] + list(self.made.items()))
+        self.save()  # by id and by title, the id's first (then the title's would win if it were not skipped): the id's
+        self.assertEqual(boards.made(self.state, self.channel)["machines"], str(self.made["machines"]))
+        with open(boards.posted_path(), encoding="utf-8") as f:
+            was = json.load(f)
+        mine = dict(was["boards"][boards.TITLE["waiting"]], text="by its id")
+        was["boards"] = dict([("waiting", mine)] + list(was["boards"].items()))
+        self.put(boards.posted_path(), was)
+        self.assertEqual(boards.read_posted(self.channel)["waiting"]["text"], "by its id", "the id's, not the title's")
 
     def test_every_ten_minutes_the_channel_is_read_back_and_a_board_that_says_something_else_is_handed_over_again(self):
         self.all_made()
@@ -585,29 +612,29 @@ class Round(World):
         self.now = at(17, 18)
         self.step()  # 17:20
         self.assertEqual((self.reads, self.names()), ([[self.channel, str(boards.READ_BACK)]], []), "one read, all as handed over")
-        self.shown = self.screen(**{"在等你的事": "- <#100000000000000001> · 提問還有 1 題沒回答 · 從 16:00 等到現在"})
+        self.shown = self.screen(**{"waiting": "- <#100000000000000001> · 提問還有 1 題沒回答 · 從 16:00 等到現在"})
         self.reads = []
         for _ in range(4):  # 17:22 … 17:28
             self.step()
             self.assertEqual((self.reads, self.names()), ([], []))
         self.step()  # 17:30
-        self.assertEqual((len(self.reads), self.names()), (1, ["在等你的事"]), "the channel was left saying an old thing")
+        self.assertEqual((len(self.reads), self.names()), (1, ["waiting"]), "the channel was left saying an old thing")
         self.shown = self.screen()
-        del self.made["機器和機器人"]  # its message is gone from what the channel shows (deleted by hand)
+        del self.made["machines"]  # its message is gone from what the channel shows (deleted by hand)
         shown = self.screen()
-        self.made["機器和機器人"] = 100000000000000031
+        self.made["machines"] = 100000000000000031
         self.shown = shown
         self.now = at(17, 38)
         self.step()  # 17:40
-        self.assertEqual(self.names(), ["機器和機器人"])
+        self.assertEqual(self.names(), ["machines"])
 
     def test_what_was_just_handed_over_is_not_judged_before_the_bot_had_time(self):
         self.all_made()
         self.now = at(17, 17)
         self.put("asks/a.json", {"channel": "100000000000000001", "questions": [{}], "answers": {}, "ts": at(17, 0)})
         self.step()  # 17:19
-        self.assertEqual(self.names(), ["在等你的事"])
-        self.shown = self.screen(**{"在等你的事": "目前沒有"})  # the bot has not edited it yet
+        self.assertEqual(self.names(), ["waiting"])
+        self.shown = self.screen(**{"waiting": "目前沒有"})  # the bot has not edited it yet
         self.step(1)  # 17:20, a reading round, 60 s after handing over
         self.assertEqual(self.names(), [])
 
@@ -618,7 +645,7 @@ class Round(World):
         while self.now - start < 6 * 3600 + 20 * 60:
             self.step(10)
             seen += [(n, int(self.now - start) // 60) for n in self.names()]
-        waits = [m for n, m in seen if n == "在等你的事"]
+        waits = [m for n, m in seen if n == "waiting"]
         self.assertEqual(len(waits), 12, "every 30 minutes or so: %r" % waits)
         self.assertTrue(all(30 <= b - a <= 40 for a, b in zip(waits, waits[1:])), waits)
         for name in boards.ORDER[:3]:
@@ -634,17 +661,17 @@ class Round(World):
         self.assertEqual(len(self.reads), 40)
 
     def test_a_board_that_could_not_be_handed_over_is_tried_again(self):
-        self.failing = {"機器和機器人"}
+        self.failing = {"machines"}
         self.main()
         code, said = self.step()
         self.assertEqual(code, 0)
         self.assertIn("「機器和機器人」貼不出去（altention dc post 結束碼 1：dcpost：不行）", said)
-        self.assertEqual(self.names(), ["機器和機器人"])
+        self.assertEqual(self.names(), ["machines"])
         self.failing = set()
         self.step()
-        self.assertEqual(self.names(), ["機器和機器人"], "and only then the ones after it")
+        self.assertEqual(self.names(), ["machines"], "and only then the ones after it")
         self.step()
-        self.assertEqual(self.names(), ["需要注意的事"])
+        self.assertEqual(self.names(), ["attention"])
 
     def test_dcpost_or_dcread_missing_or_hanging_stops_nothing(self):
         def run(cmd, **kw):
@@ -688,7 +715,7 @@ class Round(World):
         old, self.channel, self.made = self.channel, "100000000000000021", {}
         self.save()
         self.step()
-        self.assertEqual(([c[1] for c in self.calls], self.names()), ([self.channel], ["頻道"]))
+        self.assertEqual(([c[1] for c in self.calls], self.names()), ([self.channel], ["channels"]))
         self.channel, self.made = old, {n: 100000000000000030 + i for i, n in enumerate(boards.ORDER)}
         self.save()
         for raw in ("{", "[]", json.dumps({"channel": self.channel, "boards": [1]}),
@@ -736,7 +763,7 @@ class StandbyRound(Round):
 
     def test_the_bot_here_hands_over(self):
         self.main()
-        self.assertEqual(self.names(), ["頻道"])
+        self.assertEqual(self.names(), ["channels"])
         self.assertEqual(self.said, [])
 
     def test_a_heartbeat_over_a_minute_old_hands_nothing_over_and_says_nothing(self):
@@ -809,7 +836,7 @@ class StandbyRound(Round):
         self.assertEqual(self.calls, [])
         self.bot_host = None  # announced: bot-host names this machine
         self.step()
-        self.assertEqual(self.names(), ["頻道"])
+        self.assertEqual(self.names(), ["channels"])
 
     def test_no_lease_channel_goes_by_the_heartbeat_and_says_so_once(self):
         """manager on 68d35325: a bot that found no lease channel runs as without a standby; the boards follow its
@@ -817,7 +844,7 @@ class StandbyRound(Round):
         self.put("lease-view.json", json.dumps({"at": self.now - 3600, "machine": "host-a", "holder": None, "leaders": [],
                                                 "machines": {}, "no_lease": "bot-lease"}), raw=True)
         self.main()
-        self.assertEqual(self.names(), ["頻道"], "an old no-lease view: still the bot's word for this run")
+        self.assertEqual(self.names(), ["channels"], "an old no-lease view: still the bot's word for this run")
         self.assertEqual(self.said, [boards.NO_LEASE_SAY % ("bot-lease", "altention standby setup host-b auto")])
         self.now += 120
         self.beat()
@@ -860,7 +887,7 @@ class StandbyRound(Round):
         self.assertEqual(self.said, [boards.TWO_SAY % "host-b"], "once it lasted SAY_AFTER, and only once")
         self.assertEqual(self.calls, [])
         self.step()
-        self.assertEqual(self.names(), ["頻道"])
+        self.assertEqual(self.names(), ["channels"])
         self.assertEqual(self.said, [boards.TWO_SAY % "host-b", boards.BACK_SAY])
         self.step()
         self.assertEqual(len(self.said), 2, "nothing more while it posts")
@@ -870,14 +897,14 @@ class StandbyRound(Round):
         self.main()
         self.step()
         self.assertEqual(self.said, [])
-        self.assertEqual(self.names(), ["頻道"])
+        self.assertEqual(self.names(), ["channels"])
 
     def test_without_a_standby_the_heartbeat_alone_as_before(self):
         self.lease = (set(), None)
         os.remove(os.path.join(self.state, "lease-view.json"))
         self.beat(self.now - boards.BEAT_LATE + 5)
         self.main()
-        self.assertEqual(self.names(), ["頻道"])
+        self.assertEqual(self.names(), ["channels"])
 
 
 class ReadBack(unittest.TestCase):
@@ -949,10 +976,10 @@ class Settings(World):
                     mock.patch.object(config, "this_machine", lambda: "host-a"):
                 self.assertEqual(boards.settings()[0], want, repr(value))
 
-        def broken(path, default=None):
-            raise ValueError("plugins.json 壞了")
+        def broken(path, default=None):  # (a ConfigError, as config raises: the words of the line are looked up through it)
+            raise config.ConfigError("plugins.json 壞了")
         with mock.patch.object(config, "setting", broken):
-            self.assertEqual(boards.settings(), (None, "實例設定讀不出來（ValueError: plugins.json 壞了）"))
+            self.assertEqual(boards.settings(), (None, "實例設定讀不出來（ConfigError: plugins.json 壞了）"))
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ batch makes it the one source and the others made from it (manager 11-17). What 
 session and window now: renamed or moved in tmux) wins over the old fields' copies. Standard library only."""
 import os
 import re
+from altention import text as alt_text
 
 FOLLOW = ("channel", "conversation", "window")  # owner 11-17: these follow a rename; the session only when it is the
 # bot's own and holds this channel alone (a channel on the bot's server: its session is its own)
@@ -154,7 +155,7 @@ def card(rec, channel, here, bot_socket, title=None, clock=None, say=None):
         lines.append(say("conversation_agent", agent=kind, id=conversation[:8]) if conversation
                      else say("no_conversation_agent", agent=kind))
     else:
-        lines.append(say("conversation", id=conversation[:8], title="「%s」" % title if title else "") if conversation
+        lines.append(say("conversation", id=conversation[:8], title=alt_text.t("where.title_quoted", title=title) if title else "") if conversation
                      else say("no_conversation"))
     folder = rec.get("folder") or unknown
     if place.get("machine") == here and folder.startswith(os.path.expanduser("~") + "/"):
@@ -162,7 +163,7 @@ def card(rec, channel, here, bot_socket, title=None, clock=None, say=None):
     lines.append(say("folder", folder=folder))
     follow = [n for n in rec.get("follow") or () if not (n == "conversation" and kind != "claude")]  # (an adapter's
     # conversation has no name to follow: rename says ➖ for it; #bot-dev-support on b641f556)
-    lines.append(say("follow", names="、".join(say("follow_" + n) for n in follow)))
+    lines.append(say("follow", names=alt_text.items(say("follow_" + n) for n in follow)))
     seen = rec.get("seen") or {}
     if seen.get("state") in ("here", "gone", "unknown", "unsure", "respawned") and clock:
         lines.append(say("seen_" + seen["state"], at=clock(seen.get("at") or 0)))

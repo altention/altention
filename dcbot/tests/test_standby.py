@@ -160,6 +160,46 @@ class Bundle(unittest.TestCase):
 
 
 
+class UpdateCards(unittest.TestCase):
+    """C-202 (#code-review on C-191, low 3): the #update cards' own state (state/update-cards/<id>.json) goes with the
+    standby's copy, so a card changed after a takeover is edited in place, not posted again beside the old one."""
+
+    def setUp(self):
+        from unittest import mock
+        from bot import update_cards
+        self.state = tempfile.mkdtemp()
+        with open(os.path.join(self.state, "channels.json"), "w") as f:
+            f.write("{}")
+        patch = mock.patch.object(update_cards, "FOLDER", os.path.join(self.state, "update-cards"))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.cards = update_cards
+
+    def test_a_card_goes_with_the_push_and_is_taken_in(self):
+        self.cards.save("bot-admin", {"channel": 7, "message": 70, "text": "x", "buttons": []})  # (the bot's own writer)
+        target = os.path.join(tempfile.mkdtemp(), "state-standby")
+        self.assertIn("update-cards/bot-admin.json", standby.unpack(standby.bundle(self.state, {"at": 1}), target))
+        mine = tempfile.mkdtemp()
+        self.assertIn("update-cards", standby.take_in(target, mine))
+        with open(os.path.join(mine, "update-cards", "bot-admin.json")) as f:
+            self.assertEqual(json.load(f)["message"], 70)
+
+    def test_a_failback_brings_it_back(self):
+        self.cards.save("bot-admin", {"channel": 7, "message": 71, "text": "x", "buttons": []})
+        target = os.path.join(tempfile.mkdtemp(), "state-standby")
+        names = standby.unpack(standby.failback_bundle(self.state, {}, {"at": 1}), target)
+        self.assertIn("update-cards/bot-admin.json", names)
+
+    def test_a_card_written_counts_as_a_change(self):
+        before = standby.what_folders(self.state)
+        self.cards.save("bot-admin", {"channel": 7, "message": 70, "text": "x", "buttons": []})
+        written = standby.what_folders(self.state)
+        self.assertNotEqual(before, written, "a new card")
+        self.cards.save("bot-admin", {"channel": 7, "message": 70, "text": "already there", "buttons": []})
+        self.assertNotEqual(written, standby.what_folders(self.state), "the same card changed")
+        self.assertEqual(standby.what_folders(self.state), standby.what_folders(self.state))
+
+
 class Adopt(unittest.TestCase):
     """C-163 4.1: after a takeover, the old bot machine's channels are windows there (never opened here)."""
 

@@ -40,9 +40,9 @@ class Peers(unittest.TestCase):
 
     def test_mentions_are_spelled_out(self):
         text = peers.spell_mentions("report to <#55>, not <#88>", self.state, lambda cid: {55: "#st-0"}.get(cid))
-        self.assertIn("#st-0（這個頻道有一個 Claude Code 對話；貼東西過去或跟它說話：`altention dc post st-0 \"…\"`；"
-                      "讀它最近的訊息：`altention dc read st-0`）", text)
-        self.assertIn("not #88（貼東西過去或跟它說話", text)
+        self.assertIn("#st-0 (this channel has a Claude Code conversation; post something there or talk to it: "
+                      "`altention dc post st-0 \"…\"`; read its recent messages: `altention dc read st-0`)", text)
+        self.assertIn("not #88 (post something there or talk to it", text)
 
     def test_incoming(self):
         self.assertEqual(peers.incoming('<cross-session-message from="uds:/x.sock" from-name="a-de" from-mode="bypass">\n'

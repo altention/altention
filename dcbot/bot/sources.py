@@ -19,6 +19,7 @@ import traceback
 import discord
 
 from . import config, deliver, masking
+from altention import text as alt_text
 
 FOLDER = os.path.join(config.STATE, "sources")
 KEEP_DAYS, KEEP_COUNT = 30, 500
@@ -91,7 +92,7 @@ def numbers(ns):
             runs[-1][1] = n
         else:
             runs.append([n, n])
-    return "、".join(str(a) if a == b else "%d–%d" % (a, b) for a, b in runs)
+    return alt_text.items(str(a) if a == b else "%d–%d" % (a, b) for a, b in runs)
 
 
 def answers(rec):
@@ -109,7 +110,7 @@ def answers(rec):
             groups.append((key, [it.get("n")]))
     out, several = [], (rec.get("count") or 0) > 1
     for (kind, lang, tool, source), ns in groups:
-        head = ("第 %s 張：" % numbers([n for n in ns if isinstance(n, int)]) if several else "") + "%s，%s 做的" % (kind, tool)
+        head = (alt_text.t("dcsources.pictures", numbers=numbers([n for n in ns if isinstance(n, int)])) if several else "") + alt_text.t("dcsources.made_by", kind=kind, tool=tool)
         block = "```%s\n%s\n```" % (lang, source.rstrip("\n"))
         if "```" not in source and len(head) + 1 + len(block) <= FENCE_MAX:
             out.append((head + "\n" + block, None, None))

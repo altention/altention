@@ -3,15 +3,25 @@
 # 新版本如果啟動失敗，supervisor 會自動退回上一個正常版本。
 #
 # 兩種用法：
-#   ./deploy.sh --commit <hash> [--commit <hash>…] "commit 訊息（英文）" ["給使用者看的更新說明（中文）"]
+#   ./deploy.sh --commit <hash> [--commit <hash>…] (--pass <訊息>… [--tier strict] | --unreviewed "原因") "commit 訊息（英文）" ["更新說明"]
+#       怎麼審的一定要說（2026-11-30）：--pass auto（到每個審查頻道找它的 Claude 最近的回覆裡，PASS 行包含全部 --commit 的
+#       那則），或給那則回覆的 ID 或連結（可以給幾個），部署前會抓來核對：
+#       在 core.review.channels 的頻道、是那個頻道的 Claude 自己的回覆、裡面有一行「PASS <短 hash>[ <短 hash>…]」包含每個
+#       --commit（只認這一行，舊的寫法不算；必修項目還沒修好的不寫這行）；--tier strict（嚴格級）
+#       要兩個不同的審查頻道各一則，沒寫是標準級，一則就好。核對過才寫「(reviewed …)」。沒有審查通過的（緊急撤回）用
+#       --unreviewed "原因"：commit 寫「(deployed without review …)」，#audit 記一筆。commit 訊息自己不要寫 reviewed
+#       （不分大小寫比對，所以「unreviewed」這個字也會被擋；換個說法）。
 #       審過的 commit（在別的 worktree 做好的）：先在暫時的 worktree 裡做出候選 commit（HEAD 加上 <hash> 對它的基底改的
-#       東西）、在那裡跑完所有檢查，全過才把正式樹快轉過去。main 到那個 hash 之間的每個 commit 都要列出來（疊起來
+#       東西）、在那裡跑完所有檢查，全過才把正式樹快轉過去。main 到那個 hash 之間的每個 commit 都要列出來，含合併 commit（疊起來
 #       的就給幾個 --commit，每個都要審過）；origin 比這台的 main 新就先 bin/home-pull。之前正式樹一個位元組都不動：cron、hook、別的頻道跑的
 #       仍是舊程式。失敗時候選和測試輸出留在 .git/altention-deploy/（下次部署清掉）。cron 或 hook 會直接執行的東西
 #       （altention/、chatlog/、progress/、bin/、ops/、tools/、dcbot/tools/、deploy.sh、tools 會 import 的 bot 模組）只能這樣部署。
-#   ./deploy.sh "commit 訊息（英文）" ["更新說明"] [dcbot/ 以外要一起提交的路徑…]
+#   ./deploy.sh --unreviewed "原因" "commit 訊息（英文）" ["更新說明"] [dcbot/ 以外要一起提交的路徑…]
+#       沒有 commit hash 可以對審查，所以一律要 --unreviewed "原因"（寫進 commit、#audit 記一筆），不能用 --pass。
 #       在正式樹裡原地改好再提交：只給「機器人重啟前沒有人會執行」的檔（dcbot/bot/ 裡 tools 不會 import 的模組、測試、
 #       文件）。改到別的會被拒絕，請改用 --commit。
+# 只有開發頻道能部署：實例設定 core.dev_channels 有寫時，從別的頻道（DCBOT_CHANNEL）跑的一律拒絕，連 revert 也不行；
+# 使用者自己在終端機跑（沒有 DCBOT_CHANNEL）照舊。
 # 只提交 dcbot/ 和明確列出的路徑：同一個引擎資料夾裡別的頻道改到一半的東西不會被帶出去。
 # 每次都會把 GUIDE.md 同步到說明頻道；使用者感覺得到的改動請附更新說明。
 set -euo pipefail
@@ -21,11 +31,15 @@ usage() { sed -n '2,/^set -euo pipefail$/{/^#/s/^# \{0,1\}//p}' "$0"; }  # the c
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 cd "$(dirname "$0")"
 LIVE="$PWD"  # 正式樹的 dcbot/
-REVIEWED=""; HASHES=()
-while [ "${1:-}" = "--commit" ]; do  # 疊起來的幾個 commit：每一個都要列出來（每一個都審過）
-  HASHES+=("${2:?用法：./deploy.sh --commit <hash> [--commit <hash>…] \"commit 訊息\" [\"更新說明\"]}")
-  case "$2" in -*) echo "✗ --commit 後面要是 commit 的 hash，不是 $2；什麼都沒做（./deploy.sh --help）"; exit 2 ;; esac
-  REVIEWED="${REVIEWED:+$REVIEWED }$2"
+REVIEWED=""; HASHES=(); REVIEW=()
+while case "${1:-}" in --commit|--pass|--tier|--unreviewed) true ;; *) false ;; esac; do
+  [ -n "${2:-}" ] || { echo "✗ $1 後面要有值；什麼都沒做（./deploy.sh --help）"; exit 2; }
+  case "$2" in -*) echo "✗ $1 後面要是值，不是 $2；什麼都沒做（./deploy.sh --help）"; exit 2 ;; esac
+  if [ "$1" = "--commit" ]; then  # 疊起來的幾個 commit：每一個都要列出來（每一個都審過）
+    HASHES+=("$2"); REVIEWED="${REVIEWED:+$REVIEWED }$2"
+  else
+    REVIEW+=("$1" "$2")  # deploy_candidate.py prepare 核對
+  fi
   shift 2
 done
 case "${1:-}" in
@@ -38,6 +52,23 @@ EXTRA=("${@:3}")  # 相對於 dcbot/ 的路徑，例如 ../docs/x.md（只有原
 if [ -n "$REVIEWED" ] && [ "${#EXTRA[@]}" -gt 0 ]; then
   echo "✗ --commit 提交的就是那個 commit 改的檔，不用另外列路徑"; exit 2
 fi
+UNREVIEWED=""
+for ((i = 0; i < ${#REVIEW[@]}; i += 2)); do
+  [ "${REVIEW[i]}" = "--unreviewed" ] && UNREVIEWED="${REVIEW[i+1]}"
+  if [ -z "$REVIEWED" ] && [ "${REVIEW[i]}" != "--unreviewed" ]; then  # manager 11-30：沒有 hash 就沒有東西可以對審查
+    echo "✗ ${REVIEW[i]} 只給 --commit 的部署（原地改的沒有 commit hash 可以對審查，要寫 --unreviewed \"原因\"）；什麼都沒做（./deploy.sh --help）"; exit 2
+  fi
+done
+if [ -z "$REVIEWED" ] && [ -z "$UNREVIEWED" ]; then
+  echo "✗ 原地改的部署沒有 commit hash 可以對審查，一律要寫 --unreviewed \"原因\"（寫進 commit，#audit 記一筆）；什麼都沒做（./deploy.sh --help）"; exit 2
+fi
+audit_unreviewed() {  # 沒審查就上線的：#audit 記一筆，說哪個頻道、為什麼（manager 11-30）
+  [ -n "$UNREVIEWED" ] && [ -z "${DEPLOY_NO_GUIDE:-}" ] || return 0
+  tools/dcctl audit "⚠️ 沒有審查就部署：$(git rev-parse --short HEAD)（${REVIEWED:-原地改的}），頻道 ${DCBOT_CHANNEL:-終端機}，原因：${UNREVIEWED}" 8>&- 9>&- \
+    || echo "（#audit 記不上：這次沒審查就部署的事請自己跟 manager 說）"
+}
+/usr/bin/python3 deploy_candidate.py channel-ok || exit 1  # 不是開發頻道：什麼都不做（manager 11-30）
+[ -n "$REVIEWED" ] || /usr/bin/python3 deploy_candidate.py says-reviewed "$MSG" || exit 1
 refuse_steps() {  # C-44：supervisor 的退路 commit（套件裝不上時先用舊版跑）不能推；只看標題，寧可多擋
   local s
   s="$(git log --format='%h %s' '@{u}..HEAD' 2>/dev/null | grep -E '^[0-9a-f]+ dcbot: step back to [0-9a-f]{7} while packages install \([0-9a-f]{7}\)$' | cut -d' ' -f1 | tr '\n' ' ' || true)"
@@ -130,7 +161,7 @@ if [ -n "$REVIEWED" ]; then
   LANDED=0
   for attempt in 1 2 3; do
     echo "== 做候選（$REVIEWED）"
-    ASSIGN="$(/usr/bin/python3 "$LIVE/deploy_candidate.py" prepare "$MSG" "${HASHES[@]}" 8>&-)" || exit 1
+    ASSIGN="$(/usr/bin/python3 "$LIVE/deploy_candidate.py" prepare "${REVIEW[@]}" "$MSG" "${HASHES[@]}" 8>&-)" || exit 1
     eval "$ASSIGN"  # CAND、C、HEAD0
     # 不放在 if 或 || 裡：那樣 set -e 在整個 verify 裡都不作用，中間失敗的檢查會被略過
     # 8>&-：部署鎖只有這支 shell 自己拿著。子行程繼承了它，deploy.sh 被中斷後還沒結束的測試或 git 會讓下一次部署被擋
@@ -152,6 +183,7 @@ if [ -n "$REVIEWED" ]; then
     exit 1
   fi
   /usr/bin/python3 "$LIVE/deploy_candidate.py" done 8>&- || true   # 成功：候選的 worktree 和留下的測試輸出刪掉
+  audit_unreviewed
   exec 8>&-  # 候選已經換上去、清掉了：之後的 push、同步說明頻道不用再擋著下一個部署
   BOT_CHANGED=0; git diff --quiet "$HEAD0" HEAD -- . ../altention || BOT_CHANGED=1
 else
@@ -191,8 +223,9 @@ if [ -z "$REVIEWED" ]; then
     BOT_CHANGED=0; git diff --quiet "$SINCE" HEAD -- . ../altention || BOT_CHANGED=1
   else
     BOT_CHANGED=0; git diff --cached --quiet -- . ../altention || BOT_CHANGED=1  # decided now: another commit may land on top; the bot imports altention/ too
-    git commit -q -m "$MSG" -- . "${EXTRA[@]}" 9>&-
+    git commit -q -m "$MSG (deployed without review: $UNREVIEWED)" -- . "${EXTRA[@]}" 9>&-
   fi
+  audit_unreviewed
 fi
 OTHERS="$(git status --porcelain -- .. ':!.' | head -20)"
 [ -n "$OTHERS" ] && [ -z "$REVIEWED" ] && printf '（dcbot/ 以外還有沒提交的修改，這次沒有帶出去；要一起帶就列在第三個參數之後）\n%s\n' "$OTHERS"
@@ -226,10 +259,16 @@ if [ -x ../tools/privacy-scan ]; then  # 個資掃描（DESIGN.md 4.4）：只�
   timeout 120 ../tools/privacy-scan HEAD --summary --top 5 2>&1 | sed 's/^/  /' || true
 fi
 sync_guide
+tags_left() {  # C-209：合回 release 分支時提醒把 tag 接進 main（只提醒，不擋）
+  [ "${#HASHES[@]}" -gt 0 ] || return 0
+  /usr/bin/python3 "$LIVE/deploy_candidate.py" tags-left "${HASHES[@]}" 2>/dev/null || true
+}
 if [ "$BOT_CHANGED" = 0 ]; then
   echo "== 完成：$(git rev-parse --short HEAD)。這次沒有改到機器人本身，不需要重啟。"
+  tags_left
   exit 0
 fi
 mkdir -p state
 printf '{"channel": "%s"}\n' "${DCBOT_CHANNEL:-}" > state/restart-requested
 echo "== 完成：$(git rev-parse --short HEAD)。機器人會重啟並回報結果（tmux 模式下這個對話不受影響；print 模式會等這輪結束）。"
+tags_left

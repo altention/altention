@@ -1,0 +1,20 @@
+{
+ "engine_id.cannot_tell": "{reason}，判斷不了這份是不是這台的引擎",
+ "engine_id.link_nowhere": "{place} 指到讀不到的地方",
+ "engine_id.unreadable": "{path} 讀不到",
+ "engine_id.list_broken": "機器清單讀不出來（{error}）",
+ "engine_id.elsewhere": "這台的引擎在 {where}（依據：{source}），這份是 {here}",
+ "engine_id.list_names_missing": "機器清單寫這台的引擎在 {place}，但那裡讀不到",
+ "engine_id.worktree": "{here} 是 git worktree（屬於 {main}），不是這台的引擎",
+ "engine_id.another_checkout": "另一份 checkout",
+ "engine_id.source_pointer": "指標檔 {pointer}；搬引擎時要改它或刪掉它",
+ "engine_id.source_list": "機器清單上這台的 engine",
+ "engine_id.source_default": "預設位置",
+ "engine_id.source_command": "~/.local/bin/altention 指到那裡",
+ "engine_id.refuse_other": "這不是這台的正式引擎：{why}。{what}沒做；請在 {where} 跑",
+ "engine_id.refuse_unknown": "{why}；{what}沒做",
+ "engine_id.warning": "⚠ 這不是這台的正式引擎（{why}）：下面看到的是這份 checkout 的結果",
+ "engine_id.official_at": "正式的在 {where}",
+ "engine_id.not_here_run_there": "這不是這台的正式引擎：{why}；請在 {where} 跑",
+ "engine_id.not_here": "這不是這台的正式引擎：{why}"
+}

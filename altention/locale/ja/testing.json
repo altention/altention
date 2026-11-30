@@ -1,0 +1,10 @@
+{
+ "testing.live_changed": "{live_line}：{item}（テストが書いたものではないので通します）\n",
+ "testing.home_touched": "\n✗ テストが本物のホームフォルダ（{home}）に触れました：\n",
+ "testing.added": "追加",
+ "testing.gone": "消えた",
+ "testing.changed": "変更",
+ "testing.home_line": "  {label}：{item}\n",
+ "testing.golden_missing": "golden {case} はまだありません（spec {spec}）：これがインターフェースだと確かめたら tools/golden update {case} を実行してください",
+ "testing.golden_changed": "golden {case} が変わりました（spec {spec}）：\n{diff}\nインターフェースを本当に変えるなら：tools/golden update {case}、コミットメッセージに golden: {case} — <理由> の一行を書いてください"
+}

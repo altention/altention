@@ -8,6 +8,7 @@ from altention import testing as _testing  # noqa: E402
 _testing.guard_home()  # tests never touch the real home (altention/testing.py)
 import os  # noqa: E402
 import re  # noqa: E402
+import shlex  # noqa: E402
 import tempfile
 import types  # noqa: E402
 import unittest  # noqa: E402
@@ -158,12 +159,15 @@ class World(object):
 
     async def open_window(self, socket, session, window_name, cwd, argv, env=None, host=None, why=None):
         self.windows.append(list(argv))
-        run = argv[2] if len(argv) == 3 and argv[1] == "-c" else None  # (the owner's shell running a line)
+        run = argv[2] if len(argv) == 3 and argv[1] in ("-c", "-lc") else None  # (the owner's shell running a line)
         k = self.add(socket, session, shell=bool(run))
         self.panes[k]["cwd"] = cwd
         if run:
-            self.resumed.append(run.split(";")[0])
-            self.panes[k]["claude"] = self.start_claude(socket, run.split(";")[0].split()[-1])
+            line = run.split(";")[0]
+            if line.startswith('"${SHELL'):  # (C-201 n1: that machine's login shell runs it: "${SHELL…}" -lc 'line')
+                line = shlex.split(run)[2].split(";")[0]
+            self.resumed.append(line)
+            self.panes[k]["claude"] = self.start_claude(socket, line.split()[-1])
         else:
             self.panes[k]["claude"] = self.start_claude(socket, argv[-1])
         self.count()

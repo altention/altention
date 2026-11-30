@@ -1,0 +1,12 @@
+{
+ "discordapp.forbidden": "Discord 回了 HTTP 403（不准）",
+ "discordapp.redirect": "Discord 回了轉址（HTTP {code:d}），沒有跟過去",
+ "discordapp.rate_wait": "Discord 說請求太多，要等 {minutes:d} 分鐘才能再查（429）",
+ "discordapp.http": "Discord 回了 HTTP {code:d}",
+ "discordapp.not_json": "Discord 的回答不是 JSON",
+ "discordapp.rate_always": "Discord 一直說請求太多（429）",
+ "discordapp.message_content": "機器人（Bot）頁的 Message Content Intent 還沒打開（打開後按 儲存變更（Save Changes））",
+ "discordapp.public_bot": "機器人（Bot）頁的 公開機器人（Public Bot）還開著：關掉，按 儲存變更（Save Changes）（Discord 不讓關的話，先到 安裝（Installation）頁把 安裝連結（Install Link）改成 無（None）、存檔，再回來關）",
+ "discordapp.code_grant": "機器人（Bot）頁的 需要 OAuth2 代碼授權（Requires OAuth2 Code Grant）開著：關掉，按 儲存變更（Save Changes）（開著的話邀請連結會失敗）",
+ "discordapp.guild_install": "安裝（Installation）頁的 安裝背景（Installation Contexts）沒勾 公會安裝（Guild Install）：勾起來，按 儲存變更（Save Changes）"
+}

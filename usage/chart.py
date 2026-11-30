@@ -11,6 +11,7 @@ percentage over time (from the hourly samples), and the projects of the last 7 d
 import datetime
 import getpass
 import json
+import os
 import sys
 
 import matplotlib
@@ -31,6 +32,19 @@ for path in ("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
 plt.rcParams["axes.unicode_minus"] = False
 TZ = datetime.datetime.now().astimezone().tzinfo  # main() sets the boards' zone (utc_offset); this machine's without it
 COLORS = ["#4C78A8", "#F58518", "#54A24B", "#B279A2", "#E45756", "#72B7B2"]
+WORDS = []  # the plugin's own table of words (usage/locale/<language>.json; C-117 1c), read once
+
+
+def t(key, **fields):
+    """Words of the charts in the installation's language. Run with the matplotlib venv's Python: the engine beside
+    this folder is put on the path to read them."""
+    if not WORDS:
+        engine = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if engine not in sys.path:
+            sys.path.insert(0, engine)
+        from altention import text as alt_text
+        WORDS.append(alt_text.for_plugin("usage", os.path.dirname(os.path.abspath(__file__))))
+    return WORDS[0].t(key, **fields)
 
 
 def daily_panel(ax, results, today, days=30):
@@ -44,7 +58,7 @@ def daily_panel(ax, results, today, days=30):
         bottom = [b + c for b, c in zip(bottom, costs)]
     ax.set_xticks(range(0, days, 3))
     ax.set_xticklabels([dates[i].strftime("%m-%d") for i in range(0, days, 3)], fontsize=8)
-    ax.set_title("每天的用量（%s，API 等值美元）" % getpass.getuser(), fontsize=11)
+    ax.set_title(t("usage.chart_daily", user=getpass.getuser()), fontsize=11)
     ax.set_ylabel("US$")
     ax.legend(fontsize=8, loc="upper left")
     ax.grid(axis="y", alpha=0.3)
@@ -59,15 +73,15 @@ def weekly_panel(ax, samples, pro, plan="?"):
         ax.set_ylim(0, max(100, max(p[1] for p in pts) + 5))
         ax.axhline(100, color="#E45756", lw=0.8, ls="--")
         if pro:  # usage.plan not set: no Pro / Max lines (they would be a guess)
-            ax.axhline(100.0 / pro * 5, color="#F58518", lw=0.8, ls=":", label="Max 的整週額度")
-            ax.axhline(100.0 / pro, color="#54A24B", lw=0.8, ls=":", label="Pro 的整週額度")
+            ax.axhline(100.0 / pro * 5, color="#F58518", lw=0.8, ls=":", label=t("usage.chart_max_week"))
+            ax.axhline(100.0 / pro, color="#54A24B", lw=0.8, ls=":", label=t("usage.chart_pro_week"))
             ax.legend(fontsize=8, loc="upper left")
         short_span = pts[-1][0] - pts[0][0] < datetime.timedelta(days=2)
         ax.xaxis.set_major_formatter(matplotlib.dates.DateFormatter("%m-%d %H:%M" if short_span else "%m-%d", tz=TZ))
         ax.tick_params(axis="x", labelsize=8)
     else:
-        ax.text(0.5, 0.5, "還沒有資料（每小時記一次）", ha="center", va="center", transform=ax.transAxes)
-    ax.set_title("訂閱額度：這週用了幾 %%（整個 Claude 帳號，%s）" % plan, fontsize=11)
+        ax.text(0.5, 0.5, t("usage.chart_no_samples"), ha="center", va="center", transform=ax.transAxes)
+    ax.set_title(t("usage.chart_weekly", plan=plan), fontsize=11)
     ax.set_ylabel("%")
     ax.grid(alpha=0.3)
 
@@ -84,7 +98,7 @@ def short(name, keep=24):
 
 def project_rows(results, top=8):
     """The bars of the projects panel, from the bottom up: (cost, label), at least $0.5, the top ones."""
-    items = sorted(((p["cost"], "%s（%s）" % (short(p["project"]), r["machine"])) for r in results
+    items = sorted(((p["cost"], t("usage.chart_bar", name=short(p["project"]), machine=r["machine"])) for r in results
                     for p in r.get("projects", [])), reverse=True)[:top]
     return [i for i in items if i[0] >= 0.5][::-1]
 
@@ -98,7 +112,7 @@ def projects_panel(ax, results, top=8):
         ax.set_yticklabels([n for _, n in items])
         for y, (c, _) in zip(ys, items):
             ax.text(c, y, " $%.0f" % c, va="center", fontsize=8)
-    ax.set_title("近 7 天用最多的專案（API 等值美元）", fontsize=11)
+    ax.set_title(t("usage.chart_projects"), fontsize=11)
     ax.tick_params(axis="y", labelsize=8)
     ax.grid(axis="x", alpha=0.3)
 
@@ -112,9 +126,9 @@ def main(data_path, out):
     today = datetime.date.fromisoformat(data["today"])
     fig, axes = plt.subplots(3, 1, figsize=(9, 12), gridspec_kw={"height_ratios": [1.1, 1, 1]})
     daily_panel(axes[0], data["results"], today)
-    weekly_panel(axes[1], data["samples"], data.get("plan_pro"), data.get("plan_name") or "方案沒設定")
+    weekly_panel(axes[1], data["samples"], data.get("plan_pro"), data.get("plan_name") or t("usage.plan_unset_short"))
     projects_panel(axes[2], data.get("results7") or data["results"])
-    fig.suptitle("用量  %s" % datetime.datetime.now(TZ).strftime("%Y-%m-%d %H:%M"), fontsize=13)
+    fig.suptitle(t("usage.chart_title", when=datetime.datetime.now(TZ).strftime("%Y-%m-%d %H:%M")), fontsize=13)
     fig.tight_layout()
     fig.savefig(out, dpi=110)
 

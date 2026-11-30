@@ -1,0 +1,12 @@
+{
+ "deleting.a_program": "プログラム",
+ "deleting.audit_refused": "{head}：{bad}（{words}）",
+ "deleting.discord_refused": "{status} {code}：{text}",
+ "deleting.file_row": "{name}（{size}バイト）{url}",
+ "deleting.bot_mark": "（ボット）",
+ "deleting.notice_failed": "[altention dc post --delete] #{channel}：🗑️ の行を投稿できませんでした（{error}）",
+ "deleting.notes": "（{notes}）",
+ "deleting.summary": "{head}：{parts}（{words}、理由：{why}）",
+ "deleting.not_deleted": "altention dc post --delete：削除していません：{why}",
+ "deleting.refused_item": "{mid}：{why}"
+}

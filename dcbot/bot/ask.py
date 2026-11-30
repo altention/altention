@@ -22,6 +22,7 @@ import discord
 from . import awaiting, config
 from . import deliver as outgoing  # (C-172a P1b; this module's own deliver() hands answers to the hook)
 from .util import split_message
+from altention import text as alt_text
 
 ASKS = os.path.join(config.STATE, "asks")        # questions waiting for the owner
 ANSWERS = os.path.join(config.STATE, "answers")  # answers waiting for the hook
@@ -35,27 +36,49 @@ def cut(text, n):
 
 def question_text(q, i, total):
     """The message for one question: what is asked, and each option with its explanation."""
-    head = "❓ **%s**%s　%s%s" % (cut(q.get("header") or "問題", 60), "（%d/%d）" % (i + 1, total) if total > 1 else "",
-                               (q.get("question") or "").strip(), "　（可複選）" if q.get("multiSelect") else "")
+    head = alt_text.t("ask.head", header=cut(q.get("header") or alt_text.t("ask.header"), 60),
+                      count=alt_text.t("ask.count", n=i + 1, total=total) if total > 1 else "",
+                      question=(q.get("question") or "").strip(), multi=alt_text.t("ask.multi") if q.get("multiSelect") else "")
     rows = []
     for o in q.get("options") or []:
-        rows.append("- **%s**%s" % (cut(o.get("label"), 80), "：" + cut(o["description"], 300) if o.get("description") else ""))
+        rows.append("- **%s**%s" % (cut(o.get("label"), 80), alt_text.t("ask.option_about", about=cut(o["description"], 300)) if o.get("description") else ""))
         if o.get("preview"):
             rows.append("```\n%s\n```" % str(o["preview"]).replace("```", "'''")[:500])
     return (head + "\n" + "\n".join(rows))[:1950]
 
 
-ELSEWHERE_AUDIT = "#%s：有一個提問不在這個對話的紀錄裡，沒有貼成卡片，交回終端機的選單"  # (C-167; words #release)
-NOT_TAKEN_LINE = "\n-# 這一下沒有送出：這題已經有人回答了，或提問已經關了（看 #audit）"  # (C-176; words #release)
-FIRST = "%s 先回答了（%s）"  # who answered first, and what (a Claude of another channel: "#x 的 Claude")
+def elsewhere_audit(channel):  # (C-167; words #release)
+    return alt_text.t("ask.elsewhere_audit", channel=channel)
+
+
+def not_taken_line():  # (C-176; words #release)
+    return alt_text.t("ask.not_taken_line")
+
+
+def first_said(by, answer):  # who answered first, and what (a Claude of another channel: "#x's Claude")
+    return alt_text.t("ask.first", by=by, answer=answer)
+
+
 LAST_KEPT = 50
-NOT_TAKEN = "這一下沒有送出：這題已經有人回答了（可能是別的頻道的 Claude），或提問已經關了。"
-NOT_TAKEN_TYPED = "這則沒有當作提問的答案：這題已經有人回答了，或提問已經關了；它照一般訊息交給 Claude。"
-CANCELLED_HERE = "（在終端機取消了，沒有回答）"  # a question or plan cancelled in Claude Code's terminal (C-152; #release)
+# how a question or plan another channel was told of ended (on_done's code): posts.answered() has the words
+DONE = ("answered", "cancelled", "card_deleted", "plan_approved", "plan_revised")
+
+
+def not_taken():
+    return alt_text.t("ask.not_taken")
+
+
+def not_taken_typed():
+    return alt_text.t("ask.not_taken_typed")
+
+
+def cancelled_here():  # a question or plan cancelled in Claude Code's terminal (C-152; #release)
+    return alt_text.t("ask.cancelled_here")
 
 
 def answered_text(q, answer, done="✅"):
-    return ("%s **%s**　%s\n→ %s" % (done, cut(q.get("header") or "問題", 60), (q.get("question") or "").strip(), answer))[:1950]
+    return alt_text.t("ask.answered", done=done, header=cut(q.get("header") or alt_text.t("ask.header"), 60),
+                      question=(q.get("question") or "").strip(), answer=answer)[:1950]
 
 
 def custom_id(ask_id, qi, what):
@@ -83,7 +106,7 @@ def view_for(ask_id, qi, q):
     opts = (q.get("options") or [])[:25]
     if q.get("multiSelect") or len(opts) > 4:
         view.add_item(discord.ui.Select(
-            custom_id=custom_id(ask_id, qi, "s"), placeholder="選好之後點選單外面送出", min_values=1,
+            custom_id=custom_id(ask_id, qi, "s"), placeholder=alt_text.t("ask.menu_placeholder"), min_values=1,
             max_values=len(opts) if q.get("multiSelect") else 1,
             options=[discord.SelectOption(label=cut(o.get("label"), 100), value=str(i),
                                           description=cut(o.get("description"), 100) or None)
@@ -92,7 +115,7 @@ def view_for(ask_id, qi, q):
         for i, o in enumerate(opts):
             view.add_item(discord.ui.Button(label=cut(o.get("label"), 80), custom_id=custom_id(ask_id, qi, str(i)),
                                             style=discord.ButtonStyle.primary))
-    view.add_item(discord.ui.Button(label="其他…", custom_id=custom_id(ask_id, qi, "o"),
+    view.add_item(discord.ui.Button(label=alt_text.t("ask.other"), custom_id=custom_id(ask_id, qi, "o"),
                                     style=discord.ButtonStyle.secondary))
     return view
 
@@ -209,7 +232,10 @@ GONE = ("This conversation's Discord channel was deleted, so nobody can answer t
 CARD_DELETED = ("The Discord card of this {what} was deleted by {by} (reason: {why}), so nobody can answer it there. "
                 "The user did not ignore it and gave no answer: ask again if you still need one.")  # (C-205: to the
 # Claude that asked, so a deleted card is not taken for the owner saying nothing; manager 11-20)
-CARD_DELETED_HERE = "（這張卡片被刪了，沒有回答）"
+
+
+def card_deleted_here():
+    return alt_text.t("ask.card_deleted_here")
 
 
 def gone_result(plan=False):
@@ -269,9 +295,9 @@ def prune(days=1):
 class OtherModal(discord.ui.Modal):
     """The "其他…" button: a box to type an answer that is not among the options."""
     def __init__(self, asker, ask_id, qi, q):
-        super().__init__(title="自己輸入答案", timeout=1800)
+        super().__init__(title=alt_text.t("ask.own_title"), timeout=1800)
         self.asker, self.ask_id, self.qi = asker, ask_id, qi
-        self.text = discord.ui.TextInput(label=cut(q.get("header") or "答案", 45), style=discord.TextStyle.paragraph,
+        self.text = discord.ui.TextInput(label=cut(q.get("header") or alt_text.t("ask.own_label"), 45), style=discord.TextStyle.paragraph,
                                          max_length=1500, placeholder=cut(q.get("placeholder") or q.get("question"), 100))
         self.add_item(self.text)
 
@@ -285,7 +311,8 @@ class Asker(object):
         self.audit = audit
         self.last = {}  # ask_id -> the record as it was handed over (answers, and "by": who answered each), the newest
         # LAST_KEPT: a click a step behind says who answered first and what (C-176, #release)
-        self.on_done = None  # coroutine (channel, ask_id, "已回答" / "已取消"): bot/posts.py updates its notice
+        self.on_done = None  # coroutine (channel, ask_id, code, by=None): bot/posts.py updates its notice. code: one of
+        # DONE (data, not words: posts.answered() says it in the installation's language); by: who, when not the owner
         self.on_owed = None  # called when a result is owed to another machine (hand()): the bridge starts its task
         self.on_asked = None   # coroutine (channel, ask_id, code, gist, message id, n): the owner is mentioned (C-103)
         self.on_closed = None  # coroutine (channel, ask_id): answered, approved, sent back or cancelled: that mention's ✅
@@ -304,12 +331,12 @@ class Asker(object):
             except Exception:
                 traceback.print_exc()
 
-    async def plan_done(self, ch, ask_id, how):
+    async def plan_done(self, ch, ask_id, code, by=None):
         """A plan approved or sent back: the ⏸️ line another channel was given (Posts.asking) says so (notice-design §7
         bug 1: only closed() was called, so that line waited for ever and st["asking"] stayed)."""
         if self.on_done is not None:
             try:
-                await self.on_done(ch, ask_id, how)
+                await self.on_done(ch, ask_id, code, by=by)
             except Exception:
                 traceback.print_exc()
 
@@ -339,17 +366,17 @@ class Asker(object):
 
     async def post_plan(self, ch, ev):
         """A Plan event: show the plan, with buttons to approve it or to say what should change."""
-        ask_id, plan = ev["ask_id"], (ev.get("plan") or "").strip() or "（Claude 沒有附上計畫內容）"
-        q = {"header": "計畫", "question": "Claude 寫好計畫了，要照這個執行嗎？"}
+        ask_id, plan = ev["ask_id"], (ev.get("plan") or "").strip() or alt_text.t("ask.plan_empty")
+        q = {"header": alt_text.t("ask.plan_header"), "question": alt_text.t("ask.plan_question")}
         view = discord.ui.View(timeout=None)
-        view.add_item(discord.ui.Button(label="核准，開始執行", custom_id=custom_id(ask_id, 0, "y"),
+        view.add_item(discord.ui.Button(label=alt_text.t("ask.approve"), custom_id=custom_id(ask_id, 0, "y"),
                                         style=discord.ButtonStyle.success))
-        view.add_item(discord.ui.Button(label="要修改…", custom_id=custom_id(ask_id, 0, "o"),
+        view.add_item(discord.ui.Button(label=alt_text.t("ask.revise"), custom_id=custom_id(ask_id, 0, "o"),
                                         style=discord.ButtonStyle.secondary))
         try:
-            for part in split_message("📋 **Claude 的計畫**\n" + plan):
+            for part in split_message(alt_text.t("ask.plan_title") + "\n" + plan):
                 await outgoing.deliver(ch, part, intent="card", key="plan:%s" % ask_id)
-            msg = await outgoing.deliver(ch, "📋 **%s**　%s" % (q["header"], q["question"]), view=view, intent="card",
+            msg = await outgoing.deliver(ch, alt_text.t("ask.plan_card", header=q["header"], question=q["question"]), view=view, intent="card",
                                         key="plan:%s" % ask_id)
             view.stop()
         except Exception as e:
@@ -373,11 +400,11 @@ class Asker(object):
             return False
         ask_id, qi, what = ref
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能回答。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("ask.owner_only"), ephemeral=True)
             return True
         state = load(ask_id)
         if state is None or not 0 <= qi < len(state["questions"]):
-            await interaction.response.edit_message(content="⌛ 這個問題已經失效（已回答、已取消，或 Claude 沒有在等了）。",
+            await interaction.response.edit_message(content=alt_text.t("ask.expired"),
                                                     view=None)
             return True
         q = state["questions"][qi]
@@ -387,14 +414,14 @@ class Asker(object):
         if what == "y" and state.get("kind") == "plan":
             forget(ask_id)
             await deliver_to(state.get("host"), ask_id, {"approve": True})
-            await interaction.response.edit_message(content="✅ **計畫已核准**，Claude 開始執行。", view=None)
+            await interaction.response.edit_message(content=alt_text.t("ask.plan_approved"), view=None)
             await self.closed(interaction.channel, ask_id)  # (after the response: Discord's 3 s, #code-review on 3c7ad8f)
-            await self.plan_done(interaction.channel, ask_id, "計畫已核准")
-            await self.audit("#%s 核准了 Claude 的計畫" % getattr(interaction.channel, "name", "DM"))
+            await self.plan_done(interaction.channel, ask_id, "plan_approved")
+            await self.audit(alt_text.t("ask.audit_approved", channel=getattr(interaction.channel, "name", "DM")))
             return True
         answer = chosen(q, what, (interaction.data or {}).get("values") or ())
         if answer is None:
-            await interaction.response.send_message("沒有選到東西，再試一次。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("ask.nothing_picked"), ephemeral=True)
             return True
         await self.record(interaction, ask_id, qi, answer)
         return True
@@ -402,28 +429,28 @@ class Asker(object):
     async def record(self, interaction, ask_id, qi, answer):
         state = load(ask_id)
         if state is None or not answer:
-            return await interaction.response.send_message("這個問題已經失效，或答案是空的。", ephemeral=True)
+            return await interaction.response.send_message(alt_text.t("ask.expired_or_empty"), ephemeral=True)
         q = state["questions"][qi]
         if state.get("kind") == "plan":  # typed into "要修改…": the plan goes back with this as the reason
             forget(ask_id)
             await deliver_to(state.get("host"), ask_id, {"reason": "The user read the plan on Discord and wants it changed before approving: "
                                        "%s\nRevise the plan and present it again." % answer})
-            await interaction.response.edit_message(content="✏️ **計畫退回修改**\n" + answer[:1800], view=None)
+            await interaction.response.edit_message(content=alt_text.t("ask.plan_revised") + "\n" + answer[:1800], view=None)
             await self.closed(interaction.channel, ask_id)  # (after the response: Discord's 3 s)
-            await self.plan_done(interaction.channel, ask_id, "計畫已退回修改")
-            return await self.audit("#%s 要求修改 Claude 的計畫：%s" % (getattr(interaction.channel, "name", "DM"),
-                                                                 cut(answer, 80)))
+            await self.plan_done(interaction.channel, ask_id, "plan_revised")
+            return await self.audit(alt_text.t("ask.audit_revised", channel=getattr(interaction.channel, "name", "DM"),
+                                                   why=cut(answer, 80)))
         await interaction.response.edit_message(content=answered_text(q, answer), view=None)
         if not await self.settle(interaction.channel, ask_id, state, qi, answer):
             # Not taken (#code-review on 1ad499a): answered or closed meanwhile, another channel's Claude perhaps. The card
             # does not keep an answer that never went; the owner is told.
             first = load(ask_id) or self.last.get(ask_id) or {}
             by, theirs = (first.get("by") or {}).get(str(qi)), (first.get("answers") or {}).get(str(qi))
-            said = FIRST % (by, cut(theirs, 200)) if by and theirs else None
+            said = first_said(by, cut(theirs, 200)) if by and theirs else None
             try:
                 await interaction.edit_original_response(
-                    content=answered_text(q, answer, done="⚠️") + ("\n-# 這一下沒有送出：" + said if said else NOT_TAKEN_LINE))
-                await interaction.followup.send("這一下沒有送出：" + said if said else NOT_TAKEN, ephemeral=True)
+                    content=answered_text(q, answer, done="⚠️") + (alt_text.t("ask.not_sent_line", why=said) if said else not_taken_line()))
+                await interaction.followup.send(alt_text.t("ask.not_sent", why=said) if said else not_taken(), ephemeral=True)
             except Exception:
                 traceback.print_exc()
 
@@ -442,7 +469,7 @@ class Asker(object):
             # answered or closed meanwhile (another channel's Claude, the terminal: C-152): the message goes to Claude
             # as an ordinary one, and the owner is told it was not taken as the answer
             try:
-                await outgoing.deliver(ch, NOT_TAKEN_TYPED, silent=True, intent="status")
+                await outgoing.deliver(ch, not_taken_typed(), silent=True, intent="status")
             except Exception:
                 traceback.print_exc()
             return False
@@ -475,13 +502,15 @@ class Asker(object):
         await deliver_to(state.get("host"), ask_id, {"answers": dict((qq.get("question") or "", state["answers"][str(i)])
                                          for i, qq in enumerate(state["questions"]))})
         if self.on_done is not None:
-            await self.on_done(ch, ask_id, "已回答" if not by else "已由 %s 回答" % by)
-        said = "；".join("%s → %s" % (cut(qq.get("header") or qq.get("question"), 30), cut(state["answers"][str(i)], 60))
-                        for i, qq in enumerate(state["questions"]))
+            await self.on_done(ch, ask_id, "answered", by=by or None)
+        said = alt_text.t("text.clause_sep").join(
+            alt_text.t("ask.pair", question=cut(qq.get("header") or qq.get("question"), 30), answer=cut(state["answers"][str(i)], 60))
+            for i, qq in enumerate(state["questions"]))
         if by:  # another channel's Claude answered it for the owner (C-176)
-            await self.audit("#%s：%s回答了提問：%s（為什麼：%s）" % (getattr(ch, "name", "DM"), by + vouch + " ", said, why or ""))
+            await self.audit(alt_text.t("ask.audit_answered_by", channel=getattr(ch, "name", "DM"), by=by + vouch, answers=said,
+                                        why=why or ""))
         else:
-            await self.audit("#%s 回答 Claude 的提問：%s" % (getattr(ch, "name", "DM"), said))
+            await self.audit(alt_text.t("ask.audit_answered", channel=getattr(ch, "name", "DM"), answers=said))
         return True
 
     async def hand(self, ask_id, state, result):
@@ -507,7 +536,7 @@ class Asker(object):
             await self.closed(ch, ask_id)
             if self.on_done is not None:
                 try:
-                    await self.on_done(ch, ask_id, "已取消")
+                    await self.on_done(ch, ask_id, "cancelled")
                 except Exception:
                     traceback.print_exc()
 
@@ -529,7 +558,7 @@ class Asker(object):
         """An AskElsewhere event (C-167): dchook --ask saw a question whose tool call never reached the conversation's
         file (Claude Code's background memory pass, run with no transcript, asks with the conversation's session and
         file): no card was made, the hook left it to the terminal. Said in #audit, nothing else."""
-        await self.audit(ELSEWHERE_AUDIT % getattr(ch, "name", "?"))
+        await self.audit(elsewhere_audit(getattr(ch, "name", "?")))
 
     async def cancelled(self, ch, ev):
         """An AskCancelled event (C-152): the question or plan `ask_id` was cancelled in Claude Code's terminal (Esc,
@@ -540,12 +569,12 @@ class Asker(object):
         ask_id, name = str(ev.get("ask_id") or ""), getattr(ch, "name", "DM")
         state = load(ask_id) if ask_id else None
         if not isinstance(state, dict) or str(state.get("channel")) != str(ch.id):
-            return await self.audit("#%s 的提問在終端機取消了，但它已經回答或關掉，沒有改任何東西" % name)
+            return await self.audit(alt_text.t("ask.audit_cancel_late", channel=name))
         forget(ask_id)
         await self.closed(ch, ask_id)  # (C-103: the owner's mention gets its ✅)
         if self.on_done is not None:
             try:
-                await self.on_done(ch, ask_id, "已取消")
+                await self.on_done(ch, ask_id, "cancelled")
             except Exception:
                 traceback.print_exc()
         for i, mid in state.get("messages", {}).items():
@@ -553,11 +582,11 @@ class Asker(object):
                 continue
             try:
                 q = state["questions"][int(i)]
-                await outgoing.deliver(ch, content=answered_text(q, CANCELLED_HERE, "⌛"), view=None, intent="card",
+                await outgoing.deliver(ch, content=answered_text(q, cancelled_here(), "⌛"), view=None, intent="card",
                                       key="ask:%s" % ask_id, edit=mid)
             except Exception:
                 traceback.print_exc()
-        await self.audit("#%s 的提問在終端機取消了（Esc、Ctrl-C 或 !key），按鈕已關掉" % name)
+        await self.audit(alt_text.t("ask.audit_cancelled", channel=name))
 
     async def card_deleted(self, ch, mid, by, why):
         """A message of `ch` was taken away (altention dc post --delete, C-205): a question or plan still open whose
@@ -572,7 +601,7 @@ class Asker(object):
             await self.closed(ch, ask_id)
             if self.on_done is not None:
                 try:
-                    await self.on_done(ch, ask_id, "已取消（卡片被刪了）")
+                    await self.on_done(ch, ask_id, "card_deleted")
                 except Exception:
                     traceback.print_exc()
             for i, other in cards.items():
@@ -580,7 +609,7 @@ class Asker(object):
                     continue
                 try:
                     q = state["questions"][int(i)]
-                    await outgoing.deliver(ch, content=answered_text(q, CARD_DELETED_HERE, "⌛"), view=None, intent="card",
+                    await outgoing.deliver(ch, content=answered_text(q, card_deleted_here(), "⌛"), view=None, intent="card",
                                           key="ask:%s" % ask_id, edit=other)
                 except Exception:
                     traceback.print_exc()
@@ -593,13 +622,13 @@ class Asker(object):
             await self.hand(ask_id, state, {"reason": reason})
             await self.closed(ch, ask_id)
             if self.on_done is not None:
-                await self.on_done(ch, ask_id, "已取消")
+                await self.on_done(ch, ask_id, "cancelled")
             for i, mid in state.get("messages", {}).items():
                 if i in state["answers"]:
                     continue
                 try:
                     q = state["questions"][int(i)]
-                    await outgoing.deliver(ch, content=answered_text(q, "（已取消，沒有回答）", "⌛"), view=None, intent="card",
+                    await outgoing.deliver(ch, content=answered_text(q, alt_text.t("ask.cancelled"), "⌛"), view=None, intent="card",
                                           key="ask:%s" % ask_id, edit=mid)
                 except Exception:
                     pass

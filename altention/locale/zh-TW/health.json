@@ -1,0 +1,5 @@
+{
+ "health.none": "沒有設 healthchecks 的網址：外部通知沒開",
+ "health.ok": "healthchecks 的網址設好了：機器人在跑時每 5 分鐘連一次",
+ "health.refused": "healthchecks 的網址不是 https，不會連；請到 healthchecks.io 複製 https://hc-ping.com/ 開頭的網址重新存"
+}

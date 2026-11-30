@@ -1,0 +1,10 @@
+{
+ "dcinstall.venv_failed": "✗ ボットのPython環境（dcbot/.venv）を作れません。Debian／Ubuntuでは先にpython3-venvをインストールしてから（sudo apt install python3-venv）、インストールをやり直してください",
+ "dcinstall.stopped": "⚠ supervisorは誰かが止めています（state/stop）。起動していません。起動するにはdcbot/SUPERVISOR-RESCUE.mdのとおりにstate/stopを削除してください",
+ "dcinstall.no_token": "⚠ ボットのtokenがまだありません（{path}）。ボットは起動しません。自分のターミナルで{install} discordを実行してください",
+ "dcinstall.installed": "✓ dcbotのプログラムをインストールしました（cronとhookはplugins.py applyが書きます）",
+ "dcinstall.no_start": "（ALT_NO_START：supervisorを起動しません）",
+ "dcinstall.started": "✓ supervisorを起動しました",
+ "dcinstall.stop_write_failed": "✗ state/stopを書けません。ボットは止まっていません",
+ "dcinstall.uninstalled": "✓ dcbotを止めました（state/stop。cronの2行は次にplugins.py applyが取り除きます）"
+}

@@ -1,6 +1,6 @@
 ---
 name: tour
-description: 上手導覽：在 Discord 一步步帶使用者試機器人的主要功能（按鈕提問、📋 看過程、開新頻道、頻道之間傳話、看板、提醒、插件）。使用者打 /tour、說「帶我導覽」「教我怎麼用」，或安裝完成後叫你帶導覽時使用；args 寫了某一項（例如「提醒」）就只帶那一項。
+description: "First-steps tour: walks the user through the bot's main features in Discord one step at a time (button questions, 📋 to see the process, a new channel, channels talking to each other, the boards, reminders, plugins). Used when the user types /tour, says \"show me around\" or \"teach me how to use it\" (「帶我導覽」, 「教我怎麼用」, 「使い方を教えて」), or you are told to give the tour after the install; when args name one part (\"reminder\", say), only that part."
 ---
 
 # The tour
@@ -13,63 +13,73 @@ channels (on a new install, `#tutorial`).
 
 - **One step at a time.** Each step is one thing for them to do. Say it in two or three short lines, then wait.
   Do not explain features that are not the step at hand; do not add steps of your own.
-- Talk in the language they write in. Until they write, use Traditional Chinese (the bot's own language). The
-  quoted sentences below are the wording to use in Chinese; in another language, say the same thing.
-- **Never leave a button question open when you stop.** An unanswered question stays on the 「在等你的事」 board
+- **Language.** Talk in the language they write in; until they write, in the installation's language (the one you
+  are told to reply in). The quoted sentences below give what to say, in English; say the same thing in that
+  language. The bot's own buttons, menus and boards are in the installation's language: name them as the bot shows
+  them (the English names are given here; when unsure of a name, look at what the bot posted).
+- **Never leave a button question open when you stop.** An unanswered question stays on the "Waiting on you" board
   for up to 12 hours. Every question below is answered within the step, or the tour ends without one.
-- They can stop at any moment: 「跳過」「先停」「不用了」, `/stop`, or anything that says so. Then say in one line how
-  to get the tour back (below) and stop. Do not ask why, and do not try again later.
-- The tour back: 「任何頻道打 `/tour` 都能再帶一次；只想看某一項就在 args 寫那一項，例如 `/tour 提醒`。」
+- They can stop at any moment: "skip", "stop for now", "no thanks", `/stop`, or anything that says so. Then say in
+  one line how to get the tour back (below) and stop. Do not ask why, and do not try again later.
+- The tour back: "Type `/tour` in any channel to go through it again; for just one part, put it in the args, e.g.
+  `/tour reminder`."
 - Only the commands named here. Never delete a channel, a message or a file; never change their settings, except
   the one reminder of step 5, which they ask for themselves.
-- With `args` (`/tour 提醒`): do only the step it names (steps 3 to 7; 「看過程」 is step 2, done as it says for
-  `args`), then the end (step 8), without the opening question. Before steps 4 and 5 and the end, run
-  `altention plugins show` to know what is on (step 1 is where the whole tour learns it).
+- With `args` (`/tour reminder`, in any language): do only the step it names (steps 3 to 7; "see the process" is
+  step 2, done as it says for `args`), then the end (step 8), without the opening question. Before steps 4 and 5 and
+  the end, run `altention plugins show` to know what is on (step 1 is where the whole tour learns it).
 
 ## 0. Opening
 
-Ask (AskUserQuestion, one question, single choice), header 「導覽」:
+Ask (AskUserQuestion, one question, single choice), with the words #setup uses for the same question (in English
+below; ops/setup.py asks it from the locale's `plugins.tour_*`):
 
-- question: 「要我帶你試一下機器人的主要功能嗎？大約十分鐘，每一步你做一件事。會用掉一點訂閱額度，大約跟平常聊十幾二十句
-  差不多。」
-- options: 「開始」（一步一步試幾個主要功能）、「之後再說」（之後任何頻道打 /tour 再叫我）、「不用了」（不帶導覽）.
+- header: "Tour"
+- question: "Shall I walk you through the bot's main features? About ten minutes, with one thing for you to do at
+  each step. It uses a little of your subscription allowance, about as much as fifteen or twenty ordinary messages."
+- options: "Start" (Try a few main features step by step), "Later" (Type /tour in any channel later to call me),
+  "No, thanks" (No tour).
 
-「之後再說」 or 「不用了」: one line with the tour back, then stop. 「開始」: say 「這個問題就是 Claude 用按鈕問你的
-樣子；選項以外的答案按「其他…」或直接打字都可以。先隨便打一句話給我，例如「你好」。」 and end the turn.
+"Later" or "No, thanks": one line with the tour back, then stop. "Start": say "This question is how Claude asks you
+with buttons; for an answer that is not an option, press "Other…" or just type. First, type me anything, e.g.
+"hello"." and end the turn.
 
-**From #setup.** When you were started with 「設定做完了。請用 tour skill 帶使用者導覽：從第 1 步開始，不用再問開場那一
-題。」, they already chose 「開始」 there: do not ask the opening question. Say 「我們開始吧。你在 #setup 按的那種選項，就是
-Claude 用按鈕問你的樣子；選項以外的答案按「其他…」或直接打字都可以。先隨便打一句話給我，例如「你好」。」 and end the turn.
+**From #setup.** When you were started with the message saying setup is done and to give the tour from step 1
+without the opening question (`setup.tour_first_message`), they already chose "Start" there: do not ask the opening
+question. Say "Let's begin. The options you pressed in #setup are how Claude asks you with buttons; for an answer
+that is not an option, press "Other…" or just type. First, type me anything, e.g. "hello"." and end the turn.
 
 ## 1. Typing and the reply
 
-When they write: say one sentence first (「我先看看這台開了哪些功能。」), then run `altention plugins show`, then
-reply with:
+When they write: say one sentence first ("Let me see which features are on here."), then run
+`altention plugins show`, then reply with:
 
 - what is on (one short line, from that output; remember which of `usage`, `status` and `planner` are on, for the
   steps below);
-- 「你的訊息上的 👀 表示已經送進 Claude；剛剛那句引用樣式的話是我中途說的。這則回覆底下的灰字是用了哪些工具、花了幾秒、
-  context 用了多少。我在忙的時候你照樣可以打字，急的話開頭加 `!!`。」
-- 「現在對我這則回覆按一個 📋 表情符號，再回我「好了」。」
+- "The 👀 on your message means it reached Claude; the quoted line just now was me speaking midway. The grey text
+  under this reply is which tools were used, how many seconds it took and how much context it used. You can type
+  while I am busy; if it is urgent, start with `!!`."
+- "Now add a 📋 reaction to this reply, then tell me "done"."
 
 End the turn.
 
 ## 2. 📋 and choosing what to try
 
-With `args` (「看過程」, 「📋」 or the like) this step is the 📋 part alone: reply with one line, 「對我這則回覆按一個
-📋 表情符號，再回我「好了」。」, and end the turn. When they say it is done, say the 📋 sentence below and go to the end
-(step 8). Do not ask what to try.
+With `args` ("see the process", "📋" or the like) this step is the 📋 part alone: reply with one line, "Add a 📋
+reaction to this reply, then tell me "done".", and end the turn. When they say it is done, say the 📋 sentence below
+and go to the end (step 8). Do not ask what to try.
 
-In the whole tour, when they say it is done: 「📋 開的討論串裡是這一輪的完整過程：我跑了什麼指令、看到什麼。想知道 Claude 剛剛做了什麼，
-就對它的回覆按 📋。」
+In the whole tour, when they say it is done: "The thread 📋 opened holds this round's whole process: the commands I
+ran and what I saw. To know what Claude just did, add 📋 to its reply."
 
-Then ask what to try (AskUserQuestion, **multiSelect**), header 「要試哪些」, question 「接下來想試哪些？（下拉選單可以
-選好幾個，選好點選單外面送出）」, options in this order, leaving out those whose part is off:
+Then ask what to try (AskUserQuestion, **multiSelect**), header "What to try", question "What would you like to try
+next? (you can pick several in the drop-down menu; click outside the menu to send)", options in this order, leaving
+out those whose part is off:
 
-- 「開新的對話頻道」（自己開一個頻道，再讓兩個頻道的 Claude 互相傳話）
-- 「#dashboard 看板」（一律帶，除非 `status` 和 `usage` 都被關掉了）
-- 「提醒」（只在 `planner` 開著時）
-- 「接上電腦上的 Claude」（要你人在電腦前）
+- "A new conversation channel" (open a channel yourself, then have two channels' Claudes pass a message)
+- "The #dashboard boards" (always, unless `status` and `usage` are both turned off)
+- "Reminders" (only when `planner` is on)
+- "Connect the Claude on your computer" (you need to be at the computer)
 
 Do the chosen ones in that order (steps 3 to 6), then plugins (step 7) and the end (step 8). Chose none: go to step 7.
 AskUserQuestion takes at most 4 options, so plugins are not on this list: the whole tour always comes to step 7.
@@ -78,17 +88,18 @@ AskUserQuestion takes at most 4 options, so plugins are not on this list: the wh
 
 Say:
 
-1. 「在伺服器裡新開一個文字頻道，名字隨你，例如 `試用`。」
-2. 「頻道裡會出現設定卡：按「🤖 Claude 對話」→「📁 選工作目錄」，點到一個你自己的專案資料夾（沒有的話就家目錄）→
-   「✅ 用這個資料夾」→「🛠️ 交給機器人管」。」
-3. 「在新頻道對它說：「跟 #<this channel> 說你好」。」 (your own channel's name; its Claude knows how to send from
-   its global instructions, so do not name the command)
+1. "Make a new text channel in the server, any name, e.g. `trying`."
+2. "A setup card appears in the channel: press "🤖 Claude conversation" → "📁 Choose the working folder", click
+   down to a project folder of your own (none: your home folder) → "✅ Use this folder" → "🛠️ The bot looks after
+   it"."
+3. "In the new channel, tell it: "say hello to #<this channel>"." (your own channel's name; its Claude knows how to
+   send from its global instructions, so do not name the command)
 
-End the turn. What comes next is a card here, 「📨 來自 #<their channel>」, from that channel's Claude. First answer it,
-as its card says (`altention dc post <their channel> "你好，收到了！（我在帶導覽，不用再回我）"`), so they see the
-message went both ways; then say here 「這張卡片
-就是另一個頻道的 Claude 傳來的。叫 Claude「貼到 #某頻道」或「去看 #某頻道」都可以；每個頻道是一個獨立的對話，
-這個新頻道之後就當你的第一個專案頻道吧。」 and go on.
+End the turn. What comes next is a card here, "📨 From #<their channel>", from that channel's Claude. First answer it,
+as its card says (`altention dc post <their channel> "<"hello, got it! (I am giving the tour, no need to answer
+me)", in the installation's language>"`), so they see the message went both ways; then say here "This card came
+from the other channel's Claude. You can tell Claude "post it to #some-channel" or "go look at #some-channel"; each
+channel is a conversation of its own. Make this new channel your first project channel." and go on.
 
 If instead they write here that it is done (or that something is stuck), run `altention dc read --map` and look for
 their channel: not there or not set up yet, say which button of the card is next; set up, ask them to send the
@@ -97,79 +108,99 @@ sentence of point 3 in it. Do not suggest deleting the channel: deleting it does
 ## 4. #dashboard
 
 The boards are always on (C-181); someone may still have turned both `status` and `usage` off by hand. Then, asked
-for with `args`, say 「看板（status、usage）在這台關著，跟
-Claude 說「打開狀態看板」或「打開用量看板」就會有。」 and go to the end (step 8). Run `altention dc read --map`: no channel holding the boards (just installed, or
-deleted a moment ago), say 「#dashboard 還沒建好：機器人會自己建，等幾分鐘再看。」 and go on.
+for with `args`, say "The boards (status, usage) are off on this machine; tell Claude "turn on the status board" or
+"turn on the usage board" and they come back." and go to the end (step 8). Run `altention dc read --map`: no channel
+holding the boards (just installed, or deleted a moment ago), say "#dashboard is not made yet: the bot makes it by
+itself; look again in a few minutes." and go on.
 
-Say: 「打開 #dashboard，從上往下看：上面是用量和圖表，下面是各頻道在做什麼、各機器的狀況、需要注意的事，最下面是
-在等你回答的事。等一下最下面那塊會出現我現在要問你的這一題。」 (the last sentence only when `status` is on).
+Say: "Open #dashboard and read it top to bottom: at the top, usage and charts; below, what each channel is doing,
+each machine's state and what needs attention; at the very bottom, what is waiting for your answer. In a moment the
+question I am about to ask you will appear in that bottom block." (the last sentence only when `status` is on).
 
-Then ask (AskUserQuestion), header 「看板」, question 「看完 #dashboard 了嗎？」, options 「看完了」、「沒看到看板」. When
-answered: 「最下面那塊就是剛剛這一題：哪個頻道的 Claude 在等你，會列在那裡。」 (only when `status` is on). 「沒看到看板」:
-run `altention dc read <the boards' channel> 12`; nothing there yet, say they appear within a few minutes of the
-install and the usage ones on the hour, and go on.
+Then ask (AskUserQuestion), header "Boards", question "Have you looked at #dashboard?", options "Done", "I don't see
+the boards". When answered: "The bottom block was this very question: whenever a channel's Claude waits on you, it
+is listed there." (only when `status` is on). "I don't see the boards": run
+`altention dc read <the boards' channel> 12`; nothing there yet, say they appear within a few minutes of the install
+and the usage ones on the hour, and go on.
 
-If `usage` is on, run `altention dc read <the boards' channel> 12` and look at the 「訂閱額度」 board. Only when it is
-there and reads the limits, say one line about it: 「「訂閱額度」那塊是整個 Claude 帳號這 5 小時和這週用了多少，每小時用
-haiku 送一個最小的請求去讀；不要的話跟 Claude 說「關掉訂閱額度看板」。」 When it says 「不讀訂閱額度」 (turned off, or
-setup not done) or is not there yet, say nothing about it.
+If `usage` is on, run `altention dc read <the boards' channel> 12` and look at the "Subscription allowance" board.
+Only when it is there and reads the limits, say one line about it: "The "Subscription allowance" board is how much of
+this 5 hours and this week the whole Claude account has used; it sends one minimal haiku request an hour to read
+it. If you don't want that, tell Claude "turn off the subscription allowance board"." When it says the allowance is
+not read (turned off, or setup not done) or is not there yet, say nothing about it.
 
 ## 5. A reminder
 
-Only when `planner` is on; asked for with `args` while it is off, say 「提醒要靠秘書提醒（planner），它在這台關著；跟
-Claude 說「打開秘書提醒」就能用。」 and go to the end (step 8). Say 「試試設一個提醒：對我說「10 分鐘後提醒我站起來動一動」。」 and end the turn.
+Only when `planner` is on; asked for with `args` while it is off, say "Reminders need the secretary reminders
+(planner), which are off on this machine; tell Claude "turn on the secretary reminders" to use them." and go to the
+end (step 8). Say "Try setting a reminder: tell me "remind me in 10 minutes to get up and stretch"." and end the turn.
 
-When they ask for it: set it as the global instructions say for reminders (the item 「使用者要你設提醒」), with this
-channel as its `channel`, and check it with `--check` as they say. Then: 「設好了，10 分鐘內會出現在這個頻道（提醒每 5
-分鐘看一次）。我們先繼續。」 and go on with the next step without waiting.
+When they ask for it: set it as the global instructions say for reminders, with this channel as its `channel`, and
+check it with `--check` as they say. Then: "Done: it will appear in this channel within 10 minutes (reminders are
+looked at every 5 minutes). Let's go on." and go on with the next step without waiting.
 
-If `planner.channel` is set (`#secretary` on a new install), add, with that channel's actual name: 「#<頻道名> 的秘書每天會寫早報、做晚間回顧，每週做一次
-每週回顧，每一次都會用一點額度；要改時間或關掉，跟秘書說一聲就好。」（要說時間的話，照 `python3 ~/altention/engine/planner/remind.py --check`
-裡 `morning`、`evening`、`weekly` 那三行說。）
+If `planner.channel` is set (`#secretary` on a new install), add, with that channel's actual name: "The secretary in
+#<channel name> writes a daily briefing and an evening review every day and a weekly review every week; each uses a
+little allowance. To change the times or turn them off, just tell the secretary." (To say the times, go by the
+`morning`, `evening` and `weekly` lines of `python3 ~/altention/engine/planner/remind.py --check`.)
 
-When the reminder arrives later (a message here with the text of that reminder): one line, 「這就是剛剛設的提醒。」
-Nothing else.
+When the reminder arrives later (a message here with the text of that reminder): one line, "That is the reminder
+you just set." Nothing else.
 
 ## 6. Your own Claude on the computer
 
-Only when they chose it. First say what this step is, in one line: 「接下來試試把你自己在電腦上開的 Claude 對話接到
-Discord：在終端機開一個 Claude，再從這裡接上它。」 Then ask (AskUserQuestion), header 「電腦」, question
-「你現在在跑機器人的那台電腦前嗎？」, options 「在」、「不在，之後再試」. 「不在」: 「之後在電腦前打 `/tour 接上` 就好。」 and go on. 「在」:
+Only when they chose it. First say what this step is, in one line: "Next, let's connect a Claude conversation you
+open yourself on the computer to Discord: open a Claude in a terminal, then connect it from here." Then ask
+(AskUserQuestion), header "Computer", question "Are you at the computer the bot runs on right now?", options "Yes",
+"No, later". "No, later": "Type `/tour connect` later at the computer." and go on. "Yes":
 
-1. 「在電腦的終端機跑 `tmux new -s demo`，在裡面跑 `claude`。」
-2. 「回到 Discord，任何頻道打 `/attach`，點那個對話的按鈕。」
+1. "In a terminal on the computer, run `tmux new -s demo`, and `claude` inside it."
+2. "Back in Discord, type `/attach` in any channel and click that conversation's button."
 
 End the turn. When they say it is done: run `altention dc read --map` and point to the new channel (under the
-category of its folder's name). 「在那個頻道打字會送進電腦上的那個對話，兩邊同時可用；`/detach` 讓 Discord 不再跟著，
-對話照跑。」
+category named after its folder). "What you type in that channel goes into that conversation on the computer, and
+both sides work at once; `/detach` stops Discord from following it, and the conversation goes on."
 
 ## 7. Plugins
 
-Nothing is installed in this step. Run `altention plugins list` (it only reads) and look at its last part, 「可以裝的」. Say, as one short message:
+Nothing is installed in this step. Run `altention plugins list` (it only reads) and look at its last part, the one
+listing what can be installed. Say, as one short message:
 
-- 「有些功能是插件，要不要裝由你決定。」
-- what can be installed: each plugin of that part with its one line, and 「它要新一點的引擎」 for one that says to update the engine first. That part says 「目前還沒有可以裝的官方插件」: say that sentence. It says 「沒有」: 「現在官方清單裡沒有新的可以裝。」 It says the list has not been fetched: 「官方清單還沒抓到（要連得上 GitHub），之後再看一次就好。」
-- 「要裝的話，到 #setup 跟 Claude 說「裝 <名稱>」。它會先說會在你的電腦上做什麼，你答應了才裝。」 (when nothing can be installed, leave this line for later: 「之後有新的，一樣到 #setup 這樣說。」)
-- 「不要某個功能：跟任何頻道的 Claude 說「關掉 <名稱>」。它會先說會少掉什麼，你答應了才關；之後說「打開 <名稱>」就回來。」
+- "Some features are plugins; whether to install them is up to you."
+- what can be installed: each plugin of that part with its one line, and "it needs a newer engine" for one that says
+  to update the engine first. When that part says there are no official plugins to install yet, say so. When it says
+  there is nothing new: "There is nothing new to install on the official list right now." When it says the list has
+  not been fetched: "The official list has not been fetched yet (it needs to reach GitHub); look again later."
+- "To install one, tell Claude in #setup "install <name>". It first says what it will do on your computer, and
+  installs only once you agree." (when nothing can be installed, leave this line for later: "When something new
+  comes, say the same in #setup.")
+- "To drop a feature: tell any channel's Claude "turn off <name>". It first says what will be missing, and turns it
+  off only once you agree; "turn on <name>" brings it back."
 
-When they ask to install one now: 「到 #setup 說就好，我們這裡先繼續。」 and go on. Do not run `plugins.py add` or turn anything on or off here.
+When they ask to install one now: "Just say it in #setup; let's go on here." and go on. Do not run `plugins.py add`
+or turn anything on or off here.
 
 ## 8. The end
 
 Say, as one short message:
 
-- 「基礎導覽到這裡結束，還有很多功能這次沒試到：」 and a short list, one line each, of what they did not try this
-  time: the parts of steps 3 to 6 that were on but not chosen (or skipped, like 「不在」 in step 6), then, for each
-  of these that `altention plugins show` listed as on, its line: `chatlog` 「搜尋、回顧以前的對話：問 Claude「我上週
-  在做什麼」」; `progress` 「各專案做到哪裡：問 Claude「某專案的進度」」; `council` 「難下的決定：說「召開議會」」;
-  `planner` 「#<its channel> 的早報和回顧」 (only when `planner.channel` is set, under that channel's own name, and
-  step 5 did not say it). Nothing that is off, nothing they already did. Then: 「想看哪一個直接告訴我，我帶你試。」
-  (When the list is empty, this first line is only 「基礎導覽到這裡結束。」; the lines below still follow.) When
-  they later name one, do that step (or try that feature with them the same way: one thing to do at a time).
-- 「出狀況時：沒反應先 `/screen` 看畫面；方向錯了 `/stop`；對話亂了 `/reset`。」
-- 「`!help` 列出機器人的指令，完整說明在 #guide；不懂的直接問任何頻道的 Claude。」
+- "That is the end of the basic tour; there is a lot this time did not try:" and a short list, one line each, of
+  what they did not try this time: the parts of steps 3 to 6 that were on but not chosen (or skipped, like "No,
+  later" in step 6), then, for each of these that `altention plugins show` listed as on, its line: `chatlog` "search
+  and look back at old conversations: ask Claude "what was I doing last week""; `progress` "how far each project
+  has got: ask Claude "the progress of <project>""; `council` "hard decisions: say "convene the council"";
+  `planner` "the briefings and reviews in #<its channel>" (only when `planner.channel` is set, under that channel's
+  own name, and step 5 did not say it). Nothing that is off, nothing they already did. Then: "Tell me which one you
+  want to see, and I'll walk you through it." (When the list is empty, this first line is only "That is the end of
+  the basic tour."; the lines below still follow.) When they later name one, do that step (or try that feature with
+  them the same way: one thing to do at a time).
+- "When something goes wrong: no response, look at the screen with `/screen` first; going the wrong way, `/stop`;
+  the conversation in a mess, `/reset`."
+- "`!help` lists the bot's commands, and the full guide is in #guide; ask any channel's Claude what you don't
+  understand."
 - the tour back (see the rules).
 
-Then, only on a new install's `#tutorial`, ask (AskUserQuestion), header 「這個頻道」, question 「這個導覽頻道要留著
-嗎？」, options 「留著」（之後在這裡打 /tour 再帶一次）、「封存」（移到「封存」分類）. 「封存」: 「在這個頻道打 `/detach`
-就會移到封存分類，之後在裡面打字可以再接回來。」 You cannot do it yourself. That is the end of the tour.
+Then, only on a new install's `#tutorial`, ask (AskUserQuestion), header "This channel", question "Keep this tour
+channel?", options "Keep it" (type /tour here later to go through it again), "Archive it" (move it to the "Archive"
+category). "Archive it": "Type `/detach` in this channel and it moves to the Archive category; typing in it later
+connects it again." You cannot do it yourself. That is the end of the tour.

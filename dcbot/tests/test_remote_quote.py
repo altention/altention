@@ -139,7 +139,7 @@ exec %s -f -c "$cmd"
         self.assertEqual(len(why), 1)
         self.assertIn("my-project not found", why[0])
         self.assertIn("duplicate session", why[0], "has-session failed, so new-session was tried")
-        self.assertIn("open_window: far 上的 my-project: zsh", out.getvalue(), "for supervisor.out")
+        self.assertIn("open_window: far:my-project: zsh", out.getvalue(), "for supervisor.out")
 
     def test_a_machine_not_reached_sends_nothing_more(self):
         sent = []

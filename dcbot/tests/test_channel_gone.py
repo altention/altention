@@ -50,7 +50,7 @@ class OpenWhenDeleted(World):
         async def audit(text):
             pass
 
-        async def on_done(ch, ask_id, how):
+        async def on_done(ch, ask_id, how, by=None):
             self.done.append((ask_id, how))
         self.asker, self.ch = ask.Asker(audit), FakeChannel()
         self.asker.on_done = on_done
@@ -71,7 +71,7 @@ class OpenWhenDeleted(World):
         self.assertIsNone(self.answer("6-1"), "another channel's question stays")
         self.assertEqual([i for i, s in ask.waiting()], ["6-1"])
         self.assertEqual(before, after, "nothing is edited or posted: the messages went with the channel")
-        self.assertEqual(sorted(self.done), [("5-1", "已取消"), ("5-2", "已取消")], "a notice of it in another channel is updated")
+        self.assertEqual(sorted(self.done), [("5-1", "cancelled"), ("5-2", "cancelled")], "a notice of it in another channel is updated")
 
     def test_a_notice_that_cannot_be_updated_does_not_keep_the_next_question_waiting(self):
         async def broken(ch, ask_id, how):

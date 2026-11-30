@@ -18,11 +18,107 @@ the throwaway home), so no switch works in the real home.
   python3 altention/engine_id.py     # prints ALT-ENGINE-OK <path>, or why not (exit 1): for the shell scripts
 Standard library only, Python 3.8.
 """
+import json
 import os
 import pwd
 import sys
 
 OK = "ALT-ENGINE-OK"
+ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The words people read (i18n; manager 11-23): from locale/<language>/engine_id.json, read here by a copy of
+# altention/update.py's reader (itself a copy of altention/text.py's lookup() and fill()), because this file is
+# run before the engine can be imported and must not depend on it. Every copy is the same word for word
+# between the "words reader" marks, its own name in _NAME, and reads as text.py does: altention/tests/
+# test_words_reader.py finds them all and checks both, so changing one is changing all of them. It never
+# raises: a table that cannot be read is passed over (the next language, at last the key itself). The language is
+# read without words of its own (unlike update.py's), so no guard against asking for it while it is asked for.
+_NAME = "engine_id"  # what the reader's stderr line starts with
+
+
+def _language():
+    """The instance's core.language, found the way altention/config.py finds the instance; _DEFAULT when there is
+    none or it cannot be read (never raises, says nothing)."""
+    try:
+        named = os.environ.get("ALT_INSTANCE")
+        pointer = os.path.expanduser("~/.config/altention/instance")
+        if not named and os.path.exists(pointer):
+            with open(pointer) as f:
+                named = f.readline().strip()
+        if named == "-":
+            return _DEFAULT
+        inst = os.path.expanduser(named) if named else os.path.join(
+            os.path.expanduser(os.environ.get("ALT_ROOT") or "~/altention"), "instance")
+        with open(os.path.join(inst, "plugins.json"), encoding="utf-8") as f:
+            lang = json.load(f).get("core", {}).get("language")
+        return lang.strip() if isinstance(lang, str) and lang.strip() else _DEFAULT
+    except Exception:  # the words must not stop the check
+        return _DEFAULT
+
+
+def _locale_dir():
+    return os.path.join(ENGINE, "altention", "locale")
+
+
+# --- words reader v1: the same in every copy, word for word (altention/tests/test_words_reader.py) ---
+_LANGUAGES, _FALLBACK, _DEFAULT = ("zh-TW", "en", "ja"), "en", "zh-TW"  # text.LANGUAGES, FALLBACK, DEFAULT
+_FAKE, _FAKE_ON = "xx", "ALTENTION_FAKE_LANGUAGE"  # text.FAKE, FAKE_ON (tests only)
+_tables = {}
+
+
+def _table(language, area):
+    """text.table()."""
+    got = _tables.get((language, area))
+    if got is None:
+        path = os.path.join(_locale_dir(), language, area + ".json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                got = json.load(f)
+            if not isinstance(got, dict):
+                raise ValueError("not an object")
+        except FileNotFoundError:
+            got = {}
+        except (OSError, ValueError) as e:
+            print("%s: %s cannot be read (%s); the words of other languages are used" % (_NAME, path, e), file=sys.stderr)
+            got = {}
+        _tables[(language, area)] = got
+    return got
+
+
+def _lookup(key, language):
+    """text.lookup(key, language) with a language given."""
+    if language == _FAKE and os.environ.get(_FAKE_ON) == "1":
+        said = _lookup(key, _DEFAULT)
+        return None if said is None else "\u27e6%s\u27e7" % said
+    language = language if language in _LANGUAGES else _DEFAULT
+    area = key.split(".", 1)[0]
+    for one in dict.fromkeys((language, _FALLBACK, _DEFAULT)):
+        said = _table(one, area).get(key)
+        if isinstance(said, str) and said:
+            return said
+    return None
+
+
+def _fill(words, fields):
+    """text.fill()."""
+    try:
+        return words.format(**fields) if fields else words
+    except (KeyError, IndexError, ValueError):
+        return words
+# --- end words reader ---
+
+
+def _t(key, **fields):
+    """text.t(), in the installation's language (_language())."""
+    try:
+        language = _language()
+    except Exception:  # the words must not stop the check
+        language = _DEFAULT
+    return _fill(_lookup(key, language) or key, fields)
+
+
+class alt_text(object):  # noqa: N801 (read as everywhere else: alt_text.t(…))
+    t = staticmethod(_t)
 
 
 def test_override():
@@ -74,19 +170,25 @@ def write_pointer(engine):
     os.replace(path + ".tmp", path)
 
 
+def _cannot_tell(reason):
+    """An "unknown" answer's words: `reason`, then that it cannot be told (one key, so tests find it in any
+    language: tests/install/acceptance.py)."""
+    return alt_text.t("engine_id.cannot_tell", reason=reason)
+
+
 def _decide(here, places, said, source=""):
     """The answer from the first of `places` that is there (a link to somewhere not there: unknown, a share not
-    mounted yet), or None when none is; `said`: the list named it, so its absence is unknown too."""
+    mounted yet), or None when none is; `said`: the machine list named it, so its absence is unknown too."""
     for place in places:
         if os.path.islink(place) and not os.path.exists(place):
-            return ("unknown", "", "%s 指到讀不到的地方，判斷不了這份是不是這台的引擎" % place)
+            return ("unknown", "", _cannot_tell(alt_text.t("engine_id.link_nowhere", place=place)))
         if os.path.isdir(place):
             if os.path.realpath(place) == here:
                 return ("official", here, "")
-            return ("other", os.path.realpath(place), "這台的引擎在 %s（依據：%s），這份是 %s" % (
-                os.path.realpath(place), source or place, here))
+            return ("other", os.path.realpath(place), alt_text.t("engine_id.elsewhere", where=os.path.realpath(place),
+                                                                  source=source or place, here=here))
     if said:
-        return ("unknown", "", "%s寫這台的引擎在 %s，但那裡讀不到" % (said, places[0]))
+        return ("unknown", "", alt_text.t("engine_id.list_names_missing", place=places[0]))
     return None
 
 
@@ -97,11 +199,11 @@ def check(engine):
     dotgit = os.path.join(here, ".git")
     if os.path.isfile(dotgit):
         main = main_checkout(dotgit)
-        return ("other", main, "%s 是 git worktree（屬於 %s），不是這台的引擎" % (here, main or "另一份 checkout"))
+        return ("other", main, alt_text.t("engine_id.worktree", here=here, main=main or alt_text.t("engine_id.another_checkout")))
     if os.path.lexists(dotgit) and not os.path.isdir(dotgit):  # a link to somewhere not there: a share not mounted yet
-        return ("unknown", "", "%s 讀不到，判斷不了這份是不是這台的引擎" % dotgit)
+        return ("unknown", "", _cannot_tell(alt_text.t("engine_id.unreadable", path=dotgit)))
     if not os.path.lexists(dotgit) and not os.path.isfile(os.path.join(here, "altention", "engine_id.py")):
-        return ("unknown", "", "%s 讀不到，判斷不了這份是不是這台的引擎" % dotgit)  # not an engine's folder (yet)
+        return ("unknown", "", _cannot_tell(alt_text.t("engine_id.unreadable", path=dotgit)))  # not an engine's folder (yet)
     # no .git but the engine's files: unpacked from an archive, decided by the places below like a clone
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     try:
@@ -109,34 +211,37 @@ def check(engine):
         root = config.root()
         m = (config.inventory().get("machines") or {}).get(config.this_machine())
     except Exception as e:  # a broken machine list: cannot tell where this machine's engine is
-        return ("unknown", "", "機器清單讀不出來（%s），判斷不了這份是不是這台的引擎" % e)
+        return ("unknown", "", _cannot_tell(alt_text.t("engine_id.list_broken", error=e)))
     first = pointed()
     if first:  # the installer wrote where this machine's engine is: it alone decides (the supervisor reads it too)
-        return _decide(here, [first], None, "指標檔 %s；搬引擎時要改它或刪掉它" % POINTER)
+        return _decide(here, [first], False, alt_text.t("engine_id.source_pointer", pointer=POINTER))
     named = m.get("engine") if isinstance(m, dict) and isinstance(m.get("engine"), str) and m["engine"].strip() else ""
     if named:  # the list says where: it alone decides (code-review 2026-10-06)
-        return _decide(here, [os.path.expanduser(named)], "機器清單", "機器清單上這台的 engine")
+        return _decide(here, [os.path.expanduser(named)], True, alt_text.t("engine_id.source_list"))
     # else the default place decides when it is there; the altention command's link only when it is not
-    found = _decide(here, [os.path.join(root, "engine")], None, "預設位置")
+    found = _decide(here, [os.path.join(root, "engine")], False, alt_text.t("engine_id.source_default"))
     if found:
         return found
     cmd = os.path.expanduser("~/.local/bin/altention")
     if os.path.islink(cmd):
         if not os.path.exists(cmd):
-            return ("unknown", "", "%s 指到讀不到的地方，判斷不了這份是不是這台的引擎" % cmd)
-        return _decide(here, [os.path.dirname(os.path.dirname(os.path.realpath(cmd)))], None,
-                       "~/.local/bin/altention 指到那裡") or ("official", here, "")
+            return ("unknown", "", _cannot_tell(alt_text.t("engine_id.link_nowhere", place=cmd)))
+        return _decide(here, [os.path.dirname(os.path.dirname(os.path.realpath(cmd)))], False,
+                       alt_text.t("engine_id.source_command")) or ("official", here, "")
     return ("official", here, "")
 
 
-def refusal(engine, what):
-    """"" when `engine` may write; else one line saying why `what` was not done."""
+def refusal(engine, what, with_kind=False):
+    """"" when `engine` may write; else one line saying why `what` was not done. with_kind: (check()'s kind, that
+    line), so a caller can print a code that does not depend on the language (3h: fail core.engine.other|unknown)."""
     kind, where, why = check(engine)
     if kind == "official":
-        return ""
-    if kind == "other":
-        return "這不是這台的正式引擎：%s。%s沒做；請在 %s 跑" % (why, what, where)
-    return "%s；%s沒做" % (why, what)
+        said = ""
+    elif kind == "other":
+        said = alt_text.t("engine_id.refuse_other", why=why, what=what, where=where)
+    else:
+        said = alt_text.t("engine_id.refuse_unknown", why=why, what=what)
+    return (kind, said) if with_kind else said
 
 
 def warning(engine):
@@ -144,16 +249,15 @@ def warning(engine):
     kind, where, why = check(engine)
     if kind == "official":
         return ""
-    return "⚠ 這不是這台的正式引擎（%s）：下面看到的是這份 checkout 的結果" % (why if kind == "unknown" else "正式的在 %s" % where)
+    return alt_text.t("engine_id.warning", why=why if kind == "unknown" else alt_text.t("engine_id.official_at", where=where))
 
 
 def main():
-    engine = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    kind, where, why = check(engine)
+    kind, where, why = check(ENGINE)
     if kind == "official":
         print("%s %s" % (OK, where))
         return 0
-    print("這不是這台的正式引擎：%s%s" % (why, "；請在 %s 跑" % where if where else ""))
+    print(alt_text.t("engine_id.not_here_run_there", why=why, where=where) if where else alt_text.t("engine_id.not_here", why=why))
     return 1
 
 

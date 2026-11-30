@@ -460,7 +460,7 @@ class Words(unittest.TestCase):
     def test_every_line_in_the_table_of_text(self):
         from altention import text as alt_text
         for code in messages.CALLS:
-            self.assertIn("dcbot.calls." + code, alt_text.TEXT[alt_text.DEFAULT], code)
+            self.assertIn("dcbot.calls." + code, alt_text.table(alt_text.DEFAULT, "dcbot"), code)
 
 
 if __name__ == "__main__":

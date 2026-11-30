@@ -6,8 +6,11 @@ import sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))))
 from altention import testing as _testing  # noqa: E402
 _testing.guard_home()  # tests never touch the real home (altention/testing.py; 11-08: one left a real dcremote-owner)
+import json
 import os
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -30,7 +33,7 @@ def script(path, body):
 
 
 class VenvMake(unittest.TestCase):
-    def run_block(self, venv_python=None, venv_ok=True):
+    def run_block(self, venv_python=None, venv_ok=True, language="zh-TW"):
         """(exit code, output, what python3 was asked) with .venv/bin/python as given (None: no venv at all)."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -41,8 +44,15 @@ class VenvMake(unittest.TestCase):
                                                                         'echo "ensurepip is not available"; exit 1'))
         if venv_python is not None:
             script(os.path.join(work, ".venv", "bin", "python"), venv_python)
-        r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + block()], cwd=work, capture_output=True, text=True,
-                           env=dict(os.environ, PATH=bin_ + os.pathsep + os.environ.get("PATH", "")), timeout=20)
+        inst = os.path.join(tmp.name, "instance")
+        os.makedirs(inst)
+        with open(os.path.join(inst, "plugins.json"), "w") as f:
+            json.dump({"format": 1, "core": {"language": language}}, f)
+        # the script's say(), with the real python (python3 here is the stand-in) and SAY given (the script finds it from $0)
+        say = 'SAY=%s\nsay() { %s "$SAY" "$@" 2>/dev/null || echo "$*"; }\n' % (
+            shlex.quote(os.path.join(os.path.dirname(HERE), "altention", "say.py")), shlex.quote(sys.executable))
+        r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + say + block()], cwd=work, capture_output=True, text=True,
+                           env=dict(os.environ, PATH=bin_ + os.pathsep + os.environ.get("PATH", ""), ALT_INSTANCE=inst), timeout=20)
         asked = open(log).read().split("\n")[:-1] if os.path.exists(log) else []
         return r.returncode, r.stdout + r.stderr, asked
 
@@ -60,6 +70,12 @@ class VenvMake(unittest.TestCase):
         code, out, _ = self.run_block(venv_ok=False)
         self.assertEqual(code, 1)
         self.assertIn("python3-venv", out)
+        self.assertIn("建不了機器人的 Python 環境", out)
+
+    def test_it_says_so_in_the_installation_s_language(self):
+        code, out, _ = self.run_block(venv_ok=False, language="en")
+        self.assertEqual(code, 1)
+        self.assertIn("✗ The bot's Python environment (dcbot/.venv) cannot be made. On Debian/Ubuntu install python3-venv", out)
 
 
 if __name__ == "__main__":

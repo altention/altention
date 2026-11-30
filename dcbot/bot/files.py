@@ -28,6 +28,7 @@ import unicodedata
 import discord
 
 from . import config, deliver, filecore, remote
+from altention import text as alt_text
 
 PREFIX = "fb"
 LINK = "fbl"
@@ -48,9 +49,9 @@ async def call(host, req):
     if host:
         code, out = await remote.dcremote(host, "files", input=json.dumps(req), timeout=40)
         try:
-            return json.loads(out) if code == 0 and out.strip() else {"error": remote.unreachable(host) if code == 255 else "%s 上的指令沒有回應（結束碼 %s）" % (host, code)}
+            return json.loads(out) if code == 0 and out.strip() else {"error": remote.unreachable(host) if code == 255 else alt_text.t("files.remote_no_answer", host=host, code=code)}
         except ValueError:
-            return {"error": "%s 回了看不懂的東西" % host}
+            return {"error": alt_text.t("files.remote_unreadable", host=host)}
     return await asyncio.get_running_loop().run_in_executor(None, filecore.op, req)
 
 
@@ -94,7 +95,7 @@ def lang(path):
 
 
 def where(b):
-    return "　· %s" % b["host"] if b.get("host") else ""
+    return "　· %s" % b["host"] if b.get("host") else ""  # i18n: keep (layout, not words)
 
 
 def pages(n):
@@ -115,25 +116,27 @@ def render_dir(data, b):
     home = data.get("home")
     path = data["path"]
     g = data.get("git") or {}
-    head = ("📁 **選資料夾：%s**" if b.get("mode") == "pick" else "📂 **%s**") % short(path, home)
+    head = alt_text.t("files.pick_head", path=short(path, home)) if b.get("mode") == "pick" else "📂 **%s**" % short(path, home)
     head += where(b)
     if g.get("branch"):
-        head += "　`%s`%s" % (g["branch"], " · %d 個未提交" % g["dirty"] if g.get("dirty") else "")
+        head += "　`%s`" % g["branch"]  # i18n: keep (layout, not words)
+        if g.get("dirty"):
+            head += alt_text.tn("files.uncommitted", g["dirty"])
     rows = []
     w = min(NAME_W, max([width(e["n"]) + 1 for e in chunk] or [1]))  # narrow enough for a phone
     for e in chunk:
         name = e["n"] + ("/" if e["d"] else "")
-        info = ("%s 個" % e["c"] if e.get("c") is not None else "") if e["d"] else filecore.human(e["s"])
+        info = (alt_text.tn("files.entries_short", e["c"]) if e.get("c") is not None else "") if e["d"] else filecore.human(e["s"])
         mark = (g.get("marks") or {}).get(e["n"], "")
         rows.append(("%s %s %6s %s" % ("📁" if e["d"] else "📄", fit(name, w), info, mark)).rstrip())
-    body = "```\n%s\n```" % safe("\n".join(rows) if rows else "（空的）")
-    foot = "-# 第 %d/%d 頁 · 共 %d 項" % (page + 1, total, len(entries))
+    body = "```\n%s\n```" % safe("\n".join(rows) if rows else alt_text.t("files.empty"))
+    foot = alt_text.tn("files.page_foot", len(entries), page=page + 1, pages=total)
     if data.get("hidden") and not b.get("hidden"):
-        foot += " · 另有 %d 個隱藏檔" % data["hidden"]
+        foot += alt_text.tn("files.hidden_more", data["hidden"])
     if b.get("mode") == "pick":
-        foot += "\n-# 點選單進資料夾，到了按「✅ 用這個資料夾」"
+        foot += alt_text.t("files.pick_hint")
     elif b.get("mode") == "channel":
-        foot += "\n-# 直接打字：路徑就跳過去，其他的就找檔案"
+        foot += alt_text.t("files.channel_hint")
     content = "%s\n%s\n%s" % (head, body, foot)
     while len(content) > BUDGET and rows:  # very long names: fewer lines rather than a failed edit
         rows.pop()
@@ -145,17 +148,17 @@ def render_dir(data, b):
             idx = page * PAGE + i
             value = ("d:" if e["d"] else "f:") + e["n"]
             options.append((("📁 " if e["d"] else "📄 ") + e["n"][:95], value if len(value) <= 100 else "#%d" % idx,
-                            ("%s 個項目" % e["c"] if e.get("c") is not None else "資料夾") if e["d"] else filecore.human(e["s"])))
-        comps.append(("select", "open", "打開…", options, 0))
-    comps += [("button", "up", "⬆ 上層", path == "/", 1), ("button", "prev", "◀", page == 0, 1),
-              ("button", "next", "▶", page >= total - 1, 1), ("button", "find", "🔍 找", False, 1),
+                            (alt_text.tn("files.entries", e["c"]) if e.get("c") is not None else alt_text.t("files.folder")) if e["d"] else filecore.human(e["s"])))
+        comps.append(("select", "open", alt_text.t("files.open"), options, 0))
+    comps += [("button", "up", alt_text.t("files.up"), path == "/", 1), ("button", "prev", "◀", page == 0, 1),
+              ("button", "next", "▶", page >= total - 1, 1), ("button", "find", alt_text.t("files.find"), False, 1),
               ("button", "home", "🏠", path == b.get("root"), 1),
-              ("button", "hidden", "🙈 藏起隱藏檔" if b.get("hidden") else "👁 隱藏檔", False, 2),
+              ("button", "hidden", alt_text.t("files.hide_hidden") if b.get("hidden") else alt_text.t("files.show_hidden"), False, 2),
               ("button", "refresh", "🔄", False, 2)]
     if b.get("mode") == "pick":
-        comps += [("button", "use", "✅ 用這個資料夾", False, 2), ("button", "back", "← 返回", False, 2)]
+        comps += [("button", "use", alt_text.t("files.use"), False, 2), ("button", "back", alt_text.t("files.back"), False, 2)]
     elif b.get("mode") != "channel":
-        comps.append(("button", "close", "✖ 關閉", False, 2))
+        comps.append(("button", "close", alt_text.t("files.close"), False, 2))
     return content, comps
 
 
@@ -182,31 +185,37 @@ def number_lines(lines, first, budget, from_end=False):
 
 def render_file(data, b, from_end=False):
     path, home = data["path"], data.get("home")
-    head = "📄 **%s**%s　%s" % (short(path, home), where(b), filecore.human(data.get("size", 0)))
-    comps_tail = [("button", "dir", "⬆ 回資料夾", False, 1), ("button", "attach", "📎 整個檔案", False, 1)]
+    head = "📄 **%s**%s　%s" % (short(path, home), where(b), filecore.human(data.get("size", 0)))  # i18n: keep (layout, not words)
+    comps_tail = [("button", "dir", alt_text.t("files.to_folder"), False, 1), ("button", "attach", alt_text.t("files.whole_file"), False, 1)]
     if b.get("mode") != "channel":
-        comps_tail.append(("button", "close", "✖ 關閉", False, 1))
+        comps_tail.append(("button", "close", alt_text.t("files.close"), False, 1))
     if data.get("kind") == "image":
         return "🖼️ " + head[2:], comps_tail
     if data.get("kind") != "text":
-        return head + "\n-# %s，這裡顯示不了；按 📎 下載" % ("二進位檔" if data.get("kind") == "binary" else "讀不了"), comps_tail
+        why = alt_text.t("files.binary") if data.get("kind") == "binary" else alt_text.t("files.unreadable")
+        return head + "\n-# " + why, comps_tail
     total, lines, start = data.get("total"), data.get("lines") or [], data.get("start", 1)
     md = b.get("md") and lang(path) == "md"
     room = BUDGET - len(head) - 120
     if md:
         text, first, last = plain_lines(lines, start, room, from_end)
-        body = text or "（空的）"
+        body = text or alt_text.t("files.empty")
     else:
         text, first, last = number_lines(lines, start, room, from_end)
-        body = "```%s\n%s\n```" % (lang(path), safe(text) if text else "（空檔案）")
+        body = "```%s\n%s\n```" % (lang(path), safe(text) if text else alt_text.t("files.empty_file_block"))
     b["line"], b["last"] = first, last
-    span = "第 %d–%d 行 / 共 %s 行" % (first, last, total if total is not None else "很多") if lines else "空檔案"
+    if not lines:
+        span = alt_text.t("files.empty_file")
+    elif total is not None:
+        span = alt_text.t("files.lines_span", first=first, last=last, total=total)
+    else:
+        span = alt_text.t("files.lines_span_many", first=first, last=last)
     content = "%s · %s\n%s" % (head, span, body)
-    comps = [("button", "prev", "◀ 上一頁", first <= 1, 0),
-             ("button", "next", "▶ 下一頁", total is not None and last >= total, 0),
-             ("button", "goto", "↧ 跳到…", False, 0)]
+    comps = [("button", "prev", alt_text.t("files.prev_page"), first <= 1, 0),
+             ("button", "next", alt_text.t("files.next_page"), total is not None and last >= total, 0),
+             ("button", "goto", alt_text.t("files.goto"), False, 0)]
     if lang(path) == "md":
-        comps.append(("button", "md", "📝 原始碼" if md else "📖 排版", False, 0))
+        comps.append(("button", "md", alt_text.t("files.md_source") if md else alt_text.t("files.md_render"), False, 0))
     return content, comps + comps_tail
 
 
@@ -227,20 +236,20 @@ def plain_lines(lines, first, budget, from_end=False):
 def render_find(data, b):
     home = data.get("home")
     matches = data.get("matches") or []
-    head = "🔍 **找「%s」**　在 %s%s" % (b.get("query", ""), short(data.get("root", ""), home), where(b))
+    head = alt_text.t("files.find_head", query=b.get("query", ""), folder=short(data.get("root", ""), home), where=where(b))
     rows = ["%2d. %s" % (i + 1, m) for i, m in enumerate(matches)]
-    body = "```\n%s\n```" % safe("\n".join(rows)) if rows else "找不到符合的檔案。換個關鍵字（空白分開的幾個字會一起比對）。"
+    body = "```\n%s\n```" % safe("\n".join(rows)) if rows else alt_text.t("files.no_match")
     content = "%s\n%s" % (head, body)
     while len(content) > BUDGET and rows:
         rows.pop()
         content = "%s\n```\n%s\n```" % (head, safe("\n".join(rows)))
     comps = []
     if matches:
-        comps.append(("select", "pick", "打開…", [(("📁 " if m.endswith("/") else "📄 ") + m[-95:], "m:%d" % i, None)
+        comps.append(("select", "pick", alt_text.t("files.open"), [(("📁 " if m.endswith("/") else "📄 ") + m[-95:], "m:%d" % i, None)
                                                  for i, m in enumerate(matches)], 0))
-    comps += [("button", "find", "🔍 再找", False, 1), ("button", "dir", "⬆ 回資料夾", False, 1)]
+    comps += [("button", "find", alt_text.t("files.find_again"), False, 1), ("button", "dir", alt_text.t("files.to_folder"), False, 1)]
     if b.get("mode") != "channel":
-        comps.append(("button", "close", "✖ 關閉", False, 1))
+        comps.append(("button", "close", alt_text.t("files.close"), False, 1))
     return content, comps
 
 
@@ -323,7 +332,7 @@ class Files(object):
             data = await call(b["host"], {"op": "find", "root": b["path"], "query": b.get("query", ""),
                                          "hidden": b.get("hidden", False)})
             if data.get("error"):
-                return "⚠️ " + data["error"], [("button", "dir", "⬆ 回資料夾", False, 0)], None
+                return "⚠️ " + data["error"], [("button", "dir", alt_text.t("files.to_folder"), False, 0)], None
             b["matches"] = [os.path.join(data["root"], m) for m in data.get("matches") or []]
             content, comps = render_find(data, b)
             return content, comps, None
@@ -334,7 +343,7 @@ class Files(object):
             data = await call(b["host"], {"op": "read", "path": b["file"], "start": start, "count": max(count, 1)})
             if data.get("error"):
                 b["view"] = "dir"
-                return await self.render(b) if data.get("dir") else ("⚠️ " + data["error"], [("button", "dir", "⬆ 回資料夾", False, 0)], None)
+                return await self.render(b) if data.get("dir") else ("⚠️ " + data["error"], [("button", "dir", alt_text.t("files.to_folder"), False, 0)], None)
             content, comps = render_file(data, b, from_end=back)
             attach = None
             if data.get("kind") == "image":
@@ -346,11 +355,11 @@ class Files(object):
             return content, comps, attach
         data = await call(b["host"], {"op": "list", "path": b["path"], "hidden": b.get("hidden", False)})
         if data.get("error"):
-            comps = [("button", "up", "⬆ 上層", False, 0), ("button", "home", "🏠", False, 0)]
+            comps = [("button", "up", alt_text.t("files.up"), False, 0), ("button", "home", "🏠", False, 0)]
             if b.get("mode") == "pick":
-                comps.append(("button", "back", "← 返回", False, 0))
+                comps.append(("button", "back", alt_text.t("files.back"), False, 0))
             elif b.get("mode") != "channel":
-                comps.append(("button", "close", "✖ 關閉", False, 0))
+                comps.append(("button", "close", alt_text.t("files.close"), False, 0))
             return "⚠️ %s" % data["error"], comps, None
         b["path"] = data["path"]
         b["entries"] = [("d:" if e["d"] else "f:") + e["n"] for e in shown_entries(data, b)]
@@ -393,7 +402,7 @@ class Files(object):
         """Redraw the browser message an interaction came from (already deferred)."""
         content, comps, attach = await self.render(b)
         if b.pop("missing", None):
-            content = "⚠️ 找不到，留在原地\n" + content
+            content = alt_text.t("files.not_found_stay") + content
         if followup:
             content = followup + "\n" + content
         v = view(comps)
@@ -409,14 +418,14 @@ class Files(object):
         if kind not in (PREFIX, LINK):
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("files.owner_only"), ephemeral=True)
             return True
         try:
             if kind == LINK:
                 return await self.link(interaction, action) or True
             b = self.states(interaction.channel).get(str(interaction.message.id))
             if b is None:
-                await interaction.response.edit_message(content="這個檔案瀏覽器已經過期，請重新打 `/files`。", view=None)
+                await interaction.response.edit_message(content=alt_text.t("files.expired_retype"), view=None)
                 return True
             await self.act(interaction, b, action)
         except Exception:
@@ -427,9 +436,9 @@ class Files(object):
         values = (interaction.data or {}).get("values") or []
         if action in ("find", "goto"):  # these ask for text first
             name = os.path.basename(b["path"].rstrip("/")) or "/"
-            modal = PathModal(self, ("找檔案（在 %s 底下）" % name)[:45], "檔名或路徑的一部分，空白分開可以多個字",
+            modal = PathModal(self, alt_text.t("files.find_title", name=name)[:45], alt_text.t("files.find_label"),
                               "find", b.get("query", "")) if action == "find" else \
-                PathModal(self, "跳到第幾行", "行號", "goto")
+                PathModal(self, alt_text.t("files.goto_title"), alt_text.t("files.line_no"), "goto")
             return await interaction.response.send_modal(modal)
         if action in ("use", "back") and b.get("mode") == "pick":
             return await self.bot.setup.picked(interaction, b, b["path"] if action == "use" else None)
@@ -442,7 +451,7 @@ class Files(object):
             await interaction.response.defer(thinking=True)
             got = await call(b["host"], {"op": "raw", "path": b.get("file", "")})
             if not got.get("b64"):
-                return await interaction.followup.send("⚠️ %s" % got.get("error", "讀不到"))
+                return await interaction.followup.send("⚠️ %s" % got.get("error", alt_text.t("files.cannot_read")))
             return await interaction.followup.send("📎 `%s`" % short(got["path"], None),
                                                    file=discord.File(io.BytesIO(base64.b64decode(got["b64"])), filename=got["name"]))
         await interaction.response.defer()
@@ -494,7 +503,7 @@ class Files(object):
         """A modal from a browser: find or go to a line."""
         b = self.states(interaction.channel).get(str(interaction.message.id)) if interaction.message else None
         if b is None:
-            return await interaction.response.send_message("這個檔案瀏覽器已經過期。", ephemeral=True)
+            return await interaction.response.send_message(alt_text.t("files.expired"), ephemeral=True)
         await interaction.response.defer()
         if action == "goto":
             digits = re.sub(r"\D", "", text)
@@ -584,7 +593,7 @@ class Files(object):
         links = (st.get("links") or {}).get(str(interaction.message.id)) or []
         i = int(action) if action.isdigit() else -1
         if not 0 <= i < len(links):
-            return await interaction.response.send_message("這個連結已經過期。", ephemeral=True)
+            return await interaction.response.send_message(alt_text.t("files.link_expired"), ephemeral=True)
         path, line, _ = links[i]
         await interaction.response.defer()
         await self.open(interaction.channel, host_of(st), st.get("cwd") or filecore.home(), target=path, line=line)

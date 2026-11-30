@@ -1,6 +1,7 @@
 {
   "format": 1,
   "name": "status",
+  "language": "zh-TW",
   "title": "系統狀態",
   "description": "把各對話頻道、各機器和機器人的狀態、需要注意的事和在等使用者回答的事，更新到 Discord 的看板。只讀機器人的狀態檔和 doctor 留下的檢查結果。（預設開著）",
   "pitch": "在 #dashboard 放一個看板，顯示各頻道在做什麼、哪裡出錯、哪些在等你回答。不花額度。",
@@ -23,6 +24,7 @@
   "schedules": [
     {
       "name": "boards",
+      "redraws_board": true,
       "when": {
         "every": "2m"
       },
@@ -33,5 +35,21 @@
         "log": "~/.cache/status.out"
       }
     }
-  ]
+  ],
+  "i18n": {
+    "en": {
+      "title": "Status",
+      "description": "Keeps a Discord board up to date with the state of each conversation channel, each machine and the bot, what needs attention and what waits on your answer. Reads only the bot's state files and the check results doctor leaves. (On by default)",
+      "pitch": "Puts a board in #dashboard showing what each channel is doing, what went wrong and what waits on your answer. Uses no allowance.",
+      "keep": "A board shows what each channel is doing and what went wrong",
+      "lose": "No view of what each channel is doing or what went wrong"
+    },
+    "ja": {
+      "title": "システムの状態",
+      "description": "各会話チャンネル、各マシンとボットの状態、注意が必要なこと、あなたの返事を待っていることを Discord のボードに更新します。読むのはボットの状態ファイルと doctor が残したチェック結果だけです。（既定でオン）",
+      "pitch": "#dashboard にボードを置き、各チャンネルが何をしているか、どこでエラーが出たか、どれがあなたの返事を待っているかを表示します。上限は使いません。",
+      "keep": "ボードで各チャンネルの作業とエラーが見える",
+      "lose": "各チャンネルの作業やエラーが見えない"
+    }
+  }
 }

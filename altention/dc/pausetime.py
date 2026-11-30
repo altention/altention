@@ -4,6 +4,7 @@ schedules go by: altention/scheduler.py); when that cannot be told, this machine
 import datetime
 import re
 import time
+from altention import text as alt_text
 
 MOST = 7 * 86400  # a pause longer than a week is refused: nobody remembers why by then
 RELATIVE = re.compile(r"^(\d{1,4})\s*([mhd])$")
@@ -53,13 +54,13 @@ def parse(text, now=None, tz=None):
             elif d:
                 until = tz.resolve(datetime.datetime(*[int(x) for x in d.groups()]))
             else:
-                return None, "看不懂時間「%s」：要寫 HH:MM、YYYY-MM-DD HH:MM，或 30m、2h、1d" % text
+                return None, alt_text.t("pause.time_unreadable", text=text)
         except ValueError:
-            return None, "看不懂時間「%s」：沒有這個時刻" % text
+            return None, alt_text.t("pause.no_such_time", text=text)
     if until <= now:
-        return None, "%s 已經過了" % shown(until, now, tz)
+        return None, alt_text.t("pause.past", until=shown(until, now, tz))
     if until - now > MOST:
-        return None, "最多暫停 7 天（%s 太遠了）" % shown(until, now, tz)
+        return None, alt_text.t("pause.too_far", until=shown(until, now, tz))
     return int(until), None
 
 

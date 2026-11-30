@@ -442,7 +442,7 @@ class UserButton(unittest.TestCase):
         pressed = types.SimpleNamespace(type=discord.InteractionType.component, data={"custom_id": "user:go"},
                                         response=response, user=types.SimpleNamespace(id=7))
         asyncio.run(b.on_interaction(pressed))
-        self.assertEqual(said, [(main.USER_BUTTON_SAID, True)])
+        self.assertEqual(said, [(main.alt_text.t("main.user_button"), True)])
 
 
 class NotKept(World):

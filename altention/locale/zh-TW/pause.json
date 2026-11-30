@@ -1,0 +1,6 @@
+{
+ "pause.time_unreadable": "看不懂時間「{text}」：要寫 HH:MM、YYYY-MM-DD HH:MM，或 30m、2h、1d",
+ "pause.no_such_time": "看不懂時間「{text}」：沒有這個時刻",
+ "pause.past": "{until} 已經過了",
+ "pause.too_far": "最多暫停 7 天（{until} 太遠了）"
+}

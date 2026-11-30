@@ -2,7 +2,7 @@
 
 從 `dcbot/CLAUDE.md` 的「架構」搬來，原文沒改（2026-11-19）。路徑相對於 `dcbot/`；接頭指 `altention/connectors/claude_code/`。
 
-- 只有開發頻道改 `dcbot/`。其他頻道的 Claude 要改引擎的程式，到另一個 git worktree 改（`git worktree add <別的資料夾> -b <分支>`），不要直接改正在跑的那份引擎：它是正式環境，也可能是很多頻道的工作目錄。
+- 只有開發頻道改引擎（這個 repo 裡的任何檔案，含 `dcbot/`），照排定的項目、審查通過才部署；改的時候在另一個 git worktree（`git worktree add <別的資料夾> -b <分支>`），不要直接改正在跑的那份引擎：它是正式環境，也可能是很多頻道的工作目錄。其他頻道遇到要改引擎的事，先跟使用者說清楚會跟上游分岔、之後更新要請 agent 手動合併，同意後轉給排進度的頻道，自己不動手（`dcbot/CLAUDE.md`「願望放哪裡」第 2 點）。
 - 引擎資料夾裡所有自動化的 git（`deploy.sh`、核心的 `altention/cron_sync.py` 和 `altention/cron_update.py`、`bin/home-pull`，以及透過它的遠端串流連線、用量收集、`apply.py`）共用一把 flock：`.git/altention-git.lock`。同時 pull 會報 `Cannot rebase onto multiple branches`，而一個工作的 `rebase --abort` 會中止另一個工作進行到一半的 rebase。`deploy.sh` 要不要重啟，看的是「這次提交有沒有動到 `dcbot/` 或 `altention/`」（機器人會 import `altention/`，supervisor 的退回也會一起還原它；機器人對 `altention` 的呼叫仍要接住所有例外，見 `remote.inventory()`：別的工作讀的是同一份 `altention/`）（提交前就決定），不看 `HEAD~1..HEAD`，因為共用工作樹裡別的頻道可能剛好在後面又提交了一個。
 - 佇列（`state/events/` 的 hook 事件、`state/posts/` 的 altention dc post）都是**處理完才刪**：`events.waiting()`／`postbox.waiting()` 讀出但不刪，處理完 `done(path)`。重啟時處理到一半的那批會再處理一次（最壞重複貼一則），不會掉。posts 是背景處理（同一個寄件者到同一個頻道的照順序，其他並行），`Posts.inflight` 防止同一個檔被撿兩次。`dcremote stream` 也是送出那一行之後才刪。處理時丟例外的事件不會卡在佇列最前面：`events.set_aside()` 把它移到 `state/events-bad/`（留最新 200 個），機器人這邊的 `pump()` 和遠端的 `dcremote relay()` 都一樣；`relay()` 補資料（中途的話、context）失敗時照樣送出原事件，附上 `relay_error`。重啟會等手上的事做完（`Bot.busy_with_work()`：還在交付的 altention dc post、正在貼的事件），最多等 `RESTART_WAIT` 秒，免得 `--new-claude` 這類有副作用的動作重做一次。`dcctl post` 看 `state/heartbeat` 超過 90 秒沒更新，就提示「機器人離線，已排隊，不用重送」。
 - `state/`：執行期狀態（不進 git）。`~/.config/altention/secrets/`（token、金鑰）和舊的 `~/.config/dcbot/`，**絕對不要讀、印、改**。

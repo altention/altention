@@ -1,0 +1,20 @@
+{
+ "sessions.notice": "🤖 ボットのお知らせ：{text}",
+ "sessions.relay": "📨 {sender}：{text}",
+ "sessions.midway": "（処理中の追加）",
+ "sessions.no_summary": "（説明なし）",
+ "sessions.task": "⚙️ バックグラウンドの作業が完了：{summary}",
+ "sessions.no_reply": "（このターンは文字の返信なし）",
+ "sessions.no_recap": "（この会話のこれまでの内容が読めません）",
+ "sessions.cut": " …（略）",
+ "sessions.no_reply_yet": "（このターンはまだ返信なし）",
+ "sessions.title_sep": "：",
+ "sessions.current": "（現在）",
+ "sessions.none": "この作業フォルダにはまだ再開できる会話がありません。",
+ "sessions.tag_current": "　← 現在",
+ "sessions.tag_taken": "　（他のチャンネルで使用中）",
+ "sessions.tag_mine": "　★",
+ "sessions.last_words": "　最後の一言：",
+ "sessions.row": "`{i:d}` {v1} · {prompts:d} 件 · `{v2}`{tag}\n　{about}",
+ "sessions.listing": "**この作業フォルダの最近の会話**（★ はこのチャンネルで使ったもの）\n{v1}\n`!resume <番号>` か `!resume <id の先頭>` で再開します。"
+}

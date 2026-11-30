@@ -46,6 +46,23 @@ class Pure(unittest.TestCase):
                 self.assertIn("--rcfile", argv)
 
 
+class DiscordLimits(unittest.TestCase):
+    """Every language's button labels fit Discord's 80 characters (discord.py does not check first)."""
+
+    def test_buttons_fit_in_every_language(self):
+        from unittest import mock
+        from altention import text as alt_text
+        for lang in alt_text.LANGUAGES:
+            with mock.patch.object(alt_text, "lang", lambda lang=lang: lang):
+                async def build():
+                    return terminal.Terminal(None).view(31, 1, True)
+                v = asyncio.run(build())
+                self.assertEqual(len(v.children), 3)
+                for b in v.children:
+                    self.assertLessEqual(len(b.label), 80, (lang, b.label))
+                self.assertEqual(v.children[1].label, alt_text.t("terminal.rerun"))
+
+
 class Chan(object):
     id, name = 31, "term"
 

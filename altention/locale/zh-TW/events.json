@@ -1,0 +1,10 @@
+{
+ "events.failure_other": "API 錯誤（{error}）",
+ "events.failure_rate_limit": "用量達到上限",
+ "events.failure_authentication_failed": "登入失效",
+ "events.failure_billing_error": "帳務問題",
+ "events.failure_invalid_request": "請求被拒",
+ "events.failure_server_error": "API 伺服器錯誤",
+ "events.failure_max_output_tokens": "回覆超過長度上限",
+ "events.failure_unknown": "API 錯誤"
+}

@@ -1,0 +1,12 @@
+{
+ "tmuxref.bad_scheme": "不是 tmux:// 開頭的識別碼：{text}",
+ "tmuxref.bad_pane_id": "# 後面要是窗格編號（像 %12）：{pane_id}",
+ "tmuxref.bad_shape": "識別碼要是 tmux://機器[/socket]/session:window.pane：{text}",
+ "tmuxref.bad_place": "位置要寫成 session:window.pane（window 和 pane 是數字）：{text}",
+ "tmuxref.bad_socket": "socket 名字裡不能有 /：{socket}",
+ "tmuxref.no_answer": "tmux 沒有回應",
+ "tmuxref.no_pane": "那個位置沒有窗格（{session}:{window}.{pane}）",
+ "tmuxref.other_pane": "那個位置現在是窗格 {now}，不是 {pane_id}（視窗被重排或 tmux 重開過）：請重新 list",
+ "tmuxref.cannot_read": "讀不到：{why}",
+ "tmuxref.exit_code": "tmux 結束碼 {code}"
+}

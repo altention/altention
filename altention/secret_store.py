@@ -24,7 +24,7 @@ import sys
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from altention import config, plugin  # noqa: E402
-from altention.text import t  # noqa: E402
+from altention.text import items, t, tn  # noqa: E402
 
 FOLDER = "~/.config/altention/secrets"  # the guard's DEFAULT names the same folder
 MAX = 64 * 1024  # a key or a token, not a file
@@ -160,12 +160,12 @@ def set_cmd(args, stdin=None, ask=None, out=None):
     out.write(t("secret.saved", plugin=plugin_name, name=name, size=size) + "\n")
     elsewhere = others(plugin_name)
     if elsewhere:  # #bot-dev of G3b (manager: the box sends nowhere by itself): said, for #setup to do on a yes
-        out.write(t("secret.others", plugin=plugin_name, name=name, machines="、".join(elsewhere)) + "\n")
+        out.write(t("secret.others", plugin=plugin_name, name=name, machines=items(elsewhere)) + "\n")
     try:
         machine = config.this_machine()
     except config.ConfigError:  # stored already: the line names no machine rather than saying it failed
         machine = "?"
-    tell_audit(t("secret.audit", plugin=plugin_name, name=name, machine=machine, via=t("secret.via_" + via)))
+    tell_audit(t("secret.audit", plugin=plugin_name, name=name, machine=machine, via=t("secret.via_" + via, machine=machine)))
     return 0
 
 
@@ -183,7 +183,7 @@ def fix_mode_cmd(out=None):
             if os.stat(p).st_mode & 0o077:
                 os.chmod(p, 0o600)
                 n += 1
-    out.write(t("secret.fixed_mode", n=n) + "\n")
+    out.write(tn("secret.fixed_mode", n) + "\n")
     return 0
 
 
@@ -195,7 +195,7 @@ def list_cmd(args, out=None):
     for n, secrets in names:
         for s in secrets:
             size = length(n, s)
-            out.write("%s/%s：%s\n" % (n, s, t("secret.stored", size=size) if size else t("secret.missing")))
+            out.write(t("secret.line", plugin=n, secret=s, state=t("secret.stored", size=size) if size else t("secret.missing")))
     return 0
 
 

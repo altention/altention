@@ -1,0 +1,20 @@
+{
+ "sessions.notice": "🤖 機器人通知：{text}",
+ "sessions.relay": "📨 {sender}：{text}",
+ "sessions.midway": "（處理中途補充）",
+ "sessions.no_summary": "（沒有說明）",
+ "sessions.task": "⚙️ 背景工作完成：{summary}",
+ "sessions.no_reply": "（這一輪沒有文字回覆）",
+ "sessions.no_recap": "（讀不到這個對話之前的內容）",
+ "sessions.cut": " …（略）",
+ "sessions.no_reply_yet": "（這一輪還沒有回覆）",
+ "sessions.title_sep": "：",
+ "sessions.current": "（目前）",
+ "sessions.none": "這個工作目錄還沒有可以接回的對話。",
+ "sessions.tag_current": "　← 目前",
+ "sessions.tag_taken": "　（其他頻道使用中）",
+ "sessions.tag_mine": "　★",
+ "sessions.last_words": "　最後一句：",
+ "sessions.row": "`{i:d}` {v1} · {prompts:d} 則 · `{v2}`{tag}\n　{about}",
+ "sessions.listing": "**這個工作目錄最近的對話**（★ 是這個頻道用過的）\n{v1}\n用 `!resume <編號>` 或 `!resume <id 開頭>` 接回。"
+}

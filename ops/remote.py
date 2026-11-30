@@ -57,10 +57,20 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE = os.path.dirname(HERE)
 sys.path.insert(0, ENGINE)
-from altention import config  # noqa: E402
+from altention import config, text as alt_text  # noqa: E402
 
 NAMES = {"instance": None, "logs": "chatlog", "progress": "progress", "planner": "planner"}  # -> sync.dirs.<key>
-LABELS = {"instance": "實例", "logs": "對話紀錄", "progress": "進度", "planner": "秘書"}
+LABEL_KEYS = {"instance": "remote.label_instance", "logs": "remote.label_logs", "progress": "remote.label_progress",
+              "planner": "remote.label_planner"}
+
+
+def __getattr__(name):
+    """LABELS ({name: words}, read by ops/install.py, ops/setup.py): looked up when read, in the language of then."""
+    if name == "LABELS":
+        return {n: alt_text.t(k) for n, k in LABEL_KEYS.items()}
+    raise AttributeError(name)
+
+
 PLUGIN_NAME = re.compile(r"^plugin:([a-z][a-z0-9-]*)/([A-Za-z0-9_-]+)$")  # C-61 E4: an external plugin's data
 
 
@@ -99,7 +109,7 @@ def key_for(name):
 
 def label(name):
     m = PLUGIN_NAME.match(name or "")
-    return "插件 %s 的「%s」" % m.groups() if m else LABELS[name]
+    return alt_text.t("remote.label_plugin_data", plugin=m.group(1), data=m.group(2)) if m else alt_text.t(LABEL_KEYS[name])
 ON_MAIN = ("logs", "progress")  # their plugins put the clone on main (`checkout -B main`) and push it there
 HOOK_MARK = "# altention pre-push (ops/remote.py)"
 KEEP = 3600            # seconds a check's answer is kept for the hook (never "public": asked again every time)
@@ -204,7 +214,7 @@ def anonymous(url):
     """("public" | "private" | "unknown", why): can anyone at all read this repo?"""
     target, how = anonymous_form(url)
     if how == "local":
-        return "private", "這台機器上的路徑"
+        return "private", alt_text.t("remote.local_path")
     home = tempfile.mkdtemp(prefix="alt-anon-")
     try:
         env = {"PATH": os.environ.get("PATH") or "/usr/bin:/bin", "HOME": home, "GIT_TERMINAL_PROMPT": "0",
@@ -217,20 +227,20 @@ def anonymous(url):
     finally:
         shutil.rmtree(home, ignore_errors=True)
     if r.returncode == 0:
-        verdict, why = "public", "沒有任何帳號也讀得到 %s" % target
+        verdict, why = "public", alt_text.t("remote.public_read", target=target)
     elif PRIVATE_WORDS.search(r.stderr or ""):
-        verdict, why = "private", "沒有帳號讀不到（%s）" % said(r)
+        verdict, why = "private", alt_text.t("remote.private_read", said=said(r))
     else:
-        verdict, why = "unknown", "沒辦法確認：%s 連不上（%s）" % (target, said(r))
+        verdict, why = "unknown", alt_text.t("remote.cannot_tell", target=target, said=said(r))
         if how == "from-ssh":
-            why += "；只能用 SSH 連的主機，這一項判斷不了"
+            why += alt_text.t("remote.ssh_only")
     host, path = parts(url)
     if host == "github.com" and path.count("/") == 1:
         api = github_public(path)
         if api == "public":
-            return "public", "GitHub 說 %s 是公開的" % path
+            return "public", alt_text.t("remote.github_public", path=path)
         if api == "private" and verdict == "unknown":
-            return "private", "GitHub 不給沒有帳號的人看 %s" % path
+            return "private", alt_text.t("remote.github_private", path=path)
     return verdict, why
 
 
@@ -258,11 +268,11 @@ def cron_env():
             "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=10"}
 
 
-KINDS = {  # what a repo of each kind holds (any one of these paths): checked when it is not empty
-    "instance": (re.compile(r"^(plugins\.json|machines\.json)$"), "plugins.json 或 machines.json"),
-    "logs": (re.compile(r"(^|/)(meta\.json|raw\.jsonl|raw\.part-\d+\.jsonl)$"), "對話紀錄的 meta.json 或 raw.jsonl"),
-    "progress": (re.compile(r"^(STATUS\.md|projects/)"), "STATUS.md 或 projects/"),
-    "planner": (re.compile(r"^(plan\.md|reminders\.json|CLAUDE\.md)$"), "plan.md、reminders.json 或 CLAUDE.md"),
+KINDS = {  # what a repo of each kind holds (any one of these paths): checked when it is not empty; the key of its words
+    "instance": (re.compile(r"^(plugins\.json|machines\.json)$"), "remote.kind_instance"),
+    "logs": (re.compile(r"(^|/)(meta\.json|raw\.jsonl|raw\.part-\d+\.jsonl)$"), "remote.kind_logs"),
+    "progress": (re.compile(r"^(STATUS\.md|projects/)"), "remote.kind_progress"),
+    "planner": (re.compile(r"^(plan\.md|reminders\.json|CLAUDE\.md)$"), "remote.kind_planner"),
 }
 ENGINE_TREE = re.compile(r"^(altention/sync\.py|ops/doctor\.py)$")
 
@@ -272,7 +282,7 @@ def tree_of(url):
     user's own credentials, only the trees fetched (no file contents)."""
     r = run(["git", "ls-remote", "--symref", "--", url, "HEAD"], timeout=60)
     if r.returncode != 0:
-        return None, "讀不到（%s）" % said(r)
+        return None, alt_text.t("remote.unreadable", said=said(r))
     heads = run(["git", "ls-remote", "--heads", "--", url], timeout=60)
     if not r.stdout.strip() and not heads.stdout.strip():
         return [], None
@@ -283,7 +293,7 @@ def tree_of(url):
         ref = "HEAD" if r.stdout.strip() else heads.stdout.split()[1]
         f = run(["git", "-C", work, "fetch", "-q", "--depth", "1", "--filter=blob:none", "src", ref], timeout=600)
         if f.returncode != 0:
-            return None, "抓不到（%s）" % said(f)
+            return None, alt_text.t("remote.unfetchable", said=said(f))
         t = run(["git", "-C", work, "ls-tree", "-r", "--name-only", "FETCH_HEAD"], timeout=120)
         return t.stdout.splitlines(), None
     finally:
@@ -294,41 +304,38 @@ def check(url, name=None):
     """[(item, "ok" | "no" | "unsure", text)], in the order they are asked; a "no" stops the ones after it that
     need the network."""
     if re.match(r"^(?!ssh://)[a-z][a-z0-9+.-]*://[^/@]+@", url.strip(), re.I):  # https://<token>@host works too
-        return [("secret", "no", "網址裡有帳號、密碼或 token：它會被寫進設定、進 git。用不帶帳號的網址（https://主機/…），"
-                 "登入交給 gh auth setup-git 或 git 的 credential helper")]
+        return [("secret", "no", alt_text.t("remote.url_has_secret"))]
     out = []
     eng = [u for u in engine_urls() if same_repo(u, url)]
-    out.append(("engine", "no" if eng else "ok", "這是引擎的 repo（%s），引擎是公開的：資料不能放這裡" % eng[0] if eng
-                else "不是引擎的 repo"))
+    out.append(("engine", "no" if eng else "ok", alt_text.t("remote.is_engine_repo", url=eng[0]) if eng
+                else alt_text.t("remote.not_engine_repo")))
     if eng:
         return out
     verdict, why = anonymous(url)
     out.append(("anonymous", {"public": "no", "private": "ok", "unknown": "unsure"}[verdict],
-                ("這個 repo 是公開的（%s）：改成 private 再設，或換一個 private 的" % why) if verdict == "public" else why))
+                (alt_text.t("remote.repo_public", why=why)) if verdict == "public" else why))
     remember(url, verdict, why)
     if verdict == "public":
         return out
     files, problem = tree_of(url)
     if files is None:
-        out.append(("content", "no", "用這台的帳號%s：網址打錯，或這個帳號還沒有權限" % problem))
+        out.append(("content", "no", alt_text.t("remote.no_access", problem=problem)))
         return out
     if any(ENGINE_TREE.match(f) for f in files):
-        out.append(("content", "no", "裡面是一份引擎（有 altention/sync.py）：資料不能放進引擎的 repo"))
+        out.append(("content", "no", alt_text.t("remote.holds_engine")))
     elif not files:
-        out.append(("content", "ok", "是空的"))
+        out.append(("content", "ok", alt_text.t("remote.empty")))
     elif name in KINDS:
-        pattern, words = KINDS[name]
-        out.append(("content", "ok", "已經有%s的資料" % label(name)) if any(pattern.search(f) for f in files) else
-                   ("content", "no", "不是空的，也看不出是%s的資料（沒有 %s）：免得推進別的 repo，換一個空的" % (label(name), words)))
+        pattern, words = KINDS[name][0], alt_text.t(KINDS[name][1])
+        out.append(("content", "ok", alt_text.t("remote.has_data", label=label(name))) if any(pattern.search(f) for f in files) else
+                   ("content", "no", alt_text.t("remote.not_this_kind", label=label(name), words=words)))
     else:
-        out.append(("content", "unsure", "不是空的（沒說要放哪一樣，沒有核對內容）"))
+        out.append(("content", "unsure", alt_text.t("remote.not_empty_unchecked")))
     if out[-1][1] == "no":
         return out
     r = run(["git", "ls-remote", "--", url], env=cron_env(), timeout=60)
-    out.append(("cron", "ok", "排程的環境也連得到") if r.returncode == 0 else
-               ("cron", "no", "排程（cron）的環境下連不上：金鑰可能有密碼、只存在 ssh-agent 裡，或用的是只在終端機裡有的登入"
-                "（%s）。HTTPS 的話跑一次 gh auth setup-git；SSH 的話用沒有密碼的金鑰"
-                % said(r)))
+    out.append(("cron", "ok", alt_text.t("remote.cron_ok")) if r.returncode == 0 else
+               ("cron", "no", alt_text.t("remote.cron_unreachable", said=said(r))))
     return out
 
 
@@ -388,18 +395,18 @@ def pre_push(remote, url):
     """0: let the push go; STOP: stopped (anyone can read it, or it is the engine's repo)."""
     eng = [u for u in engine_urls() if same_repo(u, url)]
     if eng:  # the hook lives only in the data repos: one of them pointed at the engine's repo
-        say = "沒有推：%s（%s）是引擎的 repo，引擎是公開的" % (remote, url)
-        print("altention：" + say, file=sys.stderr)
-        alert("engine-url", "%s：%s" % (pushing_repo(), say))
+        say = alt_text.t("remote.push_stopped_engine", remote=remote, url=url)
+        print("altention：" + say, file=sys.stderr)  # i18n: keep (altention/sync.py strips this prefix off the hook's stderr)
+        alert("engine-url", alt_text.t("remote.alert_line", repo=pushing_repo(), say=say))
         return STOP
     kept = recent(url)
     verdict, why = kept if kept else anonymous(url)
     if not kept:
         remember(url, verdict, why)
     if verdict == "public":
-        say = "沒有推：%s（%s）沒有帳號也讀得到，是公開的 repo。改成 private 之後就會照常推" % (remote, url)
-        print("altention：" + say, file=sys.stderr)
-        alert("public", "%s：%s" % (pushing_repo(), say))
+        say = alt_text.t("remote.push_stopped_public", remote=remote, url=url)
+        print("altention：" + say, file=sys.stderr)  # i18n: keep (altention/sync.py strips this prefix off the hook's stderr)
+        alert("public", alt_text.t("remote.alert_line", repo=pushing_repo(), say=say))
         return STOP
     return 0
 
@@ -492,7 +499,7 @@ def hook_text():
             "  elif [ -f \"$d/gitdir\" ]; then d=$(dirname \"$(cat \"$d/gitdir\")\")\n"
             "  fi\n"
             "  mkdir -p \"$a\" 2>/dev/null && printf '%%s\\tremote\\thook-broken\\t%%s\\n' \"$(date +%%Y-%%m-%%dT%%H:%%M:%%S%%z)\" \\\n"
-            "    \"${d:-$(pwd)}：pre-push 沒有檢查就放行（$1）\" >> \"$a/alerts\" 2>/dev/null\n"
+            "    \"${d:-$(pwd)}：pre-push 沒有檢查就放行（$1）\" >> \"$a/alerts\" 2>/dev/null\n"  # i18n: keep (manager on 3i, 2B: put_hook knows the hook by its exact text, so words in the installation's language would rewrite every repo's hook on a language change; the kind hook-broken already says what happened)
             "  exit 0\n"
             "}\n"
             "[ -f \"$r\" ] || told \"$r is gone\"\n"
@@ -516,24 +523,23 @@ def put_hook(path):
     every push of every repo, the engine's own among them; or the repo's own, such as husky's) get nothing."""
     hp = hook_path(path)
     if os.path.realpath(os.path.dirname(hp)) != own_hooks(path):
-        return False, ("%s 的 hook 來自 core.hooksPath（%s），沒有放進去：推送前不會檢查是不是公開的"
-                       % (path, os.path.dirname(hp)))
+        return False, (alt_text.t("remote.hook_elsewhere", path=path, hooks=os.path.dirname(hp)))
     try:
         with open(hp, encoding="utf-8", errors="replace") as f:
             there = f.read()
     except OSError:
         there = None
     if there is not None and HOOK_MARK not in there:
-        return False, "%s 已經有別的 pre-push hook（%s），沒有動它：推送前不會檢查是不是公開的" % (path, hp)
+        return False, alt_text.t("remote.hook_other", path=path, hp=hp)
     if there == hook_text():
-        return True, "pre-push hook 已經在"
+        return True, alt_text.t("remote.hook_there")
     os.makedirs(os.path.dirname(hp), exist_ok=True)
     tmp = hp + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(hook_text())
     os.chmod(tmp, 0o755)
     os.replace(tmp, hp)
-    return True, "放好 pre-push hook"
+    return True, alt_text.t("remote.hook_put")
 
 
 def has_hook(path):
@@ -550,12 +556,12 @@ def write_setting(key, url):
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
     if not isinstance(d, dict):
-        raise ValueError("plugins.json 不是一個物件")
+        raise ValueError(alt_text.t("remote.settings_not_object"))
     node = d.setdefault("sync", {})
     node = node.setdefault("dirs", {}) if isinstance(node, dict) else None
     node = node.setdefault(key, {}) if isinstance(node, dict) else None
     if not isinstance(node, dict):
-        raise ValueError("plugins.json 的 sync.dirs.%s 不是物件" % key)
+        raise ValueError(alt_text.t("remote.dir_not_object", dir=key))
     node["remote"] = url
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -569,40 +575,40 @@ def set_remote(name, url, replace=False, say=print):
     for item, status, text in results:
         say("  %s %s" % ({"ok": "✓", "no": "✗", "unsure": "?"}[status], text))
     if not passed(results):
-        say("✗ 沒有設定%s的遠端" % label(name))
+        say(alt_text.t("remote.not_set", label=label(name)))
         return 1
     if PLUGIN_NAME.match(name) and folder_of(name) is None:
-        say("✗ 這台沒有開著的外部插件宣告「%s」這份資料（python3 ops/plugins.py show 看哪些開著）" % name[len("plugin:"):])
+        say(alt_text.t("remote.no_plugin_data", data=name[len("plugin:"):]))
         return 1
     if name != "instance":
         if not config.instance_dir():
-            say("✗ 這台還沒有實例，%s的遠端沒地方寫" % label(name))
+            say(alt_text.t("remote.no_instance", label=label(name)))
             return 1
         before = config.setting("sync.dirs.%s.remote" % key_for(name))
         if before and not same_repo(before, url) and not replace:
-            say("✗ 實例的 sync.dirs.%s.remote 已經是 %s，沒有改；要換成 %s 加 --replace" % (key_for(name), before, url))
+            say(alt_text.t("remote.setting_differs", dir=key_for(name), before=before, url=url))
             return 1
         if before != url:
             write_setting(key_for(name), url)
-            say("✓ 寫進實例 plugins.json 的 sync.dirs.%s.remote" % key_for(name))
+            say(alt_text.t("remote.setting_written", dir=key_for(name)))
     path = folder_of(name)
     if PLUGIN_NAME.match(name) and path and not own_repo(path):  # C-61 E4: the plugin made a folder, not a repo
         os.makedirs(path, mode=0o700, exist_ok=True)
         os.chmod(path, 0o700)
         r = git(path, "init", "-q", "-b", "main", timeout=20)
         if r.returncode != 0:
-            say("✗ %s 建不成 git repo：%s" % (path, said(r)))
+            say(alt_text.t("remote.init_failed", path=path, said=said(r)))
             return 1
-        say("✓ %s 建成 git repo（700），同步會從下一輪開始 commit 和推送" % path)
+        say(alt_text.t("remote.init_done", path=path))
     if not is_repo(path):
-        say("· %s 還不是 git repo：%s" % (path, "安裝那一樣時會照設定接上" if name != "instance" else "先建實例"))
+        say(alt_text.t("remote.not_repo_yet", path=path, next=alt_text.t("remote.attached_on_install") if name != "instance" else alt_text.t("remote.make_instance_first")))
         return 0 if name != "instance" else 1
     from altention import sync
     try:
         with sync.locked(sync.Repo(path)):
             now = origin(path)
             if now and not same_repo(now, url) and not replace:
-                say("✗ %s 的 origin 已經是 %s，沒有改；要換成 %s 加 --replace" % (path, now, url))
+                say(alt_text.t("remote.origin_differs", path=path, now=now, url=url))
                 return 1
             if not now:
                 git(path, "remote", "add", "origin", url, timeout=20)
@@ -611,17 +617,17 @@ def set_remote(name, url, replace=False, say=print):
             ok, text = put_hook(path)
             say(("✓ " if ok else "⚠ ") + text)
             if git(path, "rev-parse", "-q", "--verify", "HEAD", timeout=20).returncode != 0:
-                say("· 還沒有任何 commit，之後的同步會推")
+                say(alt_text.t("remote.no_commit"))
                 return 0
             branch = git(path, "symbolic-ref", "--short", "HEAD", timeout=20).stdout.strip() or "main"
             r = git(path, "push", "-q", "-u", "origin", "HEAD:%s" % branch, timeout=600)
             if r.returncode != 0:
-                say("✗ 第一次推送失敗：%s" % said(r))
+                say(alt_text.t("remote.first_push_failed", said=said(r)))
                 return 1
             git(path, "branch", "--set-upstream-to=origin/%s" % branch, branch, timeout=20)
-            say("✓ 推上去了（%s → %s）" % (branch, url))
+            say(alt_text.t("remote.pushed", branch=branch, url=url))
     except sync.Busy as e:
-        say("✗ %s（別的同步還在跑），稍後再試" % e)
+        say(alt_text.t("remote.sync_busy", e=e))
         return 1
     return 0
 
@@ -637,30 +643,29 @@ def attach(name, url=None, path=None):
     The pre-push hook is put in whenever the repo has an origin. No lock taken: a plugin may hold its own."""
     path = path or folder_of(name)
     if not is_repo(path):
-        return "none", "%s 還不是 git repo" % path
+        return "none", alt_text.t("remote.not_repo", path=path)
     if url is None:
         url = (config.setting("sync.dirs.%s.remote" % key_for(name)) or "") if key_for(name) else ""
     now = origin(path)
     if not url and not now:
-        return "none", "%s 沒有設定遠端：只在這台" % path
+        return "none", alt_text.t("remote.no_remote", path=path)
     if url and now and not same_repo(now, url):
-        text = "%s 的 origin 是 %s，跟設定的 sync.dirs.%s.remote（%s）不一樣，沒有改；要換成設定的那個：python3 ops/remote.py " \
-               "set %s %s --replace" % (path, now, key_for(name), url, name, url)
+        text = alt_text.t("remote.origin_not_setting", path=path, now=now, dir=key_for(name), url=url, name=name)
         alert("origin-differs", text)
         return "differs", text
     what = "same"
     if url and not now:
         results = check(url, name)
         if not passed(results):
-            text = "%s 沒有接上設定的遠端 %s：%s" % (path, url, "；".join(t for _i, st, t in results if st == "no"))
+            text = alt_text.t("remote.attach_refused", path=path, url=url, why=alt_text.t("text.clause_sep").join(t for _i, st, t in results if st == "no"))
             alert("attach-refused", text)
             return "refused", text
         r = git(path, "remote", "add", "origin", url, timeout=20)
         if r.returncode != 0:
-            return "refused", "%s 加不上 origin：%s" % (path, said(r))
+            return "refused", alt_text.t("remote.origin_add_failed", path=path, said=said(r))
         what = "set"
     ok, hook = put_hook(path)
-    return what, ("接上 %s；" % url if what == "set" else "") + hook
+    return what, (alt_text.t("remote.attached", url=url) if what == "set" else "") + hook
 
 
 def clone(name, url, path):
@@ -669,20 +674,20 @@ def clone(name, url, path):
     refused: nothing cloned, written to the alerts. No lock taken (attach)."""
     results = check(url, name)
     if not passed(results):
-        text = "%s 沒有從設定的遠端 %s clone：%s" % (path, url, "；".join(t for _i, st, t in results if st == "no"))
+        text = alt_text.t("remote.clone_refused", path=path, url=url, why=alt_text.t("text.clause_sep").join(t for _i, st, t in results if st == "no"))
         alert("clone-refused", text)
         return False, text
     r = run(["git", "clone", "-q", "--", url, path], timeout=1800)
     if r.returncode != 0:
-        return False, "%s 沒有從 %s clone 回來：%s" % (path, url, said(r))
+        return False, alt_text.t("remote.clone_failed", path=path, url=url, said=said(r))
     branch, have = checkout_backup(path)
     if branch and branch != "main" and name in ON_MAIN:
-        return True, "從 %s clone 回來（遠端原本的分支是 %s，之後推到 main）" % (url, branch)
+        return True, alt_text.t("remote.cloned_other_branch", url=url, branch=branch)
     if branch:
-        return True, "從 %s clone 回來（%s）" % (url, branch)
+        return True, alt_text.t("remote.cloned", url=url, branch=branch)
     if have:
-        return True, "從 %s clone 了，但認不出哪個分支是備份（有 %s，沒有 main）：沒有 checkout，遠端的分支沒動" % (url, "、".join(have))
-    return True, "從 %s clone 了，但裡面沒有內容（空的 repo）" % url
+        return True, alt_text.t("remote.cloned_no_branch", url=url, branches=alt_text.items(have))
+    return True, alt_text.t("remote.cloned_empty", url=url)
 def checkout_backup(path):
     """(the branch a fresh clone is on with the backup's commits, or None; the remote's branches). A remote whose
     HEAD names a branch it does not have (a bare repo made by `git init --bare` says master; the data is on main:
@@ -755,25 +760,25 @@ def show(rows):
     for row in rows:
         name_ = label(row["name"])
         if row.get("error"):
-            print("%s：讀不出來（%s）" % (name_, row["error"]))
+            print(alt_text.t("remote.status_error", name=name_, error=row["error"]))
             continue
         if not row["repo"]:
-            print("%s：%s 還不是 git repo%s" % (name_, row["folder"], "（設定的遠端：%s）" % row["setting"] if row.get("setting") else ""))
+            print(alt_text.t("remote.status_not_repo", name=name_, folder=row["folder"], setting=alt_text.t("remote.status_setting", setting=row["setting"]) if row.get("setting") else ""))
             continue
         if not row["origin"]:
-            print("%s：%s 沒有遠端：只在這台，電腦壞了救不回來" % (name_, row["folder"]))
+            print(alt_text.t("remote.status_no_remote", name=name_, folder=row["folder"]))
             continue
-        bits = ["遠端 %s" % row["origin"], "hook %s" % ("在" if row["hook"] else "不在")]
+        bits = [alt_text.t("remote.status_origin", origin=row["origin"]), "hook %s" % (alt_text.t("remote.status_hook_in") if row["hook"] else alt_text.t("remote.status_hook_out"))]
         if row["ahead"] is not None:
-            bits.append("%d 個 commit 還沒推" % row["ahead"])
+            bits.append(alt_text.t("remote.status_ahead", ahead=row["ahead"]))
         if row["last_push"]:
-            bits.append("上次推送 %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(row["last_push"])))
+            bits.append(alt_text.t("remote.status_last_push", at=time.strftime("%Y-%m-%d %H:%M", time.localtime(row["last_push"]))))
         if other_branches(row):
-            bits.append("遠端原本的分支是 %s，之後推到 main" % "、".join(other_branches(row)))
+            bits.append(alt_text.t("remote.status_other_branches", branches=alt_text.items(other_branches(row))))
         if row["check"]:
-            bits.append({"public": "⚠ 公開的", "private": "private", "unknown": "沒辦法確認是不是公開的"}.get(
+            bits.append({"public": alt_text.t("remote.status_public"), "private": "private", "unknown": alt_text.t("remote.status_unknown")}.get(
                 row["check"].get("verdict"), "?"))
-        print("%s：%s" % (name_, "；".join(bits)))
+        print(alt_text.t("remote.status_line", name=name_, bits=alt_text.t("text.clause_sep").join(bits)))
 
 
 def main(argv):
@@ -789,7 +794,7 @@ def main(argv):
     if len(argv) >= 2 and argv[0] == "check":
         name = argv[argv.index("--for") + 1] if "--for" in argv[:-1] else None
         if name is not None and not known(name):
-            print("不認得 %s（可以是 %s，或 plugin:<插件>/<資料名>）" % (name, "、".join(NAMES)))
+            print(alt_text.t("remote.unknown_name", name=name, names=alt_text.items(NAMES)))
             return 2
         results = check(argv[1], name)
         for _item, s, text in results:
@@ -807,7 +812,7 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "hook" and known(argv[1]):
         path = folder_of(argv[1])
         if not is_repo(path):
-            print("%s 不是 git repo" % path)
+            print(alt_text.t("remote.not_a_repo", path=path))
             return 1
         ok, text = put_hook(path)
         print(text)

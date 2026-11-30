@@ -234,7 +234,8 @@ class Named(unittest.TestCase):
         ("bot/archive.py", 'rec = {"pane": st.get("pane"), "pane_session": st.get("pane_session"), "home": st.get("home")',
          {"archived": {"pane": None, "pane_session": None, "home": {"session": N}}}),
         ("bot/archive.py", 'pane=pane, pane_session=rec.get("pane_session"), home=rec.get("home"))', {"pane": {"id": "%1"}, "pane_session": N}),
-        ("bot/archive.py", '"session": rec.get("pane_session") or tmuxio.safe_session(ch.name)}', {"home": {"session": N}}),
+        ("bot/archive.py", '"session": place.get("session") or rec.get("pane_session") or tmuxio.safe_session(ch.name)}',
+         {"home": {"session": N}}),  # (C-164 D6: the record's session first)
     )
 
     def test_each_writer_is_still_there_and_what_it_writes_is_found(self):

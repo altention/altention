@@ -1,0 +1,23 @@
+{
+ "catalog.github_status": "GitHub answered {status}",
+ "catalog.github_unreadable": "GitHub's answer could not be read",
+ "catalog.github_not_list": "GitHub's answer is not a list",
+ "catalog.raw_status": "raw.githubusercontent.com answered {status}",
+ "catalog.json_unreadable": "{tag}'s plugin.json cannot be read: {error}",
+ "catalog.wrong_name": "{tag}'s plugin.json has the name {got!r}, not {name!r}",
+ "catalog.limited": "GitHub is rate limiting; the official plugin list is looked at again after {at}",
+ "catalog.unreached": "Cannot reach GitHub; the official plugin list from last time is used ({e})",
+ "catalog.same": "The official plugin list has not changed",
+ "catalog.look_failed": "The official plugin list could not be looked at ({name}: {error}); the one from last time is used",
+ "catalog.newer_engine": "{tag} needs a newer engine (its plugin.json is written the way v0.6.0 and later read); update the engine first",
+ "catalog.not_there": "{tag} has no plugin.json (or it is too big)",
+ "catalog.count.one": "Official plugin list: {n} plugin{partial}",
+ "catalog.count.other": "Official plugin list: {n} plugins{partial}",
+ "catalog.partial": " (out of time; the rest next round)",
+ "catalog.news": "🧩 New in the official plugin list: {plugins}. To install one, tell Claude in #setup: {how}.",
+ "catalog.news_sep": "; ",
+ "catalog.news_item": "{title} ({name})",
+ "catalog.news_item_pitch": "{title} ({name}): {pitch}",
+ "catalog.news_how_one": "\"install {name}\"",
+ "catalog.news_how_many": "\"install\" and the name in brackets"
+}

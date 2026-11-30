@@ -1,0 +1,14 @@
+{
+ "terminal.no_shell_why": "在 tmux `{session}` 開不了 shell（{why}）",
+ "terminal.no_shell": "在 tmux `{session}` 開不了 shell",
+ "terminal.rerun": "🔁 再跑一次",
+ "terminal.screen": "📺 畫面",
+ "terminal.error": "出錯了：{error}",
+ "terminal.running": "\n-# ⏳ 執行中",
+ "terminal.finished": "\n-# {mark} 結束碼 {code} · {secs:.0f} 秒",
+ "terminal.running_for": "\n-# ⏳ 執行中 {secs:.0f} 秒",
+ "terminal.full_output": "完整輸出：",
+ "terminal.owner_only": "只有擁有者能用。",
+ "terminal.no_shell_open": "（沒有開著的 shell）",
+ "terminal.command_gone": "找不到這個指令了。"
+}

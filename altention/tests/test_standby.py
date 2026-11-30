@@ -46,9 +46,27 @@ class Names(Rig):
     def test_the_bots_own_names(self):
         """#code-review-2 on 3a4e6b1: #bot-lease and the system category named as the bot reads them."""
         _sys.path.insert(0, os.path.join(ENGINE, "dcbot"))
-        from bot import config as bot_config
-        with mock.patch.object(bot_config, "LEASE_CHANNEL", "lease-x"), mock.patch.object(bot_config, "SYSTEM_CATEGORY", "sys-x"):
-            self.assertEqual(standby.bot_channel_names(), ("lease-x", "sys-x"))
+        from bot import categories, config as bot_config
+        with mock.patch.object(bot_config, "LEASE_CHANNEL", "lease-x"), mock.patch.object(categories, "said", lambda kind: "sys-x"):
+            self.assertEqual(standby.bot_channel_names(), ("lease-x", ["sys-x", "系統"]))
+
+    def test_the_lease_channel_goes_in_the_kept_system_category(self):
+        """v0.8.0 C-117 4c (manager 11-23): the id the bot kept first, then a name; another language's name is not it."""
+        sent = []
+
+        def discord(method, path, body=None, token=None):
+            sent.append((method, body))
+            if path.endswith("/channels") and method == "GET":
+                return [{"id": "5", "type": 4, "name": "System"}, {"id": "6", "type": 4, "name": "我的"},
+                        {"id": "7", "type": 4, "name": "系統"}]
+            return {"id": "1"}
+
+        for kept, parent in ((6, "6"), (None, "7")):
+            sent.clear()
+            with mock.patch.object(standby, "discord", discord), mock.patch.object(standby, "read_secret", lambda *a: "9"), \
+                    mock.patch.object(standby, "system_id", lambda kept=kept: kept):
+                self.assertTrue(standby.make_lease_channel("t"))
+            self.assertEqual(sent[-1][1]["parent_id"], parent)
 
 
 class Lock(Rig):

@@ -36,7 +36,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from bot import config, lease, remote  # noqa: E402
+from bot import config, lease, remote, wordscore  # noqa: E402
 
 API = "https://discord.com/api/v10"
 START, WAIT = 0, 10
@@ -140,19 +140,19 @@ def ssh_veto(primary):
     # (etime, [[dd-]hh:]mm:ss, on Linux and macOS alike: macOS's ps has no etimes)
     code, out = ssh(primary, cmd)
     if code != 0:
-        return False, "ssh 不通"
+        return False, wordscore.t("dclease.ssh_down")
     if out.strip() == "NOSTATE":  # (reached, but not where its bot keeps its state: not "ssh down", said apart)
-        return False, "ssh 通，但沒查到（%s/dcbot/state 不在）" % engine
+        return False, wordscore.t("dclease.ssh_no_state", engine=engine)
     try:
         words = out.split()
         beat, up = int(words[0]), elapsed(words[1] if len(words) > 1 else "0")
     except (ValueError, IndexError):
-        return False, "ssh 通，讀不到心跳"
+        return False, wordscore.t("dclease.ssh_no_heartbeat")
     if beat < 120 and up > 120:
-        return True, "ssh 通，心跳 %d 秒前" % beat
+        return True, wordscore.t("dclease.ssh_heartbeat", secs=beat)
     if beat < 120:
-        return False, "ssh 通，但機器人一直重啟（程序才跑 %d 秒）" % up
-    return False, "ssh 通，心跳 %d 秒前" % beat
+        return False, wordscore.t("dclease.ssh_restarting", secs=up)
+    return False, wordscore.t("dclease.ssh_heartbeat", secs=beat)
 
 
 def elapsed(text):
@@ -224,14 +224,16 @@ def plain(e):
     """The reason of an error in plain words, for #audit (#release 11-08: no error names)."""
     if isinstance(e, urllib.error.HTTPError):
         if e.code == 404 and discord_code(e) == 10008:  # Unknown Message: its own message, gone between two calls
-            return "這台自己的那則訊息不在了"
-        return {401: "機器人的 token 不對", 403: "沒有權限", 404: "頻道不在", 429: "Discord 限速"}.get(
-            e.code, "Discord 那邊出問題" if e.code >= 500 else "Discord 回了錯誤（%d）" % e.code)
+            return wordscore.t("dclease.own_message_gone")
+        known = {401: "dclease.bad_token", 403: "dclease.no_permission", 404: "dclease.no_channel", 429: "dclease.rate_limited"}
+        if e.code in known:
+            return wordscore.t(known[e.code])
+        return wordscore.t("dclease.discord_down") if e.code >= 500 else wordscore.t("dclease.discord_error", code=e.code)
     if isinstance(e, Budget):
-        return "超過時間"
+        return wordscore.t("dclease.timed_out")
     if isinstance(e, (urllib.error.URLError, OSError, TimeoutError)):
-        return "網路連不上"
-    return "程式出錯（%s）" % e.__class__.__name__
+        return wordscore.t("dclease.network")
+    return wordscore.t("dclease.program_error", name=e.__class__.__name__)
 
 
 def note(kind, why):
@@ -310,7 +312,7 @@ def gate(d=None, sleep=time.sleep, veto=ssh_veto, fence_=fence, crashing=False, 
         d = d or Discord()
         if d.channel is None:  # no #bot-lease: the primary runs as without a standby, a standby never starts
             if role == "primary":
-                note("setup", "頻道不在")
+                note("setup", wordscore.t("dclease.no_channel"))
                 return START
             return WAIT
         pairs = d.entries()
@@ -606,7 +608,7 @@ def said_trouble(line):
     if line == last:
         return
     save(WATCH + ".trouble", line)
-    print("dclease watch: %s" % (line or "沒有問題了"))
+    print("dclease watch: %s" % (line or wordscore.t("dclease.no_trouble")))
 
 
 def bot_here_running():
@@ -717,7 +719,7 @@ def main(argv):
             return gate(crashing="--crashing" in argv[1:])
         finally:
             signal.alarm(0)
-    print("dclease：不認得 %s（-h 看說明）" % " ".join(argv))
+    print(wordscore.t("dclease.unknown_args", args=" ".join(argv)))
     return 2
 
 

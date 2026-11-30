@@ -266,7 +266,7 @@ class TheSwitch(unittest.TestCase):
                 mock.patch.object(config, "settings", lambda: settings), \
                 mock.patch.object(collect, "read_limits", lambda zone=None: called.append(zone) or (read or (
                     [["Current session", 5, "7pm"], ["Current week (all models)", 9, "Oct 18, 9pm"]], None))), \
-                mock.patch.object(collect, "post", lambda board, text, file=None: posted.__setitem__(board, text) or 0), \
+                mock.patch.object(collect, "post", lambda board, text, file=None, bid=None: posted.__setitem__(board, text) or 0), \
                 mock.patch.object(collect, "chart", lambda *a: self.charted.append(collect.PLAN)), \
                 mock.patch.object(collect, "SAMPLES", os.path.join(tmp, "samples.jsonl")), \
                 mock.patch.object(collect.time, "sleep", lambda s: None), \
@@ -480,11 +480,14 @@ class AFreshInstance(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, json.dumps({"daily": [{"date": today, "agent": "claude", "cost": 3.5,
                                                                                "tokens": 120000}], "projects": []}), "")
         if argv[0].endswith(os.path.join("bin", "altention")) and argv[1:3] == ["dc", "post"]:
-            self.posted.append((argv[3], argv[5], argv[-1]))  # channel, board, text
+            assert argv[4] == "--board" and argv[6] == "--title", argv  # (i18n 2b: by its id, its title with it)
+            self.ids.append((argv[5], argv[7]))
+            self.posted.append((argv[3], argv[7], argv[-1]))  # channel, board (its title), text
             return subprocess.CompletedProcess(argv, self.post_rc, "", "")
         raise AssertionError("unexpected command: %r" % (argv,))
 
     def round(self):
+        self.ids = []
         err = io.StringIO()
         with mock.patch.object(collect.subprocess, "run", self.run_), mock.patch.object(collect.time, "sleep", lambda s: None), \
                 mock.patch("sys.stderr", err):
@@ -507,6 +510,15 @@ class AFreshInstance(unittest.TestCase):
         except OSError:
             return []
 
+    def test_the_chart_goes_by_its_id_and_a_board_without_one_by_its_name(self):
+        """i18n 2b: the chart (the one with a file) as CHART_ID with its title; post() without an id: as before."""
+        seen = []
+        with mock.patch.object(collect.subprocess, "run", lambda argv, **kw: seen.append(argv) or mock.Mock(returncode=0)):
+            collect.post("圖表", "the chart", "/p/chart.png")
+            collect.post("x", "a board")
+        self.assertEqual(seen[0][4:10], ["--board", "chart", "--title", "圖表", "--file", "/p/chart.png"])
+        self.assertEqual(seen[1][4:], ["--board", "x", "a board"])
+
     def test_no_limits_read_before_setup_is_done(self):
         """C-48: nothing spends the subscription until #setup is done; the board says why."""
         asked = []
@@ -516,6 +528,8 @@ class AFreshInstance(unittest.TestCase):
         self.assertEqual(asked, [])
         limits = [t for _, b, t in self.posted if b == "訂閱額度"]
         self.assertTrue(limits and "設定還沒做完" in limits[0], self.posted)
+        self.assertEqual(self.ids[:5], [("limits", "訂閱額度"), ("account", "這個帳號"), ("daily", "每天"),
+                                        ("projects", "專案"), ("weekly", "每週")], "each board by its own id")
         self.settings({"usage": {"channel": "42", "subscription_limits": True}, "setup": {"done": True}})
         with mock.patch.object(collect, "read_limits", lambda zone=None: asked.append(1) or ([], "x")):
             self.round()

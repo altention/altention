@@ -6,7 +6,7 @@
   python3 ops/doctor.py --fix            # the same, with how to fix each problem under it
   python3 ops/doctor.py --json           # the records below, as a JSON list (for programs and the install guide)
 
-Every check makes one record: {"id", "machine", "status", "msg", "fix"} and, for some, "value".
+Every check makes one record: {"id", "machine", "status", "msg", "fix"} and, for some, "value" (core.alerts also "latest", when its newest alert was noted: i18n 2b).
 - id: a stable name, `<area>.<check>` (core.global-guide, chatlog.last-sync, dcbot.heartbeat).
 - machine: its name in the list; null for a check about all of them together (progress.single, core.privacy-scan).
 - status: "ok"; "fail" (a problem: listed, exit status 1); "warn" (shown, not a problem); "off" (turned off on
@@ -19,6 +19,7 @@ about versions agreeing or about SSH is checked.
 """
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -26,7 +27,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from common import INSTALL_CRON, START_CRON, engine_raw, inventory, local_head_status, run_on
+import common  # noqa: E402  (INSTALL_CRON, START_CRON: looked up when said, in the language of the moment)
+from common import engine_raw, inventory, local_head_status, run_on
 
 ENGINE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ENGINE_DIR)
@@ -57,6 +59,11 @@ elif os.path.isfile(os.path.join(ch, "altention", "config.py")):  # unpacked fro
     o["code"] = "archive"
 else:
     o["code"] = None
+try:  # v0.8.0 C-117 4a: the languages this engine knows (an older engine: none said, None)
+    from altention import text as _lt
+    o["languages"] = list(_lt.LANGUAGES)
+except Exception:
+    o["languages"] = None
 cron = sh("crontab -l 2>/dev/null").splitlines()
 o["crontab_missing"] = __import__("shutil").which("crontab") is None  # then nothing can write a schedule or a hook
 o["uptime"] = None  # seconds since this machine booted, when it can be read (doctor: did it sleep?)
@@ -639,7 +646,7 @@ def fmt_age(d):
     if d is None:
         return "—"
     m = int(d.total_seconds() // 60)
-    return "%d 分鐘前" % m if m < 120 else "%d 小時前" % (m // 60)
+    return alt_text.tn("doctor.mins_ago", int(m)) if m < 120 else alt_text.tn("doctor.hours_ago", int(m // 60))
 
 
 def record(check_id, machine, status, msg, fix="", value=None):
@@ -669,22 +676,20 @@ def bot_permissions(name, st):
     no record."""
     if not isinstance(st, dict) or not isinstance(st.get("bits"), int) or isinstance(st.get("bits"), bool):
         return []
-    grant, revert = st.get("grant_url") or "（連結：機器人上線後會記）", st.get("revert_url") or "（連結：機器人上線後會記）"
+    grant, revert = st.get("grant_url") or alt_text.t("doctor.link_later"), st.get("revert_url") or alt_text.t("doctor.link_later")
     out = []
     gone = [m for m in st.get("missing") or [] if isinstance(m, str)]
     if gone and not st.get("admin"):
         out.append(record("dcbot.permissions-missing", name, "warn",
-                          "機器人少了 %d 項它的功能要用的權限：%s；用到的功能會失敗" % (len(gone), "、".join(gone)),
-                          "打開這個連結按「授權」（伺服器已選好，畫面寫「新增至伺服器」，不是重裝）：%s；"
-                          "或伺服器設定 → 身分組 → 機器人的身分組把它們打開" % grant, len(gone)))
+                          alt_text.tn("doctor.perms_missing", len(gone), perms=alt_text.t("text.items_sep").join(gone)),
+                          alt_text.t("doctor.perms_grant", grant=grant), len(gone)))
     if st.get("admin"):
         out.append(record("dcbot.administrator", name, "ok",
-                          "機器人有「管理員」權限（要收回：用 %s 再授權一次，只會回到原本的 14 項；或在身分組關掉「管理者」）" % revert))
+                          alt_text.t("doctor.admin_on", revert=revert)))
     else:
         out.append(record("dcbot.administrator", name, "warn",
-                          "機器人沒有「管理員」權限：之後的功能（例如社群伺服器設定）需要它；不給也照常能用，現在的功能都只用原本的 14 項",
-                          "要給的話打開這個連結按「授權」（伺服器已選好，畫面寫「新增至伺服器」，不是重裝，機器人不會被踢掉；伺服器開了"
-                          "管理員兩步驟驗證的話帳號要先開）：%s；或伺服器設定 → 身分組 → 機器人的身分組打開「管理者」。不想給就不用理這一行" % grant))
+                          alt_text.t("doctor.admin_off"),
+                          alt_text.t("doctor.admin_grant", grant=grant)))
     return out
 
 
@@ -700,39 +705,32 @@ def bot_notes(name, o):
         recent = days is not None and -REPORT_AHEAD / 1440.0 <= days < 7
         odd = bool(o.get("turn_ends_late")) and not recent and (at is None or days is None or days < 0)
         out.append(record("dcbot.turn-ends-late", name, "warn" if recent or odd else "ok",
-                          ("機器人有 %s 輪的結束等到期限都沒等到那一輪回覆寫進對話紀錄（最近一次 %s，從 %s 算起）：那幾輪的頁尾 context 可能是"
-                           "上一輪的或沒有，回覆本身照貼" % (late.get("count", "?"), stamp(at), stamp(_time(late.get("since")))) if recent else
-                           "dcbot/state/turn-ends-late.json 讀不懂（不是機器人寫的樣子，或時間在未來）：不知道有沒有結束得比紀錄早的一輪")
+                          (alt_text.tn("doctor.turn_ends_late", late.get("count", "?"), last=stamp(at), since=stamp(_time(late.get("since")))) if recent else
+                           alt_text.t("doctor.turn_ends_odd"))
                           if recent or odd else "",
-                          "看 %s 上 dcbot/state/supervisor.out 裡「bridge: a turn's end was handled without its reply's row」那一行前後；"
-                          "常常出現就是 Claude Code 寫紀錄比 hook 慢得多了，調接頭 hooks.py 的 END_HOLD_SECS" % name if recent else
-                          "看 %s 上的 dcbot/state/turn-ends-late.json：不是機器人寫的樣子就刪掉它" % name,
+                          alt_text.t("doctor.turn_ends_fix", name=name) if recent else
+                          alt_text.t("doctor.turn_ends_odd_fix", name=name),
                           late.get("count") if recent and isinstance(late.get("count"), int) else None))
     if "channels_unreachable" in o:  # shown, not told: maybe in use, never "may be closed"
         rows, odd = listed(o.get("channels_unreachable"))
         out.append(record("dcbot.channels-unreachable", name, "warn" if rows or odd else "ok",
-                          ("Discord 一直拿不到 %d 個頻道，但機器人還留著它們的狀態（可能是 Discord 連不上時正在用的頻道，也可能是機器人不在時被刪的）："
-                           "%s。它們的事件沒有地方貼" % (len(rows), "；".join(
-                               "%s（從 %s，丟了 %s 個事件）" % (g.get("channel", "?"), stamp(_time(g.get("since"))), g.get("events", "?"))
+                          (alt_text.tn("doctor.unreachable", len(rows), rows=alt_text.t("text.clause_sep").join(
+                               alt_text.t("doctor.unreachable_row", channel=g.get("channel", "?"), since=stamp(_time(g.get("since"))), events=g.get("events", "?"))
                                for g in rows[:5])) if rows else
-                           "dcbot/state/channels-unreachable.json 讀不懂（不是機器人寫的樣子）") if rows or odd else "",
-                          "先看 Discord 上那些頻道還在不在：在的話等連線恢復（或重啟機器人）；真的刪了，它們在 %s 上的對話要不要關由你決定"
-                          "（機器人不會自己關）" % name if rows else "看 %s 上的 dcbot/state/channels-unreachable.json" % name, len(rows)))
+                           alt_text.t("doctor.unreachable_odd")) if rows or odd else "",
+                          alt_text.t("doctor.unreachable_fix", name=name) if rows else alt_text.t("doctor.unreachable_odd_fix", name=name), len(rows)))
     if "panes_parked" in o:  # shown, not told: wants the owner's eye at the terminal
         rows, odd = listed(o.get("panes_parked"))
         unanswered = [g for g in rows if g.get("unanswered")]
         out.append(record("dcbot.panes-parked", name, "warn" if rows or odd else "ok",
-                          ("有 %d 個頻道的窗格，對話被搬到背景了（終端機按了 ←）：%s。頻道還跟著那個對話，但打進窗格的字要看窗格現在顯示什麼%s"
-                           % (len(rows), "；".join("%s（從 %s）" % (g.get("channel", "?"), stamp(_time(g.get("since")))) for g in rows[:5]),
-                              "；其中 %d 個最近一則訊息打進去後沒有回音（%s）" % (len(unanswered), "、".join(
+                          (alt_text.tn("doctor.parked", len(rows), rows=alt_text.t("text.clause_sep").join(alt_text.t("doctor.parked_row", channel=g.get("channel", "?"), since=stamp(_time(g.get("since")))) for g in rows[:5]), unanswered=alt_text.tn("doctor.parked_unanswered", len(unanswered), channels=alt_text.t("text.items_sep").join(
                                   str(g.get("channel", "?")) for g in unanswered[:5])) if unanswered else "") if rows else
-                           "dcbot/state/panes-parked.json 讀不懂（不是機器人寫的樣子）") if rows or odd else "",
-                          "到那些窗格的終端機看：停在背景對話清單就選回原本那一列按 Enter；不想要背景的就在那個頻道 `!reset`（機器人開的視窗）"
-                          "或重新 /attach" if rows else "看 %s 上的 dcbot/state/panes-parked.json" % name, len(rows)))
+                           alt_text.t("doctor.parked_odd")) if rows or odd else "",
+                          alt_text.t("doctor.parked_fix") if rows else alt_text.t("doctor.parked_odd_fix", name=name), len(rows)))
     if "open_settings" in o:
         why = open_settings_problem(o.get("open_settings"))
-        out.append(record("dcbot.open-settings", name, "fail" if why else "ok", "機器人會因為這個安裝的設定而不開對話：%s" % why if why else "",
-                          "改實例 plugins.json 的那個鍵（模型可以拿掉，就用預設；權限模式不能拿掉，選 auto、manual 或 bypassPermissions，或到 #setup 選），在實例 repo commit、push；改好後對頻道再傳一則訊息就會開"))
+        out.append(record("dcbot.open-settings", name, "fail" if why else "ok", alt_text.t("doctor.no_conversations", why=why) if why else "",
+                          alt_text.t("doctor.no_conversations_fix")))
     return out
 
 
@@ -748,16 +746,16 @@ def open_settings_problem(found):
     if not isinstance(found, dict):
         return None
     if found.get("error"):
-        return "讀不到接頭的權限模式清單（%s），doctor 無法判斷" % found["error"]
+        return alt_text.t("doctor.modes_unreadable", error=found["error"])
     if found.get("permission_error"):
-        return "讀不到這個安裝的設定（%s）：不知道要用哪個權限模式，沒有自己設權限模式的頻道都不開" % found["permission_error"]
+        return alt_text.t("doctor.permission_unreadable", permission_error=found["permission_error"])
     valid, value, model = found.get("valid") or [], found.get("permission"), found.get("model")
     if not value:  # C-121: no mode is chosen for the owner (the bot's last resort let everything through)
-        return "plugins.json 沒有 dcbot.default_permission：機器人不會開新的對話。到 #setup 選一個"
+        return alt_text.t("doctor.no_default_permission")
     if not isinstance(value, str) or value not in valid:
-        return "plugins.json 的 dcbot.default_permission 是「%s」，不是可以用的值（可以用的：%s）" % (value, "、".join(valid))
+        return alt_text.t("doctor.bad_default_permission", value=value, valid=alt_text.t("text.items_sep").join(valid))
     if model and not isinstance(model, str):
-        return "plugins.json 的 dcbot.default_model 是「%s」，不是可以用的值（要是一個名稱，例如 opus）" % (model,)
+        return alt_text.t("doctor.bad_default_model", model=model)
     return None
 
 
@@ -770,10 +768,8 @@ def check_safely(name, m, head, instance_repo=None):
     except Exception as e:
         import traceback
         where = traceback.extract_tb(e.__traceback__)[-1]
-        return [record("core.check-error", name, "fail", "檢查出錯：%s: %s（%s:%d）；這台其他的項目這次沒有結果"
-                       % (type(e).__name__, str(e)[:160], os.path.basename(where.filename), where.lineno),
-                       "多半是那台的某個狀態檔內容不對：看 %s 上 ~/.local/state/altention/ 和 ~/.cache/chatlog/state.json；"
-                       "也可能是 doctor 自己的錯，把這一行回報出來" % name)]
+        return [record("core.check-error", name, "fail", alt_text.t("doctor.check_failed", name=type(e).__name__, error=str(e)[:160], file=os.path.basename(where.filename), lineno=int(where.lineno)),
+                       alt_text.t("doctor.check_failed_fix", name=name))]
 
 
 def _num(v):
@@ -788,8 +784,9 @@ def _time(v):
     return v if v is not None and v == v and 0 < v < 32503680000 else None
 
 
-def stamp(v, none="時間不明"):
-    """"10-09 13:24" for a time from a file, or `none` when it is not a time."""
+def stamp(v, none=None):
+    """"10-09 13:24" for a time from a file, or `none` (by default doctor.time_unknown) when it is not a time."""
+    none = alt_text.t("doctor.time_unknown") if none is None else none
     v = _time(v)
     try:
         return time.strftime("%m-%d %H:%M", time.localtime(v)) if v is not None else none
@@ -803,7 +800,7 @@ def tidy(o):
     from files on that machine (state.json, last_ok-*, alerts, sync.json…): a file hand-edited, cut short or
     written by another version must cost that field, not the check. Fields not known here pass as they are."""
     if not isinstance(o, dict):
-        raise ValueError("探測回來的不是物件")
+        raise ValueError(alt_text.t("doctor.probe_not_object"))
     odd = []
 
     def fix(d, key, good, empty=None, where=""):
@@ -842,6 +839,7 @@ def tidy(o):
                 "cron_dead"):
         fix(o, key, texts, list)
     fix(o, "skills_expected", texts)
+    fix(o, "languages", texts)
     for key in ("sync", "last_ok", "cron_logs", "update_skipped", "update_blocked", "timezone", "schedule_record", "instance_held",
                 "fallbacks", "engine_paths", "typed_as_paste", "enter_differs", "ownerless", "cron_added", "usage_failed", "planner_secretary",
                 "entry_links", "bot_permissions", "where_seen"):
@@ -962,9 +960,9 @@ def override_records(name, roles):
         items, problems = altplugin.effective_schedules(n, d, settings)
         mine = [i for i in items if i.get("source") == "instance" and not i.get("unknown")]
         if mine:
-            out.append(record("%s.schedules" % n, name, "ok", "", value="；".join(
-                "%s 關掉了" % i["name"] if i.get("enabled") is False else "%s %s" % (i["name"], json.dumps(i["when"], ensure_ascii=False))
-                for i in mine) + "（實例設定）"))
+            out.append(record("%s.schedules" % n, name, "ok", "", value=alt_text.t("text.clause_sep").join(
+                alt_text.t("doctor.schedule_off", name=i["name"]) if i.get("enabled") is False else "%s %s" % (i["name"], json.dumps(i["when"], ensure_ascii=False))
+                for i in mine) + alt_text.t("doctor.instance_set")))
     return out
 
 
@@ -1020,11 +1018,10 @@ def skills_off(name):
     return altplugin.skills_off(name) | altplugin.skills_unsure(name)
 
 
+SECRETARY_SETTING = '"planner": {"channel": "<ID>"}'  # written into doctor.secretary_fix as it is
 SLEPT_MIN = 5 * 60  # seconds suspended since boot beyond which a machine counts as having slept
 
-SECRETARY_FIX = ("在機器人那台的引擎跑 bin/altention dc post secretary --new-claude \"$(python3 planner/remind.py --secretary)\" "
-                 "\"秘書：早報、回顧和提醒\"（開 #secretary，Claude 的工作目錄是秘書的資料夾，裡面有它的 CLAUDE.md），等一下再用 "
-                 "python3 dcbot/tools/dcctl channels 查 #secretary 的 ID，寫進實例 plugins.json 的 \"planner\": {\"channel\": \"<ID>\"}")
+
 
 
 def channel_named(name, plugin_name, key):
@@ -1073,8 +1070,8 @@ def backup_records(name, o, on):
     import remote
     out = []
     if o.get("backup_error"):
-        return [record("backup.status", name, "unknown", "讀不出備份的狀態（%s）" % o["backup_error"],
-                       "在 %s 上跑 python3 ops/remote.py status 看它說什麼" % name)]
+        return [record("backup.status", name, "unknown", alt_text.t("doctor.backup_unreadable", backup_error=o["backup_error"]),
+                       alt_text.t("doctor.backup_unreadable_fix", name=name))]
     now = o.get("now") or time.time()
     loose = []
     for row in o.get("backup") or []:
@@ -1086,74 +1083,73 @@ def backup_records(name, o, on):
         rid, label, folder, setting = "backup.%s" % n, remote.label(n), row.get("folder") or "?", row.get("setting") or ""
         if theirs and not row.get("private") and not setting and not row.get("origin"):
             continue  # data the plugin does not call private, never set: not ours to ask a backup of
-        set_it = "在 %s 上跑 python3 ops/remote.py set %s %s（先檢查，沒過會說哪一項）" % (name, n, setting or "<private repo 網址>")
+        set_it = alt_text.t("doctor.remote_set_fix", name=name, n=n, url=setting or alt_text.t("doctor.private_url_placeholder"))
         if isinstance(row.get("mode"), int) and row["mode"] & 0o077:
             loose.append(folder)
 
-        def put(status, msg, fix=""):
-            out.append(record(rid, name, status, "%s：%s" % (label, msg), fix))
+        def put(status, msg, fix="", rid=rid, label=label):  # (this round's: bound here, B023)
+            out.append(record(rid, name, status, alt_text.t("doctor.labelled", label=label, msg=msg), fix))
         if row.get("error"):
-            put("unknown", "讀不出來（%s）" % row["error"], "在 %s 上跑 python3 ops/remote.py status" % name)
+            put("unknown", alt_text.t("doctor.unreadable", error=row["error"]), alt_text.t("doctor.remote_status_fix", name=name))
             continue
         if not row.get("repo"):
             if setting:
-                put("warn", "設了遠端 %s，但 %s 還不是 git repo：還沒接上" % (setting, folder),
-                    "在 %s 上跑 ./install.sh（會照設定從遠端 clone 回來）" % name)
+                put("warn", alt_text.t("doctor.remote_not_repo", setting=setting, folder=folder),
+                    alt_text.t("doctor.remote_install_fix", name=name))
             elif n == "instance" or theirs:
-                put("warn", "沒有備份：%s 不是 git repo" % folder, set_it)
+                put("warn", alt_text.t("doctor.no_backup_not_repo", folder=folder), set_it)
             continue
         origin = row.get("origin") or ""
         if not origin:
             if setting:
-                put("warn", "設了遠端 %s，但 %s 沒有接上（沒有 origin）：原因見 alerts 的 attach-refused 或 clone-refused" % (setting, folder), set_it)
+                put("warn", alt_text.t("doctor.remote_not_attached", setting=setting, folder=folder), set_it)
             elif row.get("own"):
-                put("warn", "用你自己指定的資料夾 %s（planner.folder），它沒有遠端：只在這台" % folder,
-                    "在那個資料夾自己加一個 private 的遠端；或拿掉 planner.folder，改用預設的資料夾讓同步備份")
+                put("warn", alt_text.t("doctor.own_folder_no_remote", folder=folder),
+                    alt_text.t("doctor.own_folder_no_remote_fix"))
             else:
-                put("warn", "沒有備份：只在這台，電腦壞了就救不回來", set_it + "；怎麼建 private repo 見 README 的「備份與還原」")
+                put("warn", alt_text.t("doctor.no_backup"), set_it + alt_text.t("doctor.no_backup_readme"))
             continue
         if row.get("own"):  # planner.folder: theirs to back up; our hook would have the sync commit and push all of it
             if (row.get("check") or {}).get("verdict") == "public":
-                put("fail", "%s 的 origin %s 沒有帳號也讀得到（公開的 repo）" % (folder, origin),
-                    "到 repo 的主機把它改成 private（GitHub：Settings → General → Change visibility）")
+                put("fail", alt_text.t("doctor.origin_public", folder=folder, origin=origin),
+                    alt_text.t("doctor.make_private"))
             else:
-                put("ok", "用你自己指定的資料夾 %s（planner.folder），推到 %s 由你自己管；同步不碰它" % (folder, origin))
+                put("ok", alt_text.t("doctor.own_folder_remote", folder=folder, origin=origin))
             continue
         if setting and not remote.same_repo(origin, setting):
-            put("warn", "%s 的 origin 是 %s，跟設定的 %s 不一樣：推到的是 origin" % (folder, origin, setting),
-                "要用設定的那個：在 %s 上跑 python3 ops/remote.py set %s %s --replace" % (name, n, setting))
+            put("warn", alt_text.t("doctor.origin_differs", folder=folder, origin=origin, setting=setting),
+                alt_text.t("doctor.origin_replace_fix", name=name, n=n, setting=setting))
             continue
         verdict = (row.get("check") or {}).get("verdict")
         if verdict == "public":
-            put("fail", "%s 沒有帳號也讀得到（公開的 repo）：推送都被擋下，沒有備份" % origin,
-                "到 repo 的主機把它改成 private（GitHub：Settings → General → Change visibility），下一次推送會再檢查")
+            put("fail", alt_text.t("doctor.public_blocked", origin=origin),
+                alt_text.t("doctor.make_private_next"))
             continue
         if not row.get("hook"):
-            put("warn", "%s 沒有我們的 pre-push hook：推送前不會檢查 repo 是不是變成公開的" % folder,
-                "在 %s 上跑 python3 ops/remote.py hook %s" % (name, n))
+            put("warn", alt_text.t("doctor.no_hook", folder=folder),
+                alt_text.t("doctor.hook_fix", name=name, n=n))
             continue
         data = ((o.get("sync") or {}).get("data") or {}).get("planner/reminders") if n == "planner" else None
         if isinstance(data, dict) and data.get("ok") is False and data.get("error"):
-            put("warn", "這一輪的同步沒成功：%s" % data["error"], "照它說的修；紀錄在 ~/.local/state/altention/cron-sync.log")
+            put("warn", alt_text.t("doctor.sync_failed", error=data["error"]), alt_text.t("doctor.sync_failed_fix"))
             continue
         last = row.get("last_push")
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else "沒有紀錄"
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else alt_text.t("doctor.no_record")
         waiting = row.get("ahead") if row.get("ahead") is not None else row.get("unpushed")
         if waiting and now - (row.get("waiting_since") or now) > STALE_PUSH:
-            put("warn", "%d 個 commit 一天以上沒推上去（上次推送：%s%s）" % (
-                waiting, when, "" if row.get("ahead") is not None else "；還沒有上游分支"),
-                "看 alerts 和 ~/.local/state/altention/cron-sync.log 裡推送失敗的原因")
+            put("warn", alt_text.tn("doctor.push_stale", int(waiting), when=when, upstream="" if row.get("ahead") is not None else alt_text.t("doctor.no_upstream_branch")),
+                alt_text.t("doctor.push_stale_fix"))
             continue
-        unsure = "；沒辦法確認是不是公開的（連不上，或是只能用 ssh 連的主機），照樣推送" if verdict == "unknown" else ""
+        unsure = alt_text.t("doctor.public_unsure") if verdict == "unknown" else ""
         others = remote.other_branches(row)
-        moved = "；遠端原本的分支是 %s，之後推到 main" % "、".join(others) if others else ""
-        put("warn" if unsure else "ok", "備份到 %s；上次推送：%s%s%s" % (origin, when, moved, unsure),
-            "確認那個 repo 是 private" if unsure else "")
+        moved = alt_text.t("doctor.branch_moved", branches=alt_text.t("text.items_sep").join(others)) if others else ""
+        put("warn" if unsure else "ok", alt_text.t("doctor.backed_up", origin=origin, when=when, moved=moved, unsure=unsure),
+            alt_text.t("doctor.check_private") if unsure else "")
     if isinstance(o.get("usage_mode"), int) and o["usage_mode"] & 0o077 and "usage" in on:
         loose.append("~/.local/share/usage")
     out.append(record("backup.private", name, "warn" if loose else "ok",
-                      "別的帳號讀得到：%s（應該是 700）" % "、".join(loose) if loose else "",
-                      "在 %s 上跑 chmod 700 %s" % (name, " ".join(shlex.quote(f) if f[:1] != "~" else f for f in loose))))
+                      alt_text.t("doctor.readable_by_others", files=alt_text.t("text.items_sep").join(loose)) if loose else "",
+                      alt_text.t("doctor.chmod_fix", name=name, files=" ".join(shlex.quote(f) if f[:1] != "~" else f for f in loose))))
     return out
 
 
@@ -1172,9 +1168,9 @@ def channel_backup_records(name, o, is_bot):
                        alt_text.t("doctor.channel_backup_stale_fix", machine=name))]
     left = [k for k in got.get("unclassified") or [] if isinstance(k, str)]
     if left:
-        return [record("backup.channels", name, "warn", alt_text.t("doctor.channel_backup_unclassified", keys="、".join(left)),
+        return [record("backup.channels", name, "warn", alt_text.t("doctor.channel_backup_unclassified", keys=alt_text.t("text.items_sep").join(left)),
                        alt_text.t("doctor.channel_backup_unclassified_fix"))]
-    return [record("backup.channels", name, "ok", alt_text.t("doctor.channel_backup_ok", n=got.get("channels"), when=stamp(at)))]
+    return [record("backup.channels", name, "ok", alt_text.tn("doctor.channel_backup_ok", got.get("channels"), when=stamp(at)))]
 
 
 def standby_ready():
@@ -1193,24 +1189,23 @@ def lease_records(name, eng, m, o, is_bot):
     others = [n for n, x in (m.get("_all") or {}).items() if n != name and any(a != "local" for a in (x or {}).get("ssh") or [])]
     if not lease_on and is_bot and others and standby_ready():  # C-163 d3a: a note (shown, not a problem), once the
         # drill has passed (manager: not before)
-        out.append(record("lease.offer", name, "warn", "還沒有備援：%s 停了沒有別台接手或通知你" % name,
-                          "要的話在 #setup 說「設備援」（或 altention standby setup <機器> auto|notify）；不需要就不用管"))
+        out.append(record("lease.offer", name, "warn", alt_text.t("doctor.no_standby", name=name),
+                          alt_text.t("doctor.no_standby_fix")))
     owner = o.get("fence_owner")
     health = o.get("health")
     if isinstance(health, dict):  # C-163 d3b: set: it must be https and 600 (not set: nothing to say, it is optional)
         if not health.get("https"):
-            out.append(record("health.url", name, "fail", "healthchecks 的網址不是 https，不會連（外部通知等於沒開）",
-                              "到 healthchecks.io 複製 https://hc-ping.com/ 開頭的網址，在 #setup 說「設外部通知」重新存"))
+            out.append(record("health.url", name, "fail", alt_text.t("doctor.hc_not_https"),
+                              alt_text.t("doctor.hc_not_https_fix")))
         elif not health.get("mode_ok"):
-            out.append(record("health.url", name, "fail", "healthchecks 的網址別的帳號讀得到（應該是 600）",
-                              "在 %s 上跑 altention secret fix-mode" % name))
+            out.append(record("health.url", name, "fail", alt_text.t("doctor.hc_loose"),
+                              alt_text.t("doctor.fix_mode", name=name)))
         else:
             out.append(record("health.url", name, "ok", ""))
     if not lease_on and isinstance(owner, int) and owner > 0:
         out.append(record("lease.owner-left", name, "fail",
-                          "%s 還記得之前有備援時的機器人（第 %d 次換機器時的），現在的機器人送給它的東西都會被當成過時的拒收，"
-                          "那台的頻道收不到東西" % (name, owner),
-                          "在 %s 上跑 python3 %s/dcbot/tools/dcremote owner-clear" % (name, eng)))
+                          alt_text.t("doctor.owner_stale", name=name, owner=int(owner)),
+                          alt_text.t("doctor.owner_clear_fix", name=name, eng=eng)))
     if lease_on and is_bot and "standby_sync" in o:
         got = o.get("standby_sync")
         for host in sorted(n for n, x in (m.get("_all") or {}).items() if "dcbot-standby" in (x.get("roles") or [])):
@@ -1218,89 +1213,85 @@ def lease_records(name, eng, m, o, is_bot):
             at = _num((row or {}).get("at"))
             late = at is None or not (row or {}).get("ok") or time.time() - at > 3600
             out.append(record("lease.push", name, "fail" if late else "ok",
-                              "%s 的狀態沒有傳到 %s%s" % (name, host, "（%s）" % row.get("why") if row and row.get("why") else
-                                                         "：還沒傳過" if at is None else "超過 1 小時") if late else "",
-                              "看 %s 的機器人在不在、ssh %s 通不通；傳送記在 %s 的 dcbot/state/standby-sync.json" % (name, host, name),
+                              alt_text.t("doctor.lease_push_late", name=name, host=host, why=alt_text.t("doctor.paren_why", why=row.get("why")) if row and row.get("why") else
+                                                         alt_text.t("doctor.never_passed") if at is None else alt_text.t("doctor.over_an_hour")) if late else "",
+                              alt_text.t("doctor.lease_push_fix", name=name, host=host),
                               host))
     if "dcbot-standby" not in (m.get("roles") or []) or "standby" not in o:
         return out
     got = o.get("standby") or {}
-    primary = next((n for n, x in (m.get("_all") or {}).items() if "dcbot" in (x.get("roles") or [])), "主機")
+    primary = next((n for n, x in (m.get("_all") or {}).items() if "dcbot" in (x.get("roles") or [])), alt_text.t("doctor.primary"))
 
     def say(check_id, problem, fix, value=None):
         out.append(record(check_id, name, "fail" if problem else "ok", problem, fix if problem else "", value))
     if got.get("venv") is False or o.get("standby_discord") is False:
-        say("lease.venv", "備援 %s 的機器人 Python 環境%s" % (name, "不在" if got.get("venv") is False else "載不進 discord.py"),
+        say("lease.venv", alt_text.t("doctor.standby_venv", name=name, why=alt_text.t("doctor.venv_missing") if got.get("venv") is False else alt_text.t("doctor.venv_no_discord")),
             "python3 ops/apply.py %s" % name)
         return out
     say("lease.venv", "", "")
     if not o.get("standby"):
-        say("lease.check", "沒辦法檢查 %s 的備援狀態（dclease check 沒有回答）" % name, "在 %s 上跑 %s/dcbot/.venv/bin/python %s/dcbot/tools/dclease check 看它說什麼"
-            % (name, eng, eng))
+        say("lease.check", alt_text.t("doctor.standby_no_answer", name=name), alt_text.t("doctor.standby_no_answer_fix", name=name, eng=eng))
         return out
     if got.get("timed_out"):
-        out.append(record("lease.check", name, "warn", "%s 的備援檢查沒在 %d 秒內做完，下面只有查到的部分" % (name, got["timed_out"]),
-                          "過一下再跑一次 doctor；一直這樣就看 %s 連 Discord 和 ssh 快不快" % name))
+        out.append(record("lease.check", name, "warn", alt_text.tn("doctor.standby_timed_out", int(got["timed_out"]), name=name),
+                          alt_text.t("doctor.standby_timed_out_fix", name=name)))
     token = got.get("token")  # (dclease check: {"mode_ok"} or None; never the value)
-    retype = "在 %s 自己的終端機跑 %s/install.sh discord，輸入跟 %s 同一個 token" % (name, eng, primary)
+    retype = alt_text.t("doctor.standby_token_fix", name=name, eng=eng, primary=primary)
     notify = got.get("mode") == "notify"  # the owner chose "only tell, no token" there: never told to put one
     missing = [n for n in got.get("missing") or [] if n in ("guild-id", "owner-id")]
-    named = "、".join({"guild-id": "伺服器 ID（guild-id）", "owner-id": "擁有者 ID（owner-id）"}[n] for n in missing)
-    send_ids = "在 %s 上跑 %s" % (primary, " 和 ".join("python3 ops/setup.py secret-send core %s %s" % (n, name) for n in missing))
+    named = alt_text.t("text.items_sep").join({"guild-id": alt_text.t("doctor.guild_id"), "owner-id": alt_text.t("doctor.owner_id")}[n] for n in missing)
+    send_ids = alt_text.t("doctor.send_ids_fix", primary=primary, commands=alt_text.t("doctor.and").join("python3 ops/setup.py secret-send core %s %s" % (n, name) for n in missing))
     # (#code-review-2 on 1917441, manager: doctor never leads anyone to undo that choice)
     if notify:  # only what a notify standby needs: its webhook (there, 600, a Discord one) and ssh to the primary
         hook = got.get("webhook") or {}
-        say("lease.webhook", "只通知的備援 %s 存的不是 Discord 的 webhook 網址" % name if not hook.get("discord") else
-            "只通知的備援 %s 的 webhook 網址別的帳號讀得到（應該是 600）" % name if not hook.get("mode_ok") else "",
-            "在 #setup 說「設備援」，選 %s、只通知（會重新建好 webhook）" % name if not hook.get("discord") else
-            "在 %s 上跑 altention secret fix-mode" % name)
-        say("lease.ssh", "" if got.get("ssh_primary") is not False else "備援 %s 用 ssh 連不到 %s" % (name, primary),
-            "確認在 %s 上 ssh <%s 的別名> 不用密碼就連得上" % (name, primary))
-        say("lease.ids", "只通知的備援 %s 少了擁有者 ID（owner-id），用 webhook 通知時沒辦法 @ 你" % name
+        say("lease.webhook", alt_text.t("doctor.notify_not_webhook", name=name) if not hook.get("discord") else
+            alt_text.t("doctor.notify_webhook_loose", name=name) if not hook.get("mode_ok") else "",
+            alt_text.t("doctor.notify_webhook_fix", name=name) if not hook.get("discord") else
+            alt_text.t("doctor.fix_mode", name=name))
+        say("lease.ssh", "" if got.get("ssh_primary") is not False else alt_text.t("doctor.standby_no_ssh", name=name, primary=primary),
+            alt_text.t("doctor.standby_no_ssh_fix", name=name, primary=primary))
+        say("lease.ids", alt_text.t("doctor.notify_no_owner", name=name)
             if "owner-id" in missing else "", send_ids)  # (no token there: not "next to the token"; #release 11-11)
         return out  # (its webhook's @ needs owner-id: #code-review on b6fb3f9)
     if not isinstance(token, dict):  # (neither the token nor a webhook: which kind the owner wanted is not known here;
         # never told to put the token there: #code-review-2 on e01a8c2, manager)
-        say("lease.token", "%s 設了備援，可是機器人的 token 和 webhook 都沒有" % name,
-            "在 #setup 說「設備援」，重新選 %s 要自動接手還是只通知" % name)
+        say("lease.token", alt_text.t("doctor.standby_nothing", name=name),
+            alt_text.t("doctor.standby_nothing_fix", name=name))
     elif not token.get("mode_ok"):
-        say("lease.token", "備援 %s 的 token 別的帳號讀得到（應該是 600）" % name,
-            "在 %s 上跑 altention secret fix-mode（把存的祕密權限改回 600）" % name)
+        say("lease.token", alt_text.t("doctor.standby_token_loose", name=name),
+            alt_text.t("doctor.standby_fix_mode", name=name))
     elif got.get("token_same") is False:
-        say("lease.token", "備援 %s 的 token 跟 %s 的不一樣（只比對雜湊，不看 token 本身）" % (name, primary), retype)
+        say("lease.token", alt_text.t("doctor.standby_token_differs", name=name, primary=primary), retype)
     else:
         say("lease.token", "", "")
-    say("lease.ids", "備援 %s 少了%s（跟 token 放在一起的機器人設定）" % (name, named) if missing else "",
+    say("lease.ids", alt_text.t("doctor.standby_missing", name=name, named=named) if missing else "",
         send_ids)  # (go-live 11-11, manager, #release's words; owner-id alone: the lease is read, its @ and owner checks not)
     if got.get("lease") == "missing" and missing:
-        say("lease.read", "備援 %s 讀不到 #bot-lease：少了%s" % (name, named), send_ids)
+        say("lease.read", alt_text.t("doctor.standby_lease_missing", name=name, named=named), send_ids)
     else:
-        say("lease.read", "" if got.get("lease") == "ok" else "備援 %s 讀不到 #bot-lease：%s" % (name, {
-            "no-channel": "頻道不在"}.get(got.get("lease"), got.get("lease"))),
-            "在 %s 上跑 altention standby setup %s auto（會建好 #bot-lease，跑完會重啟機器人一次），或看 %s 連不連得上 Discord" % (primary, name, name))
-    say("lease.ssh", "" if got.get("ssh_primary") is not False else "備援 %s 用 ssh 連不到 %s" % (name, primary),
-        "確認在 %s 上 ssh <%s 的別名> 不用密碼就連得上" % (name, primary))
+        say("lease.read", "" if got.get("lease") == "ok" else alt_text.t("doctor.standby_lease_unread", name=name, why={
+            "no-channel": alt_text.t("doctor.no_channel")}.get(got.get("lease"), got.get("lease"))),
+            alt_text.t("doctor.standby_lease_fix", primary=primary, name=name))
+    say("lease.ssh", "" if got.get("ssh_primary") is not False else alt_text.t("doctor.standby_no_ssh", name=name, primary=primary),
+        alt_text.t("doctor.standby_no_ssh_fix", name=name, primary=primary))
     if got.get("health_same") is False and not notify:  # (the primary's address changed, or never handed over;
         # a notify standby never gets it: it is never the bot)
-        say("lease.health-same", "備援 %s 存的 healthchecks 網址跟 %s 的不一樣（只比對雜湊）：%s 接手時，外部通知會連錯網址或不連"
-            % (name, primary, name), "再跑一次 altention standby setup %s auto（會照 %s 現在的網址交過去）" % (name, name))
+        say("lease.health-same", alt_text.t("doctor.standby_hc_differs", name=name, primary=primary), alt_text.t("doctor.standby_hc_fix", name=name))
     missing = got.get("primary_missing")
     if isinstance(missing, int) and missing >= 600:  # (manager on 5f1addf: the primary never wrote there for 10 minutes)
-        say("lease.primary-missing", "%s 已經 %d 分鐘沒在 #bot-lease 留下紀錄，備援沒辦法判斷它還在不在，所以 %s 停了也不會接手"
-            % (primary, missing // 60, primary),  # (#release)
-            "看 %s 的機器人在不在跑、#bot-lease 是不是被刪過；機器人一跑起來就會寫進去" % primary)
+        say("lease.primary-missing", alt_text.tn("doctor.lease_silent", int(missing // 60), primary=primary),  # (#release)
+            alt_text.t("doctor.lease_silent_fix", primary=primary))
     pushed = got.get("pushed")
-    say("lease.pushed", "" if isinstance(pushed, int) and pushed <= 3600 else "備援 %s %s" % (
-        name, "還沒收到 %s 傳來的狀態" % primary if pushed is None else "的狀態落後 %d 分鐘（超過 1 小時）" % (pushed // 60)),
-        "看 %s 的機器人在不在、%s ssh 得到 %s 嗎" % (primary, primary, name), pushed)
-    bad = [w for k, w in (("protocol", "引擎差太多，沒辦法互相接手"), ("requirements", "套件需求")) if got.get(k) is False]
+    say("lease.pushed", "" if isinstance(pushed, int) and pushed <= 3600 else alt_text.t("doctor.standby_pushed", name=name, state=alt_text.t("doctor.pushed_none", primary=primary) if pushed is None else alt_text.tn("doctor.pushed_late", int(pushed // 60))),
+        alt_text.t("doctor.standby_pushed_fix", primary=primary, name=name), pushed)
+    bad = [w for k, w in (("protocol", alt_text.t("doctor.engines_apart")), ("requirements", alt_text.t("doctor.requirements"))) if got.get(k) is False]
     if got.get("settings"):
-        bad.append("機器人設定（%s）" % "、".join(got["settings"]))
-    say("lease.same", "備援 %s 跟 %s 不一樣：%s" % (name, primary, "、".join(bad)) if bad else "",
-        "兩台都更新到最新的發佈版本（python3 altention/update.py --release），設定照 %s 的改" % primary)
+        bad.append(alt_text.t("doctor.bot_settings", settings=alt_text.t("text.items_sep").join(got["settings"])))
+    say("lease.same", alt_text.t("doctor.standby_differs", name=name, primary=primary, what=alt_text.t("text.items_sep").join(bad)) if bad else "",
+        alt_text.t("doctor.standby_differs_fix", primary=primary))
     if got.get("role_file") not in (None, "standby"):
-        say("lease.role-file", "備援 %s 的機器人現在不是用備援的身分在跑（記的是 %s）" % (name, got.get("role_file")),
-            "在 %s 上重啟一次 supervisor（它每次啟動前會重寫）" % name)
+        say("lease.role-file", alt_text.t("doctor.standby_role", name=name, role=got.get("role_file")),
+            alt_text.t("doctor.standby_role_fix", name=name))
     return out
 
 
@@ -1312,46 +1303,64 @@ def token_records(name, eng, is_bot, o, standby=False):
     out = []
     old = o.get("bot_old")
     if isinstance(old, list) and len(old) == 2 and all(isinstance(x, str) for x in old):  # C-110, manager 2026-11-03
-        out.append(record("dcbot.old-settings", name, "warn", "%s：%s" % (name, old[0]), old[1]))
+        out.append(record("dcbot.old-settings", name, "warn", alt_text.t("doctor.named", name=name, said=old[0]), old[1]))
     if is_bot and o.get("bot_env") and "bot_token" in o:  # (not there: a probe that was not asked)
         got = o.get("bot_token")
         if not got:
-            out.append(record("dcbot.token", name, "warn", "%s：沒辦法問 Discord token 有沒有效（dcctl check 沒有回答）" % name,
-                              "在 %s 上跑 python3 %s/dcbot/tools/dcctl check 看它說什麼" % (name, eng)))
+            out.append(record("dcbot.token", name, "warn", alt_text.t("doctor.token_no_answer", name=name),
+                              alt_text.t("doctor.token_no_answer_fix", name=name, eng=eng)))
         elif got.get("state") == "unreachable":
-            out.append(record("dcbot.token", name, "warn", "%s：%s" % (name, got.get("said")), "過一下再跑一次 doctor"))
+            out.append(record("dcbot.token", name, "warn", alt_text.t("doctor.named", name=name, said=got.get("said")), alt_text.t("doctor.again_later")))
         else:
             out.append(record("dcbot.token", name, "ok" if got.get("state") == "ok" else "fail",
-                              "" if got.get("state") == "ok" else "機器人的 token 失效了（Discord 回 401）"
-                              if got.get("state") == "invalid" else "機器人的 token：%s" % got.get("said"),
-                              "在 %s 自己的終端機跑 %s/install.sh discord，重新輸入 token（到 Developer Portal → 機器人（Bot）→ "
-                              "重設權杖（Reset Token）拿新的）" % (name, eng), got.get("state")))
+                              "" if got.get("state") == "ok" else alt_text.t("doctor.token_invalid")
+                              if got.get("state") == "invalid" else alt_text.t("doctor.token_said", said=got.get("said")),
+                              alt_text.t("doctor.token_fix", name=name, eng=eng), got.get("state")))
     if is_bot is not False or "bot_reach" not in o:
         return out
     got = o.get("bot_reach")
-    bot = (got or {}).get("bot") or "機器人那台"
+    bot = (got or {}).get("bot") or alt_text.t("doctor.bot_machine")
     if not got:
-        out.append(record("dcbot.forward", name, "warn", "%s：沒辦法檢查 dcctl 轉不轉得到機器人那台" % name,
-                          "在 %s 上跑 python3 %s/altention/dc/botside.py --reach 看它說什麼" % (name, eng)))
+        out.append(record("dcbot.forward", name, "warn", alt_text.t("doctor.reach_no_answer", name=name),
+                          alt_text.t("doctor.reach_no_answer_fix", name=name, eng=eng)))
     elif got.get("error"):
-        out.append(record("dcbot.forward", name, "fail", "dcctl 不知道要轉給哪台：%s" % got["error"], "看這台的機器清單"))
+        out.append(record("dcbot.forward", name, "fail", alt_text.t("doctor.reach_unknown", error=got["error"]), alt_text.t("doctor.see_machine_list")))
     elif got.get("here"):
-        out.append(record("dcbot.forward", name, "fail", "這台的 dcctl 認為機器人在這台，機器清單卻說在別台",
-                          "對一下 %s 的機器名字和清單裡 dcbot 那台" % name))
+        out.append(record("dcbot.forward", name, "fail", alt_text.t("doctor.reach_mixed"),
+                          alt_text.t("doctor.reach_mixed_fix", name=name)))
     elif not got.get("way"):
         tried = got.get("tried") or []
-        out.append(record("dcbot.forward", name, "fail", "dcctl 轉不到 %s（%s）" % (bot, "ssh %s %s連不上" % (
-                              "、".join(tried), "都" if len(tried) > 1 else "") if tried else "清單裡沒有它的 ssh 別名"),
-                          "確認在 %s 上 ssh %s 不用密碼就連得上 %s" % (name, tried[0] if tried else "<別名>", bot)))
+        out.append(record("dcbot.forward", name, "fail", alt_text.t("doctor.reach_failed", bot=bot, why=alt_text.t("doctor.ssh_failed", aliases=alt_text.t("text.items_sep").join(tried), all=alt_text.t("doctor.all_of") if len(tried) > 1 else "") if tried else alt_text.t("doctor.no_ssh_alias")),
+                          alt_text.t("doctor.reach_failed_fix", name=name, alias=tried[0] if tried else alt_text.t("doctor.alias_placeholder"), bot=bot)))
     elif got.get("dcctl") is False:
-        out.append(record("dcbot.forward", name, "fail", "%s 上找不到 dcctl，這台的 dcctl 轉過去也沒有用" % bot,
+        out.append(record("dcbot.forward", name, "fail", alt_text.t("doctor.no_dcctl", bot=bot),
                           "python3 ops/apply.py %s" % bot))
     else:
         out.append(record("dcbot.forward", name, "ok", "", value=bot))
     if o.get("bot_env") and not standby:  # (a standby's own token: lease_records says what of it)
-        out.append(record("dcbot.standby-token", name, "warn", "%s：這台沒有在跑機器人，dcctl 會轉給 %s；這份 token 只有這台當待命機器時才用得到。"
-                          % (name, bot), "不用處理（之後待命接手時，這台要靠它連上 Discord）"))
+        out.append(record("dcbot.standby-token", name, "warn", alt_text.t("doctor.token_standby_only", name=name, bot=bot), alt_text.t("doctor.token_standby_only_fix")))
     return out
+
+
+def language_records(name, o, eng, said=None):
+    """core.language on machine `name` (v0.8.0 C-117 4a): a language this doctor's engine does not know is said
+    (it is zh-TW everywhere then); one that machine's engine does not know (its probe's "languages"; an older engine
+    says none) means that machine shows zh-TW until it is updated. Not set, or zh-TW: nothing to say."""
+    if said is None:
+        try:
+            said = alt_text.config.setting("core.language")
+        except alt_text.config.ConfigError:
+            return []
+    if said is None or said == alt_text.DEFAULT:
+        return []
+    if not (isinstance(said, str) and said in alt_text.LANGUAGES):
+        return [record("core.language", name, "warn", alt_text.t("doctor.language_unknown", code=str(said)[:40]),
+                       alt_text.t("doctor.language_unknown_fix", known=", ".join(alt_text.LANGUAGES)), str(said)[:40])]
+    knows = o.get("languages")
+    if knows is None or said not in knows:
+        return [record("core.language", name, "warn", alt_text.t("doctor.language_old_engine", code=said),
+                       alt_text.t("doctor.language_old_engine_fix", machine=name, engine=eng), said)]
+    return [record("core.language", name, "ok", "", "", said)]
 
 
 def check(name, m, head, instance_repo=None):
@@ -1363,8 +1372,8 @@ def check(name, m, head, instance_repo=None):
 
     apply_it = "python3 ops/apply.py %s" % name
     eng = engine_raw(m)  # that machine's engine as its entry in the list says, else the default place
-    sync_it = "在 %s 上跑 python3 %s/altention/cron_sync.py（紀錄在 ~/.local/state/altention/cron-sync.log）" % (name, eng)
-    chatlog_it = "在 %s 上跑 python3 %s/chatlog/chatlog.py sync（紀錄在 ~/.cache/chatlog/chatlog.log）" % (name, eng)
+    sync_it = alt_text.t("doctor.sync_run_fix", name=name, eng=eng)
+    chatlog_it = alt_text.t("doctor.chatlog_run_fix", name=name, eng=eng)
     is_bot = True if "dcbot" in m.get("roles", []) or m.get("_bot_unlisted") else \
         None if m.get("_single") or m.get("_bot_nowhere") else False
     is_standby = "dcbot-standby" in (m.get("roles") or [])  # C-163: the bot's token and its supervisor are meant there
@@ -1379,8 +1388,7 @@ def check(name, m, head, instance_repo=None):
     on, unplaced = placed if placed is not None else (set(), {"chatlog", "planner", "progress", "usage"})
     roles, single = on | (set(m.get("roles", [])) & {"dcbot", "dcattach"}), bool(m.get("_single"))
     if rc != 0:
-        say("core.reachable", "連不上（%s）" % str(err or rc)[:80], "確認 %s 開著，而且 ssh %s 連得上"
-            % (name, " 或 ".join(a for a in m.get("ssh", []) if a != "local") or name))
+        say("core.reachable", alt_text.t("doctor.unreachable_short", why=str(err or rc)[:80]), alt_text.t("doctor.unreachable_fix_ssh", name=name, aliases=alt_text.t("doctor.or").join(a for a in m.get("ssh", []) if a != "local") or name))
         return out
     o, odd = tidy(json.loads(stdout.strip().splitlines()[-1]))
     if m.get("_bot_unlisted") and o.get("bot_env"):  # one machine, no list: the bot's settings here put it here
@@ -1410,7 +1418,7 @@ def check(name, m, head, instance_repo=None):
         return a is None or a > fixed
 
     def just(since):
-        return "剛" if since < 1 else " %d 分鐘前" % since
+        return alt_text.t("doctor.just_now") if since < 1 else alt_text.tn("doctor.minutes_ago", int(since))
 
     def since_change(plugin):
         """When `plugin`'s schedule line was added here or its code last changed, whichever is later (seconds), or None."""
@@ -1440,250 +1448,228 @@ def check(name, m, head, instance_repo=None):
         if since >= 24 * 60:
             say(check_id, problem, fix, "")
         elif m.get("always_on") is False:
-            out.append(record(check_id, name, "warn", problem + "（這台不常開，開著一陣子後會跑）", fix, ""))
+            out.append(record(check_id, name, "warn", problem + alt_text.t("doctor.not_often_on"), fix, ""))
         elif alone and up is not None and up < since * 60:
-            out.append(record(check_id, name, "warn", problem + "（這台 %d 分鐘前才開機，開著一陣子後會跑）" % (up // 60), fix, ""))
+            out.append(record(check_id, name, "warn", problem + alt_text.tn("doctor.just_booted", int(up // 60)), fix, ""))
         elif alone and slept is not None and slept > SLEPT_MIN:
-            out.append(record(check_id, name, "warn", problem + "（這台睡過，開著一陣子後會跑）", fix, ""))
+            out.append(record(check_id, name, "warn", problem + alt_text.t("doctor.slept"), fix, ""))
         elif alone and slept is None:
-            out.append(record(check_id, name, "warn", problem + "（看不出這台有沒有睡過；開著一陣子後會跑，一天後還沒有才算問題）", fix, ""))
+            out.append(record(check_id, name, "warn", problem + alt_text.t("doctor.sleep_unknown"), fix, ""))
         else:
             say(check_id, problem, fix, "")
-    cron_first = "在 %s 上%s，再跑 %s/install.sh" % (name, INSTALL_CRON, eng)
+    cron_first = alt_text.t("doctor.cron_install_fix", name=name, install_cron=common.INSTALL_CRON, eng=eng)
     if o.get("crontab_missing"):  # apply.py writes nothing there without it: the fixes that say it are reworded at the end
-        say("core.crontab", "沒有 crontab 指令，排程和 hook 都寫不進去", cron_first)
+        say("core.crontab", alt_text.t("doctor.no_crontab"), cron_first)
     elif o.get("cron_running") is False:  # WSL, containers: the lines are written and never run
-        say("core.cron-service", "cron 服務沒在跑：排程寫進去了也不會跑", "在 %s 上%s，再跑一次 doctor" % (name, START_CRON))
+        say("core.cron-service", alt_text.t("doctor.cron_not_running"), alt_text.t("doctor.cron_start_fix", name=name, start_cron=common.START_CRON))
     for plugin_name, key, kind in unset_channels(name):  # shown, not a problem: the plugin runs, only its channel waits
         section, _, field = key.partition(".")
-        where = "寫進實例 plugins.json 的 \"%s\": {\"%s\": \"<頻道 ID>\"}" % (section, field)
+        where = alt_text.t("doctor.board_id_fix", section=section, field=field)
         if kind == "board":
-            out.append(record("%s.channel" % plugin_name, name, "warn", "看板頻道沒設定：%s（%s 的看板不會貼出來）" % (key, plugin_name),
-                              "在機器人那台的引擎跑 python3 ops/setup.py dashboard（建 #dashboard、寫好 ID、貼看板）"))
+            out.append(record("%s.channel" % plugin_name, name, "warn", alt_text.t("doctor.board_not_set", setting=key, plugin_name=plugin_name),
+                              alt_text.t("doctor.dashboard_fix")))
         elif plugin_name == "planner":  # the secretary has a channel of its own, working in its folder
-            out.append(record("%s.channel" % plugin_name, name, "warn", "對話頻道沒設定：%s（%s 要叫醒的頻道，沒設就不會叫）" % (key, plugin_name),
-                              SECRETARY_FIX))
+            out.append(record("%s.channel" % plugin_name, name, "warn", alt_text.t("doctor.chat_not_set", setting=key, plugin_name=plugin_name),
+                              alt_text.t("doctor.secretary_fix", setting=SECRETARY_SETTING)))
         else:  # (plugin.format 5) #setup opens it: 「開 #x」
             channel = channel_named(name, plugin_name, key) or key
-            out.append(record("%s.channel" % plugin_name, name, "warn", "插件 %s 的頻道 #%s 還沒開：到 #setup 說「開 #%s」"
-                              % (plugin_name, channel, channel),
-                              "到 #setup 說「開 #%s」（或在機器人那台的引擎跑 python3 ops/setup.py channel %s）；要用已經有的頻道，"
-                              "在機器人那台用 python3 dcbot/tools/dcctl channels 查它的 ID，%s" % (channel, channel, where)))
+            out.append(record("%s.channel" % plugin_name, name, "warn", alt_text.t("doctor.channel_not_open", plugin_name=plugin_name, channel=channel),
+                              alt_text.t("doctor.channel_not_open_fix", channel=channel, where=where)))
     for plugin_name, needed, where in unmet_needs(name):  # a choice in the settings, not a fault: shown with how to undo it
         if where == "blocked":  # C-94: not turned off by anyone; this engine cannot run it
             out.append(record("%s.needs" % plugin_name, name, "warn",
                               alt_text.t("doctor.needs_blocked", plugin=plugin_name, needed=needed),
                               alt_text.t("doctor.needs_blocked_fix", plugin=plugin_name, needed=needed)))
             continue
-        out.append(record("%s.needs" % plugin_name, name, "warn", "%s 開著，但它要用的 %s 在這台關掉了：%s 拿不到需要的資料"
-                          % (plugin_name, needed, plugin_name),
-                          "要 %s 就把 %s 打開：從實例 plugins.json 的 plugins.%s.disabled_on 拿掉 %s，再跑 %s；不要的話把 %s 也關掉"
-                          % (plugin_name, needed, needed, name, apply_it, plugin_name)))
+        out.append(record("%s.needs" % plugin_name, name, "warn", alt_text.t("doctor.needs_off", plugin_name=plugin_name, needed=needed),
+                          alt_text.t("doctor.needs_off_fix", plugin_name=plugin_name, needed=needed, name=name, apply_it=apply_it)))
     if unplaced:  # shown, not a problem of the machine's: what decides it is what to look at
-        out.append(record("core.placements", name, "warn", "插件在哪台跑算不出來：%s（這幾個不檢查，也不說它們該不該在這台）"
-                          % "、".join(sorted(unplaced)), "python3 ops/plugins.py show %s 看原因" % name))
+        out.append(record("core.placements", name, "warn", alt_text.t("doctor.unplaced", plugins=alt_text.t("text.items_sep").join(sorted(unplaced))), alt_text.t("doctor.plugins_show_fix", name=name)))
     out.append(record("core.probe-odd", name, "warn" if odd else "ok",
-                      "這台回報的資料有 %d 項型別不對，當成沒有：%s" % (len(odd), "、".join(odd[:8])) if odd else "",
-                      "那台的狀態檔可能壞了或被手改過：看 %s 上 ~/.local/state/altention/ 和 ~/.cache/chatlog/state.json 裡對應的檔" % name))
+                      alt_text.tn("doctor.odd_types", len(odd), items=alt_text.t("text.items_sep").join(odd[:8])) if odd else "",
+                      alt_text.t("doctor.odd_types_fix", name=name)))
     archive = o["code"] == "archive"
-    say("core.engine", "沒有 %s" % eng if o["code"] is None else
-        "讀不到 %s 的 git 版本（.git 在，git 讀不出來）" % eng if o["code"] == "" else "",
-        apply_it if o["code"] is None else "在 %s 上跑 git -C %s rev-parse HEAD 看 git 說什麼" % (name, eng),
-        "壓縮檔" if archive else o["code"])
+    say("core.engine", alt_text.t("doctor.no_engine", eng=eng) if o["code"] is None else
+        alt_text.t("doctor.engine_unreadable", eng=eng) if o["code"] == "" else "",
+        apply_it if o["code"] is None else alt_text.t("doctor.engine_unreadable_fix", name=name, eng=eng),
+        alt_text.t("doctor.archive") if archive else o["code"])
     if o["code"] and not archive and head and not single:  # an archive has no commit; nor may this engine
-        say("core.engine-version", "程式碼 %s，不是最新的 %s" % (o["code"], head) if o["code"] != head else "",
-            "等下一次同步（15 分鐘內）；或%s" % sync_it)
+        say("core.engine-version", alt_text.t("doctor.code_old", code=o["code"], head=head) if o["code"] != head else "",
+            alt_text.t("doctor.code_old_fix", sync_it=sync_it))
+    out.extend(language_records(name, o, eng))
     # an item the instance turned off (plugins.<name>.schedules.<item>.enabled false, C-37): no line, no run, on purpose
     sched_off = set(p for p, i in (("chatlog", "sync"), ("progress", "run"), ("usage", "collect"))
                     if p in roles and (schedule_of(p, i, name) or {}).get("off"))
     for p, i in sorted((p, i) for p, i in (("chatlog", "sync"), ("progress", "run"), ("usage", "collect")) if p in sched_off):
-        out.append(record("%s.cron" % p, name, "ok", "", value="關掉了（實例設定 plugins.%s.schedules.%s）" % (p, i)))
+        out.append(record("%s.cron" % p, name, "ok", "", value=alt_text.t("doctor.schedule_turned_off", p=p, i=i)))
     out.extend(override_records(name, roles))
     if "chatlog" in roles:
         if "chatlog" not in sched_off:
-            say("chatlog.cron", "" if o["cron_chatlog"] else "chatlog：沒有 cron", apply_it)
-        say("chatlog.hooks", "" if o["hooks"] else "chatlog：沒有 hooks", apply_it)
+            say("chatlog.cron", "" if o["cron_chatlog"] else alt_text.t("doctor.chatlog_no_cron"), apply_it)
+        say("chatlog.hooks", "" if o["hooks"] else alt_text.t("doctor.chatlog_no_hooks"), apply_it)
         days = o["cleanup_days"] or 30
-        say("chatlog.retention", "Claude Code 會刪除 %s 天前的對話" % days if days < 36500 else "", apply_it, days)
+        say("chatlog.retention", alt_text.tn("doctor.cleanup_days", days) if days < 36500 else "", apply_it, days)
         a = age(o["chatlog_last_sync"])
         sched = schedule_of("chatlog", "sync", name)
         turn = first_turn("chatlog", 20, sched) if not o["chatlog_last_sync"] else None  # 20: its line every 15 minutes
         if "chatlog" in sched_off:
             pass  # no sync on a timer: hooks still save each conversation
         elif turn and turn[1]:  # never yet, the line added a moment ago: a note, not a problem
-            out.append(record("chatlog.last-sync", name, "warn", "chatlog 還沒輪到第一次同步（排程%s裝上，%d 分鐘內會跑）"
-                              % (just(turn[0]), turn[1]), chatlog_it, ""))
+            out.append(record("chatlog.last-sync", name, "warn", alt_text.tn("doctor.chatlog_first", int(turn[1]), when=just(turn[0])), chatlog_it, ""))
         elif turn:
-            never_ran("chatlog.last-sync", "chatlog 排程裝上 %d 分鐘了，還沒有同步過" % turn[0], chatlog_it, turn[0])
+            never_ran("chatlog.last-sync", alt_text.tn("doctor.chatlog_none_yet", int(turn[0])), chatlog_it, turn[0])
         elif not o["chatlog_last_sync"]:  # when the line came is not known (added before apply noted it): shown only
-            out.append(record("chatlog.last-sync", name, "warn", "chatlog 還沒有同步過", chatlog_it, ""))
+            out.append(record("chatlog.last-sync", name, "warn", alt_text.t("doctor.chatlog_never"), chatlog_it, ""))
         else:
             is_late = turn_late(sched, o["chatlog_last_sync"], timedelta(minutes=40))
-            say("chatlog.last-sync", "chatlog 上次同步：%s" % fmt_age(a) if is_late and m.get("always_on", True) else "", chatlog_it,
+            say("chatlog.last-sync", alt_text.t("doctor.chatlog_last", age=fmt_age(a)) if is_late and m.get("always_on", True) else "", chatlog_it,
                 o["chatlog_last_sync"])
-        say("chatlog.error", "chatlog 錯誤：%s" % ("…" + o["chatlog_error"][-80:] if len(o["chatlog_error"]) > 80 else o["chatlog_error"])
+        say("chatlog.error", alt_text.t("doctor.chatlog_error", error="…" + o["chatlog_error"][-80:] if len(o["chatlog_error"]) > 80 else o["chatlog_error"])
             if o["chatlog_error"] else "", chatlog_it)
         if o.get("chatlog_host"):  # chatlog's own name for this machine (its folder in the logs repo)
             out.append(record("chatlog.host", name, "ok", "", value=o["chatlog_host"]))
         unsure = o.get("chatlog_unsure") or []
         out.append(record("chatlog.unsure-segments", name, "warn" if unsure else "ok",
-                          "對話紀錄有段檔但 meta.json 沒有完整的分段清單，這些對話不再 export、等人看：%s"
-                          % "、".join(unsure[:3]) if unsure else "",
-                          "照 docs/gotchas.md「對話紀錄的原始檔分段」的手動修法" if unsure else ""))
+                          alt_text.t("doctor.chatlog_unsure", items=alt_text.t("text.items_sep").join(unsure[:3])) if unsure else "",
+                          alt_text.t("doctor.chatlog_unsure_fix") if unsure else ""))
         big = o.get("chatlog_big") or []
         out.append(record("chatlog.big-file", name, "warn" if big else "ok",
-                          "對話紀錄裡有檔案超過 50 MB（GitHub 超過 100 MB 就推不上去）：%s" % "、".join(
-                              "%s（%.1f MB）" % (f, n / 1048576) for f, n in big[:3]) if big else "",
-                          "在 %s 上跑 python3 %s/chatlog/chatlog.py split（原始紀錄分段＋壓縮）" % (name, eng) if big else ""))
+                          alt_text.t("doctor.chatlog_big", files=alt_text.t("text.items_sep").join(
+                              alt_text.t("doctor.file_size", f=f, mb=n / 1048576) for f, n in big[:3])) if big else "",
+                          alt_text.t("doctor.chatlog_split_fix", name=name, eng=eng) if big else ""))
     elif (o["cron_chatlog"] or o["hooks"]) and not single and "chatlog" not in unplaced:
-        say("chatlog.not-listed", "chatlog 在這台關掉了（或放在別台），但這台還有它的排程或 hook，對話還在被記錄",
-            "%s 會拿掉；要它在這台繼續記錄，就從實例 plugins.json 的 plugins.chatlog.disabled_on 拿掉這台" % apply_it)
+        say("chatlog.not-listed", alt_text.t("doctor.chatlog_off_left"),
+            alt_text.t("doctor.chatlog_off_left_fix", apply_it=apply_it))
     if "cron_dupes" in o:
-        say("core.cron-duplicate", "crontab 裡同一個指令有兩行以上（會跑兩次）：%s" % "、".join(c[-60:] for c in o["cron_dupes"][:3])
-            if o["cron_dupes"] else "", "在 %s 上跑 python3 ops/plugins.py plan 看哪幾行重複，手動刪掉多的那行（crontab -e）" % name)
-    say("core.config", "設定讀不出來：%s" % o["config_error"][:150] if o.get("config_error") else "",
-        "檢查 %s 上實例的 machines.json、plugins.json 是不是合法的 JSON" % name)
+        say("core.cron-duplicate", alt_text.t("doctor.cron_twice", lines=alt_text.t("text.items_sep").join(c[-60:] for c in o["cron_dupes"][:3]))
+            if o["cron_dupes"] else "", alt_text.t("doctor.cron_twice_fix", name=name))
+    say("core.config", alt_text.t("doctor.config_unreadable", error=o["config_error"][:150]) if o.get("config_error") else "",
+        alt_text.t("doctor.config_unreadable_fix", name=name))
     if "skills" in o:  # every machine links the engine's skills (install.py), not only those that run chatlog
         # the folders under that machine's engine's skills/ (its probe), this engine's when the probe does not say
         missing = set(o.get("skills_expected") or engine_skills()) - set(o["skills"]) - skills_off(name)  # a plugin turned off: its skill too
-        say("core.skills", "缺少 skill：%s" % ", ".join(sorted(missing)) if missing else "",
-            "跑 altention apply %s（同步只補不在的連結；壞掉的、指到舊位置的連結要靠 apply 重建）" % name)
+        say("core.skills", alt_text.t("doctor.skills_missing", skills=", ".join(sorted(missing))) if missing else "",
+            alt_text.t("doctor.skills_missing_fix", name=name))
     if instance_repo:
-        say("instance.joined", "" if o.get("instance") else "還沒接上實例", apply_it)
+        say("instance.joined", "" if o.get("instance") else alt_text.t("doctor.no_instance"), apply_it)
     sy = o.get("sync") or {}
     links = sy.get("links") or {}
     if o.get("instance") and sy:  # before the first sync there is nothing to say: it is what makes the links
-        say("instance.memory-link", "已經有實例，但記憶資料夾還沒改指過去（等下一次同步，或手動跑 altention/cron_sync.py）"
+        say("instance.memory-link", alt_text.t("doctor.memory_not_moved")
             if links.get("memory") != "instance" else "", sync_it)
     if "backup" in o or "backup_error" in o:
         out += backup_records(name, o, on)
     elif o.get("instance") and o.get("instance_remote") == "":  # an engine from before ops/remote.py
-        out.append(record("instance.remote", name, "warn", "實例沒有設定同步目的地：只在這台（不是故障）",
-                          "要在多台共用時：git -C %s remote add origin <實例的 repo 網址>，再 git -C %s push -u origin main"
-                          % (o["instance"], o["instance"])))
+        out.append(record("instance.remote", name, "warn", alt_text.t("doctor.instance_no_remote"),
+                          alt_text.t("doctor.instance_no_remote_fix", instance=o["instance"])))
     if o.get("this_machine"):
-        say("core.machine-name", "這台認為自己叫 %s，機器清單上叫 %s：認不出自己的名字時，插件在哪台跑都當成不知道，排程不增不刪"
-            % (o["this_machine"], name) if o["this_machine"] != name else "",
-            "在 %s 上把清單上的名字寫進 ~/.config/altention/host（或改清單的 hostname 欄位）" % name, o["this_machine"])
+        say("core.machine-name", alt_text.t("doctor.name_differs", this_machine=o["this_machine"], name=name) if o["this_machine"] != name else "",
+            alt_text.t("doctor.name_differs_fix", name=name), o["this_machine"])
     if "last_ok" in o:  # 3a.10: three rounds of either, as update.py and the sync count them (C-37 C: at the interval set)
-        for part, label in (("sync", "引擎和實例的同步"), ("update", "引擎更新（update.py）")):
+        for part, label in (("sync", alt_text.t("doctor.label_sync")), ("update", alt_text.t("doctor.label_update"))):
             stale = core_stale("sync" if part == "sync" else "engine-update", o.get("intervals"))
             at = o["last_ok"].get(part)
             if at is None:
                 if part == "update":
-                    out.append(record("core.last-update-ok", name, "off", "引擎更新還沒啟用（3a.10 的 cron 行白天才加）",
-                                      "等 3a.10 白天那步：apply 加上 update.py 那一行"))
+                    out.append(record("core.last-update-ok", name, "off", alt_text.t("doctor.update_not_on"),
+                                      alt_text.t("doctor.update_not_on_fix")))
                 else:
                     turn = first_turn("core", 20, schedule_of("core", "sync", name))  # 20: its line every 15 minutes
                     if turn and not turn[1]:
-                        never_ran("core.last-sync-ok", "%s排程裝上 %d 分鐘了，還沒有成功的紀錄" % (label, turn[0]), sync_it, turn[0])
+                        never_ran("core.last-sync-ok", alt_text.tn("doctor.label_none_yet", int(turn[0]), label=label), sync_it, turn[0])
                     else:
-                        out.append(record("core.last-sync-ok", name, "warn", "%s還沒輪到第一次（排程%s裝上，%d 分鐘內會跑）"
-                                          % (label, just(turn[0]), turn[1]) if turn else "%s還沒有成功的紀錄" % label, sync_it))
+                        out.append(record("core.last-sync-ok", name, "warn", alt_text.tn("doctor.label_first", int(turn[1]), label=label, when=just(turn[0])) if turn else alt_text.t("doctor.label_never", label=label), sync_it))
                 continue
             since = (o.get("now") or at) - at
             if since > stale and not m.get("always_on", True):  # a laptop asleep: shown, not a fault, not told
-                out.append(record("core.last-%s-ok" % part, name, "warn", "%s %d 分鐘沒有成功（這台不常開，不算故障）"
-                                  % (label, since // 60), "等它開機；開著還是這樣就在那台跑一次同步", int(at)))
+                out.append(record("core.last-%s-ok" % part, name, "warn", alt_text.tn("doctor.label_stale_off", int(since // 60), label=label), alt_text.t("doctor.label_stale_off_fix"), int(at)))
                 continue
-            say("core.last-%s-ok" % part, "%s已經 %d 分鐘沒有成功" % (label, since // 60) if since > stale else "",
-                sync_it if part == "sync" else "在 %s 上跑 python3 %s/altention/update.py 看它說什麼" % (name, eng),
+            say("core.last-%s-ok" % part, alt_text.tn("doctor.label_stale", int(since // 60), label=label) if since > stale else "",
+                sync_it if part == "sync" else alt_text.t("doctor.update_run_fix", name=name, eng=eng),
                 int(at))
     for part, last in sorted((o.get("cron_logs") or {}).items()):
-        if "不是這台的正式引擎" in last or "保底" in last:  # the cron line of this machine's engine said it did not run
-            out.append(record("core.cron-%s-log" % part, name, "warn", "%s 那行 cron 最後說：%s" % (part, last[:200]),
-                              "看那台的 ~/.local/state/altention/cron-%s.log" % part))
+        code, words = cron_line(last)
+        if code in ("not-ours", "fallback"):  # the cron line of this machine's engine said it did not run
+            out.append(record("core.cron-%s-log" % part, name, "warn", alt_text.t("doctor.cron_last_words", part=part, words=words[:200]),
+                              alt_text.t("doctor.cron_log_fix", part=part)))
     if o.get("engine_unpacked"):  # shown, never told: it is how this engine was installed (manager 2026-10-14)
-        out.append(record("core.update-unpacked", name, "warn", "引擎不是 git checkout（從壓縮檔解開的）：不會自動更新",
-                          "要新版：下載新的壓縮檔解開到同一個位置再跑 install.sh；要自動更新：改用 git clone 安裝"))
+        out.append(record("core.update-unpacked", name, "warn", alt_text.t("doctor.engine_archive"),
+                          alt_text.t("doctor.engine_archive_fix")))
     if o.get("update_available"):  # notify mode (the instance's core.update): shown, never told (manager 2026-10-14)
         tag = o["update_available"]["tag"][:40]
-        out.append(record("core.update-available", name, "warn", "有新的發佈版本 %s（core.update 是 notify：不會自動更新）" % tag,
-                          "要更新到它：跟 Claude 說「更新引擎」，或在 %s 的引擎跑 python3 altention/update.py --release、./install.sh、"
-                          "python3 ops/doctor.py；要以後自動跟發佈版本：實例的 core.update 設成 release" % name, tag))
+        out.append(record("core.update-available", name, "warn", alt_text.t("doctor.release_new", tag=tag),
+                          alt_text.t("doctor.release_new_fix", name=name), tag))
     if "deps_pending" in o:  # C-08: the engine moved on, the bot's packages did not come: the bot runs the old code
         dp = o["deps_pending"] or {}
-        say("core.deps-pending", "引擎已經更新到 %s，但機器人要的套件沒裝上（%s）：機器人還在跑舊版" % (
-            str(dp.get("head") or "")[:12] or "新版", " ".join(str(dp.get("why") or "原因沒有記下").split())[:160]) if dp else "",
-            "在 %s 的引擎跑 dcbot/install.sh，再在 Discord 打 !restart（或等它自動再試：失敗後一小時一次）；"
-            "機器在那之前重開的話，supervisor 會先自己裝，一直裝不上時先退回舊版跑（只在這台，不推）" % name)
+        say("core.deps-pending", alt_text.t("doctor.deps_missing", head=str(dp.get("head") or "")[:12] or alt_text.t("doctor.new_version"), why=" ".join(str(dp.get("why") or alt_text.t("doctor.no_why_kept")).split())[:160]) if dp else "",
+            alt_text.t("doctor.deps_missing_fix", name=name))
     if "stepped_back" in o:  # C-44: shown only once it has lasted a day; the supervisor moves forward by itself
         sb = o["stepped_back"] or {}
         sb = {} if sb.get("stale") is True else sb  # the step back is not in HEAD's history any more: nothing to say
         back_for = (o.get("now") or 0) - sb["since"] if type(sb.get("since")) in (int, float) else 0
-        say("dcbot.stepped-back", "新版 %s 要的套件一直裝不上，機器人已經用舊版跑了 %d 小時%s" % (
-            str(sb.get("target") or "")[:12] or "?", back_for // 3600, "（套件是新舊混合的，舊版重啟時可能起不來）"
+        say("dcbot.stepped-back", alt_text.tn("doctor.deps_stuck", int(back_for // 3600), target=str(sb.get("target") or "")[:12] or "?", mixed=alt_text.t("doctor.venv_mixed")
             if sb.get("venv") == "mixed" else "") if back_for > 86400 else "",
-            "照通知說的處理：在 %s 的引擎跑 dcbot/install.sh 看 pip 說什麼，裝好之後 supervisor 會自己回到新版" % name)
+            alt_text.t("doctor.deps_stuck_fix", name=name))
     if "update_skipped" in o:  # rounds in a row that never compared with the upstream: the sync takes over, a person needs the why
         sk = o["update_skipped"] or {}
         mins = int(((o.get("now") or 0) - (sk.get("since") or o.get("now") or 0)) // 60) if sk else 0
         if sk and mins > 45 and not m.get("always_on", True):
-            out.append(record("core.update-skipped", name, "warn", "引擎更新連續 %d 分鐘沒跑到比對上游：%s（這台不常開，不算故障）"
-                              % (mins, sk.get("why")), "看那台的 ~/.local/state/altention/last_skip-update"))
+            out.append(record("core.update-skipped", name, "warn", alt_text.tn("doctor.update_skipped_off", int(mins), why=sk.get("why")), alt_text.t("doctor.update_skipped_off_fix")))
         else:
-            say("core.update-skipped", "引擎更新連續 %d 分鐘沒跑到比對上游：%s" % (mins, sk.get("why")) if sk and mins > 45 else "",
-                "照原因處理（鎖：看誰拿著；殘局：在那台 git rebase --abort；fetch：看網路和金鑰），處理完下一輪就會恢復")
+            say("core.update-skipped", alt_text.tn("doctor.update_skipped", int(mins), why=sk.get("why")) if sk and mins > 45 else "",
+                alt_text.t("doctor.update_skipped_fix"))
     if "update_blocked" in o:  # refused upstream: stays refused until a fix is pushed or apply.py is run by hand
         b = o["update_blocked"] or {}
         since = int(((o.get("now") or 0) - (b.get("since") or o.get("now") or 0)) // 60) if b else 0
-        say("core.update-blocked", "上游被擋：%s %s（已經 %d 分鐘）" % (str(b.get("hash", ""))[:12], str(b.get("why", ""))[:160], since)
+        say("core.update-blocked", alt_text.t("doctor.upstream_blocked", hash=str(b.get("hash", ""))[:12], why=str(b.get("why", ""))[:160], for_mins=alt_text.tn("doctor.for_minutes", int(since)))
             if b.get("hash") else "",
-            "在上游推修正，或確定檢查本身誤擋時，從控制端跑 python3 ops/apply.py %s（走 home-pull，不經過這個檢查）" % name)
+            alt_text.t("doctor.upstream_blocked_fix", name=name))
     if "timezone" in o:  # 3a.11: shown, and a setting that cannot be used is a fault (the schedules that need it wait)
         tz = o["timezone"] or {}
         if tz.get("problem"):
-            out.append(record("core.timezone", name, "fail", "排程用的時區不能用：%s（需要時區的排程項目先不做）" % tz["problem"][:160],
-                              "修實例 plugins.json 的 core.timezone（例如 \"Asia/Taipei\"），或拿掉這個鍵改用系統時區"))
+            out.append(record("core.timezone", name, "fail", alt_text.t("doctor.timezone_bad", problem=tz["problem"][:160]),
+                              alt_text.t("doctor.timezone_bad_fix")))
         else:
-            out.append(record("core.timezone", name, "ok", "", "", "%s（%s）" % (tz.get("name") or "不知道", {"setting": "實例設定",
-                              "system-default": "沒有設定，用系統時區"}.get(tz.get("source"), tz.get("source") or "來源不明"))))
+            out.append(record("core.timezone", name, "ok", "", "", alt_text.t("doctor.timezone", zone=tz.get("name") or alt_text.t("doctor.zone_unknown"), source={"setting": alt_text.t("doctor.zone_setting"),
+                              "system-default": alt_text.t("doctor.zone_system")}.get(tz.get("source"), tz.get("source") or alt_text.t("doctor.zone_source_unknown")))))
     if (o.get("schedule_record") or {}).get("line"):  # record-only (3a.11): shown, never told (manager 2026-10-07)
         at = o["schedule_record"].get("round")
         mins = int(((o.get("now") or 0) - at) // 60) if at else None
         late = mins is None or mins > 10
         future = o["schedule_record"].get("future")
-        ahead = "（另有時間在未來的記號，%d 分鐘後，不採信）" % ((future - (o.get("now") or 0)) // 60) if future else ""
+        ahead = alt_text.tn("doctor.future_mark", int((future - (o.get("now") or 0)) // 60)) if future else ""
         out.append(record("core.schedule-record", name, "warn" if late and m.get("always_on", True) else "ok",
-                          ("排程器（只記錄）%s%s" % ("還沒有完整跑完一輪" if mins is None else "最後一輪完整跑完是 %d 分鐘前" % mins,
-                                                ahead)) if late else "", "看那台的 ~/.local/state/altention/cron-schedule.log 和 scheduler/would-run.*.jsonl",
+                          (alt_text.t("doctor.schedule_record", state=alt_text.t("doctor.never_full_round") if mins is None else alt_text.tn("doctor.last_full_round", int(mins)), ahead=ahead)) if late else "", alt_text.t("doctor.schedule_record_fix"),
                           mins))
-    twice = ["%s（兩行以上）" % k for k in o.get("cron_named_twice") or []]
+    twice = [alt_text.t("doctor.twice_lines", k=k) for k in o.get("cron_named_twice") or []]
     later = []  # an old line whose plugin's new lines are not written yet: alone for now (C-16)
     dead = []  # an old line whose program is gone (C-17 S4)
     rep_ = o.get("apply_report") if isinstance(o.get("apply_report"), dict) else {}
     pending = {it.get("plugin") for it in rep_.get("add") or [] if isinstance(it, dict) and it.get("kind") == "cron"}
     gone_items = [it for key in ("gone", "remove", "core") for it in rep_.get(key) or []
                   if isinstance(it, dict) and it.get("status") == "gone"]
-    gone_old = ["%s 的%s：%s" % (it.get("plugin") or "?", "hook" if it.get("kind") == "hook" else "排程",
-                                 str(it.get("installed") or "")[:90]) for it in gone_items]
+    gone_old = [alt_text.t("doctor.gone_item", plugin=it.get("plugin") or "?", kind="hook" if it.get("kind") == "hook" else alt_text.t("doctor.kind_schedule"), line=str(it.get("installed") or "")[:90]) for it in gone_items]
     for it in (rep_.get("remove") or []) + (rep_.get("kept") or []):  # a line of ours a plugin on here no longer asks for
         if not isinstance(it, dict) or it.get("plugin") not in on or it.get("kind") == "hook" or it.get("status") == "gone":
             continue
-        line = "%s 的舊行：%s" % (it["plugin"], str(it.get("installed") or "")[:100])
+        line = alt_text.t("doctor.old_line", plugin=it["plugin"], line=str(it.get("installed") or "")[:100])
         if it.get("status") == "moved":  # the engine's old folder: apply takes it away as it writes the new lines
-            later.append(line + "（搬家前的舊路徑，apply 會換掉）")
+            later.append(line + alt_text.t("doctor.old_path"))
         elif it.get("status") == "extra" and any(str(it.get("installed") or "").strip()[:300] == d for d in o.get("cron_dead") or []):
             dead.append(line)  # its program is not there: it cannot run, so it cannot run twice either
         elif it.get("status") == "extra":
             (later if it["plugin"] in pending else twice).append(line)
-    fix_twice = "在 %s 上先備份（crontab -l > ~/crontab.bak），再在引擎跑 ./install.sh：同一項的舊行會換成新的；還在的話用 crontab -e 刪掉舊的那行" % name
+    fix_twice = alt_text.t("doctor.old_lines_fix", name=name)
     if not twice and dead:
-        out.append(record("plugins.cron-twice", name, "warn", "開著的插件留著舊行，但它們要跑的檔已經不在，跑不起來，不會重複：%s"
-                          % "；".join((dead + later)[:4]), fix_twice))
+        out.append(record("plugins.cron-twice", name, "warn", alt_text.t("doctor.old_lines_dead", lines=alt_text.t("text.clause_sep").join((dead + later)[:4])), fix_twice))
     elif twice or not later:
-        say("plugins.cron-twice", "crontab 裡同一個排程有兩行，或開著的插件留著一行它沒要的舊行（會跟新的一起跑，例如早報收兩次）：%s"
-            % "；".join(twice[:4]) if twice else "", fix_twice)
+        say("plugins.cron-twice", alt_text.t("doctor.old_lines_twice", lines=alt_text.t("text.clause_sep").join(twice[:4])) if twice else "", fix_twice)
     else:  # C-16: nothing runs twice yet; it would once the new lines are written beside a line apply keeps
-        out.append(record("plugins.cron-twice", name, "warn", "開著的插件留著舊行，新行還沒寫上（現在還不會跑兩次）：%s"
-                          % "；".join(later[:4]), fix_twice))
+        out.append(record("plugins.cron-twice", name, "warn", alt_text.t("doctor.old_lines_later", lines=alt_text.t("text.clause_sep").join(later[:4])), fix_twice))
     gone_cron = sum(1 for it in gone_items if it.get("kind") != "hook")
     out.append(record("plugins.old-engine", name, "warn" if gone_old else "ok",
-                      "%d 行排程、%d 個 hook 像是引擎搬家前留下的，但那個舊資料夾已經不在，apply 不會換也不會拿掉"
-                      "（hook 指到不存在的檔，每個事件會出一行 hook error；排程跑不起來，不會重複）：%s"
-                      % (gone_cron, len(gone_items) - gone_cron, "；".join(gone_old)) if gone_old else "",
-                      "那是這個引擎搬家前的資料夾的話，從控制端跑 python3 ops/apply.py %s --moved-from <舊資料夾>，"
-                      "一次全部換掉；不是的話那是別人的，留著" % name))
+                      alt_text.t("doctor.gone_old", lines=alt_text.tn("doctor.gone_lines", int(gone_cron)), hooks=alt_text.tn("doctor.gone_hooks", int(len(gone_items) - gone_cron)), items=alt_text.t("text.clause_sep").join(gone_old)) if gone_old else "",
+                      alt_text.t("doctor.gone_old_fix", name=name)))
     if "apply_report" in o:  # 3a.12, report only
         try:
             out.append(would_apply_record(name, o.get("apply_report"), o.get("now") or 0, m.get("always_on", True),
@@ -1699,45 +1685,41 @@ def check(name, m, head, instance_repo=None):
                                       alt_text.t("doctor.plugin_blocked_fix", machine=name, plugin=plugin_name, apply=apply_it),
                                       value=plugin_name))
         except Exception as e:  # one machine's report must never stop the checks of the others (#code-review 2026-10-09)
-            out.append(record("plugins.would-apply", name, "warn", "套用報告讀不懂（%s: %s）" % (type(e).__name__, str(e)[:120]),
-                              "看那台的 ~/.local/state/altention/scheduler/apply-report.*.json"))
+            out.append(record("plugins.would-apply", name, "warn", alt_text.t("doctor.report_unreadable", name=type(e).__name__, error=str(e)[:120]),
+                              alt_text.t("doctor.report_unreadable_fix")))
     if "instance_held" in o:  # held until a fix is pushed (taken by the next round) or apply.py takes it
         ih = o["instance_held"] or {}
         since = int(((o.get("now") or 0) - (ih.get("since") or o.get("now") or 0)) // 60) if ih else 0
-        say("core.instance-held", "實例上游被擋：%s %s（已經 %d 分鐘）；這台的實例有 %s 個 commit 還沒推出去，等上游修好"
-            % (str(ih.get("hash") or "?")[:12], str(ih.get("why", ""))[:160], since, ih.get("ahead", "?")) if ih else "",
-            "在上游推修正（下一輪自動拉進來、自動推出去），或確定是檢查誤擋時，從控制端跑 python3 ops/apply.py %s"
-            "（ops/instance.py pull --take-refused，不經過檢查）" % name)
+        say("core.instance-held", alt_text.tn("doctor.instance_upstream_blocked", ih.get("ahead", "?"), hash=str(ih.get("hash") or "?")[:12], why=str(ih.get("why", ""))[:160], for_mins=alt_text.tn("doctor.for_minutes", int(since))) if ih else "",
+            alt_text.t("doctor.instance_upstream_blocked_fix", name=name))
     if "unchecked" in o:
         u = o["unchecked"]
         ok = (o.get("last_ok") or {}).get("update")
         if u and len(u) > 4 and u[4] is not None and ok is not None and ok > u[4]:
             u = None  # update.py worked since (its took-refused may not have been written: no record by then)
-        say("core.took-unchecked", "update 沒在檢查時拉進了沒檢查過的版本（%s，%s）：%s" % (u[0], u[1], u[3][:200]) if u else "",
-            "看 %s 的 update 為什麼停了；它恢復後第一輪會重新判斷（~/.local/state/altention/alerts、cron-update.log）" % name)
-    for part, label in (("update", "引擎更新"), ("sync", "同步")):
+        say("core.took-unchecked", alt_text.t("doctor.unchecked_pulled", at=u[0], kind=u[1], said=u[3][:200]) if u else "",
+            alt_text.t("doctor.unchecked_pulled_fix", name=name))
+    for part, label in (("update", alt_text.t("doctor.label_engine_update")), ("sync", alt_text.t("doctor.label_sync_short"))):
         if "fallbacks" not in o:
             break
         # since then, a round that came to its end: for update.py any (a refusing round writes alive, not ok)
         fb, ok = o["fallbacks"].get(part), o.get("update_alive_at") if part == "update" else (o.get("last_ok") or {}).get(part)
         used = fb and (fb[4] is None or ok is None or fb[4] > ok)
-        say("core.fallback-%s" % part, "%s跑不完，用了保底（%s，%s）：%s" % (label, fb[0], fb[1], fb[3][:200]) if used else "",
-            "看 %s 的 ~/.local/state/altention/alerts 和 cron-%s.log；下一輪正常跑完就會消失" % (name, part))
+        say("core.fallback-%s" % part, alt_text.t("doctor.fallback_used", label=label, at=fb[0], kind=fb[1], said=fb[3][:200]) if used else "",
+            alt_text.t("doctor.fallback_used_fix", name=name, part=part))
     if o.get("alerts"):
         last = o["alerts"][-1]
-        out.append(record("core.alerts", name, "warn", "這台最近 24 小時記下 %d 則要通知的事，最新一則（%s，%s）：%s"
-                          % (len(o["alerts"]), last[0], last[1], last[3][:160]),
-                          "在 %s 上看 ~/.local/state/altention/alerts（更早的也留在裡面；超過 24 小時就不再列在這裡）" % name,
-                          len(o["alerts"])))
+        out.append(dict(record("core.alerts", name, "warn", alt_text.tn("doctor.alerts", len(o["alerts"]), at=last[0], kind=last[1], said=last[3][:160]),
+                               alt_text.t("doctor.alerts_fix", name=name),
+                               len(o["alerts"])), latest=str(last[0])))  # i18n 2b: the boards read when from here
     if "stray_bot" in o and not is_standby:  # (a standby keeps the token: lease_records says what of it)
-        say("dcbot.stray-settings", "這台有機器人的 token，但機器清單說機器人在別台。如果機器人其實就在這台，表示它認不出自己"
-            "在清單上的名字（它現在認為自己叫 %s；檢查 ~/.config/altention/host 或清單的 hostname 欄位）" % o.get("this_machine")
-            if o["stray_bot"] else "", "先確認機器人在哪台：在這台的話，把清單上的名字寫進 ~/.config/altention/host；確定不在這台，再在自己的終端機刪掉這台的 "
-            "~/.config/altention/secrets/core/discord-token（還沒搬的話是 ~/.config/dcbot/env）")
-    for part, label in (("engine", "引擎同步"), ("instance", "實例同步")):
+        say("dcbot.stray-settings", alt_text.t("doctor.token_elsewhere", this_machine=o.get("this_machine"))
+            if o["stray_bot"] else "", alt_text.t("doctor.token_elsewhere_fix"))
+    for part, label in (("engine", alt_text.t("doctor.label_engine_sync")), ("instance", alt_text.t("doctor.label_instance_sync"))):
         if part in sy:
             err = (sy.get(part) or {}).get("error")
-            say("sync.%s" % part, "%s失敗：%s" % (label, err[:150]) if err and err != "沒有設定遠端，不用更新" else "", sync_it)
+            say("sync.%s" % part, alt_text.t("doctor.label_failed", label=label, error=err[:150]) if err else "", sync_it)  # (no remote is
+            # code 0 with a note, never an error: sync.run_repo appends a note only when update fails, since 2.2)
     ahead = (sy.get("engine") or {}).get("ahead")
     backs = (sy.get("engine") or {}).get("rollbacks")  # on releases (core.update not branch): the supervisor's, kept here
     backs = backs if type(backs) is int and 0 <= backs else 0
@@ -1746,87 +1728,74 @@ def check(name, m, head, instance_repo=None):
     step_backs = (sy.get("engine") or {}).get("steps")  # C-44: step backs while packages install, any mode, never to push
     step_backs = step_backs if type(step_backs) is int and 0 <= step_backs else 0
     if type(ahead) is int and ahead > 0 and step_backs and step_backs + backs >= ahead:
-        out.append(record("sync.engine-ahead", name, "warn", "這台在用舊版等套件（新版要的套件裝不上），引擎有 %d 個這台的退路 commit" % ahead,
-                          "套件裝好後 supervisor 會自己回到新版、上游前進時同步也會丟掉它；這個 commit 不要推（%s/bin/home-git push 會把舊版推上上游）。"
-                          "要現在處理：在 %s 的引擎跑 dcbot/install.sh" % (eng, name), ahead))
+        out.append(record("sync.engine-ahead", name, "warn", alt_text.tn("doctor.step_back", int(ahead)),
+                          alt_text.t("doctor.step_back_fix", eng=eng, name=name), ahead))
     elif type(ahead) is int and ahead > 0 and backs >= ahead:  # C-07: what the rollback notice says, not "push it"
-        out.append(record("sync.engine-ahead", name, "ok", "", "", "這台的退回 commit（%d 個）留在本機：core.update 不是 branch，"
-                          "下一個發佈版本會取代它，不用推" % ahead))
+        out.append(record("sync.engine-ahead", name, "ok", "", "", alt_text.t("doctor.rollback_kept", ahead=int(ahead))))
     elif type(ahead) is int and ahead > 0 and (backs or unsure or step_backs):  # rollbacks among them: never "push it" as it is
-        out.append(record("sync.engine-ahead", name, "warn", "引擎有 %d 個這台的 commit 不在上游：同步不推引擎（不是故障）" % ahead,
-                          "不要直接推：先請人看 git log（在 %s 上 git -C %s log @{u}..）是哪些。" % (name, eng)
-                          + ("其中 %d 個是 supervisor 的退回 commit（dcbot: roll back…），不要推它們，留給下一個發佈版本取代；"
-                             % backs if backs else "")
-                          + ("其中 %d 個是 supervisor 的退路 commit（dcbot: step back…，套件裝不上時先用舊版跑），不要推它們；"
-                             % step_backs if step_backs else "")
-                          + ("其中 %d 個標題是退回或退路（dcbot: roll back… 或 step back…）、內容卻不只是那樣（可能被 amend 加了別的檔），"
-                             "照原樣推出去等於把退回推上上游；" % unsure if unsure else "")
-                          + "只有自己的、確定沒有私人值的 commit 才推（%s/bin/home-git push），退回壓在它們下面時要先處理掉" % eng,
+        out.append(record("sync.engine-ahead", name, "warn", alt_text.tn("doctor.engine_ahead", int(ahead)),
+                          alt_text.t("doctor.engine_ahead_look", name=name, eng=eng)
+                          + (alt_text.tn("doctor.engine_ahead_backs", int(backs)) if backs else "")
+                          + (alt_text.tn("doctor.engine_ahead_steps", int(step_backs)) if step_backs else "")
+                          + (alt_text.tn("doctor.engine_ahead_unsure", int(unsure)) if unsure else "")
+                          + alt_text.t("doctor.engine_ahead_push", eng=eng),
                           ahead))
     elif type(ahead) is int and ahead > 0:  # C-31: the sync never pushes the engine; shown, not a problem (an int only:
         # 1e300 or NaN from a hand-edited file are numbers to JSON)
-        out.append(record("sync.engine-ahead", name, "warn", "引擎有 %d 個這台的 commit 不在上游：同步不推引擎（不是故障）" % ahead,
-                          "要推的話先在 %s 上 git -C %s log @{u}.. 看是哪些、確定裡面沒有私人的值，再跑 %s/bin/home-git push"
-                          % (name, eng, eng), ahead))
+        out.append(record("sync.engine-ahead", name, "warn", alt_text.tn("doctor.engine_ahead", int(ahead)),
+                          alt_text.t("doctor.engine_ahead_fix", name=name, eng=eng), ahead))
     for part in ("engine", "instance"):
         for line in (sy.get(part) or {}).get("rescued") or []:
-            say("sync.rescued", "被中斷的 rebase 救回來的修改還沒合併回去（git stash 或 .git/altention-saved/）：%s（%s）" % (line[:80], part),
-                "在 %s 的%s資料夾（很多頻道共用，不要動別人的）：git stash 那種是 `git stash list` 裡訊息為"
-                "「edits saved by an interrupted rebase」的那一筆，`git stash apply stash@{N}` 合併、確認後"
-                "`git stash drop stash@{N}`（一定要帶編號）；.git/altention-saved/<資料夾> 那種，把要留的檔案複製回來後"
-                "只刪那一個資料夾" % (name, "引擎" if part == "engine" else "實例"))
+            say("sync.rescued", alt_text.t("doctor.saved_edits", line=line[:80], part=part),
+                alt_text.t("doctor.saved_edits_fix", name=name, folder=alt_text.t("doctor.folder_engine") if part == "engine" else alt_text.t("doctor.folder_instance")))
     twice = sorted(set(links.get("twice") or []) | set(o.get("kept_twice") or []))
     urgent = [t for t in twice if t.startswith("skills/council/data/")]  # council never reads the extra copy
     others = [t for t in twice if t not in urgent]
-    merge = "在實例裡把帶機器名的那一份（檔名多一段 .<機器名>）併進正本，再刪掉它"
+    merge = alt_text.t("doctor.machine_copy_fix")
     if o.get("instance") or twice:
-        say("instance.council-copies", "council 的資料有另存的副本（council 只讀正本，副本裡的內容等於沒生效），需要盡快合併：%s"
-            % "、".join(urgent[:5]) if urgent else "", merge)
-        say("instance.kept-twice", "搬到實例時有同名但內容不同的檔，兩份都留著，請合併：%s" % "、".join(others[:5]) if others else "", merge)
+        say("instance.council-copies", alt_text.t("doctor.council_copies", files=alt_text.t("text.items_sep").join(urgent[:5])) if urgent else "", merge)
+        say("instance.kept-twice", alt_text.t("doctor.move_copies", files=alt_text.t("text.items_sep").join(others[:5])) if others else "", merge)
     if sy:
-        say("sync.links", "改連結時出錯：%s" % links["error"][:150] if links.get("error") else "", sync_it)
-        say("sync.config", "同步時設定讀不出來：%s" % sy["config_error"][:150] if sy.get("config_error") else "",
-            "檢查 %s 上實例的 machines.json、plugins.json 是不是合法的 JSON" % name)
-    for key, label in (("tmp_inodes", "檔案數"), ("tmp_space", "空間")):
+        say("sync.links", alt_text.t("doctor.links_error", error=links["error"][:150]) if links.get("error") else "", sync_it)
+        say("sync.config", alt_text.t("doctor.sync_config_unreadable", error=sy["config_error"][:150]) if sy.get("config_error") else "",
+            alt_text.t("doctor.config_unreadable_fix", name=name))
+    for key, label in (("tmp_inodes", alt_text.t("doctor.tmp_inodes")), ("tmp_space", alt_text.t("doctor.tmp_space"))):
         if key in o:
-            say("core.%s" % key.replace("_", "-"), "/tmp 的%s用了 %d%%（滿了之後 Claude、機器人和測試都會出錯）" % (label, o[key])
-                if (o[key] or 0) >= 80 else "", "清掉 %s 上 /tmp 裡不用的檔案（先用 du 或 find 看是誰佔的）" % name, o[key])
+            say("core.%s" % key.replace("_", "-"), alt_text.t("doctor.tmp_full", label=label, pct=int(o[key]))
+                if (o[key] or 0) >= 80 else "", alt_text.t("doctor.tmp_full_fix", name=name), o[key])
     if "entry_links" in o:  # C-17 S4: the command every instruction uses
         el = o["entry_links"]
-        said_ = {"missing": "沒有", "file": "是一般檔案，不是連結", "broken": "指到不存在的檔", "old-name": "經過一個現在是連結的舊名字指到這個引擎，舊名字拿掉就斷",
-                 "elsewhere": "指到另一個引擎的 altention", "other": "指到別的程式"}
+        said_ = {"missing": alt_text.t("doctor.link_missing"), "file": alt_text.t("doctor.link_file"), "broken": alt_text.t("doctor.link_broken"), "old-name": alt_text.t("doctor.link_old_name"),
+                 "elsewhere": alt_text.t("doctor.link_elsewhere"), "other": alt_text.t("doctor.link_other")}
         a_ = el.get("altention", "ok")
         bad = ["~/.local/bin/altention %s" % said_[a_]] if a_ in said_ else []
         if el.get("alt") in ("broken", "old-name", "elsewhere"):
             bad.append("~/.local/bin/alt %s" % said_[el["alt"]])
         status_ = "fail" if a_ in ("missing", "broken", "elsewhere") else ("warn" if bad else "ok")
-        out.append(record("core.entry", name, status_, "；".join(bad) if bad else "",
-                          "在 %s 的引擎資料夾跑 python3 bin/altention --link（一般檔案或別的程式的連結要先自己移開）" % name))
+        out.append(record("core.entry", name, status_, alt_text.t("text.clause_sep").join(bad) if bad else "",
+                          alt_text.t("doctor.link_fix", name=name)))
     if o.get("instance") and sy:  # as instance.memory-link: the first sync makes these links
         for path_name, state in (o.get("engine_paths") or {}).items():  # git no longer has it (after 2.3b) and no link stands there
-            say("instance.engine-link.%s" % path_name.replace("/", "-"), "%s/%s 不是指向實例的連結（%s）；寫進去的東西不會同步"
-                % (eng, path_name, "是一般資料夾" if state == "folder" else "不存在") if state in ("folder", "missing") else "",
-                ("同步不會動一般資料夾：先把 %s/%s 裡實例的 %s/%s 沒有的檔搬過去（同名但內容不同的，比過再決定留哪份），"
-                 "把這個資料夾移到別處（不要刪），再%s，它會建連結" % (eng, path_name, o["instance"], path_name, sync_it)
-                 if state == "folder" else "%s就好，它會建連結" % sync_it)
-                + "；跑完還在，看 sync.links 的錯誤，和實例 plugins.json 的 sync.owns 有沒有列 %s" % path_name, state)
-    say("dcbot.events-bad", "機器人有 %d 個處理失敗的事件在 dcbot/state/events-bad/（看 supervisor.out 的錯誤）" % o["events_bad"]
-        if o.get("events_bad") else "", "看 %s 上 dcbot/state/supervisor.out 的錯誤；處理完把 events-bad/ 裡的檔案移走" % name)
+            say("instance.engine-link.%s" % path_name.replace("/", "-"), alt_text.t("doctor.engine_link", eng=eng, path_name=path_name, state=alt_text.t("doctor.is_plain_folder") if state == "folder" else alt_text.t("doctor.not_there")) if state in ("folder", "missing") else "",
+                (alt_text.t("doctor.engine_link_folder_fix", eng=eng, path_name=path_name, instance=o["instance"], sync_it=sync_it)
+                 if state == "folder" else alt_text.t("doctor.engine_link_fix", sync_it=sync_it))
+                + alt_text.t("doctor.engine_link_still", path_name=path_name), state)
+    say("dcbot.events-bad", alt_text.tn("doctor.events_bad", int(o["events_bad"]))
+        if o.get("events_bad") else "", alt_text.t("doctor.events_bad_fix", name=name))
     if "routes_without_pid" in o:  # shown, not told: such a pane still reports; nothing is failing
         _old = o.get("routes_without_pid") or []
         out.append(record("dcbot.routes-without-pid", name, "warn" if _old else "ok",
-                          "路由表（dcbot/state/routes.json）有 %d 筆舊格式的路由沒有記窗格的行程（頻道 %s）：tmux server 重啟後窗格編號"
-                          "重排，別的窗格可能被當成它" % (len(_old), "、".join(_old[:5])) if _old else "",
-                          "在那些頻道 /detach 再 /attach 一次（%s 上的窗格），路由會照現在的格式重寫" % name if _old else ""))
+                          alt_text.tn("doctor.routes_old", len(_old), channels=alt_text.t("text.items_sep").join(_old[:5])) if _old else "",
+                          alt_text.t("doctor.routes_old_fix", name=name) if _old else ""))
     if isinstance(o.get("panes_gone"), dict):  # shown, not told (C-201 6.1): nothing removes them, nothing is failing
         _r = [c for c in (o["panes_gone"].get("routes") or []) if isinstance(c, str)]
         _c = [c for c in (o["panes_gone"].get("channels") or []) if isinstance(c, str)]
         out.append(record("dcbot.panes-gone", name, "warn" if (_r or _c) else "ok",
-                          "有紀錄指向已經不在的 tmux 窗格：%s" % ("；".join(
-                              ([("路由表（dcbot/state/routes.json）%d 筆（頻道 %s）" % (len(_r), "、".join(_r[:5])))] if _r else []) +
-                              ([("機器人的頻道紀錄 %d 個（頻道 %s）" % (len(_c), "、".join(_c[:5])))] if _c else [])))
+                          alt_text.t("doctor.panes_gone", items=alt_text.t("text.clause_sep").join(
+                              ([(alt_text.t("doctor.routes_named", n=len(_r), channels=alt_text.t("text.items_sep").join(_r[:5])))] if _r else []) +
+                              ([(alt_text.t("doctor.records_named", n=len(_c), channels=alt_text.t("text.items_sep").join(_c[:5])))] if _c else [])))
                           if (_r or _c) else "",
-                          "只列出，沒有刪：還要的頻道在新的窗格 /attach 接回；不要的在那個頻道 /detach 卸下" if (_r or _c) else "",
+                          alt_text.t("doctor.panes_gone_fix") if (_r or _c) else "",
                           {"routes": len(_r), "channels": len(_c)}))
     if isinstance(o.get("where_seen"), dict) and "dcbot" in roles:  # shown, not told (C-201): the look's last findings
         _ws = o["where_seen"]
@@ -1834,45 +1803,38 @@ def check(name, m, head, instance_repo=None):
         _at = _time(_ws.get("at"))
         _late = _at is not None and o.get("now") and o["now"] - _at > WHERE_LATE
         out.append(record("dcbot.where", name, "warn" if (_g or _t or _late) else "ok",
-                          "；".join(([("%d 個頻道的窗格不見了（頻道 %s）" % (len(_g), "、".join(_g[:5])))] if _g else []) +
-                                   ([("%d 個頻道的紀錄沒有窗格的程序，對帳不確定窗格是不是同一個（頻道 %s）" % (len(_t), "、".join(_t[:5])))] if _t else []) +
-                                   ([("機器人上次對帳是 %s，之後沒有再對（機器人沒在跑，或對帳停了）" % stamp(_at))] if _late else []))
+                          alt_text.t("text.clause_sep").join(([(alt_text.tn("doctor.panes_lost", len(_g), channels=alt_text.t("text.items_sep").join(_g[:5])))] if _g else []) +
+                                   ([(alt_text.tn("doctor.panes_untold", len(_t), channels=alt_text.t("text.items_sep").join(_t[:5])))] if _t else []) +
+                                   ([(alt_text.t("doctor.look_stopped", at=stamp(_at)))] if _late else []))
                           if (_g or _t or _late) else "",
-                          "窗格不見了的：在那台把 Claude Code 開起來再 /attach，或不要了就在那個頻道 /detach；不確定的：在那個頻道 "
-                          "/detach 再 /attach 一次（會記下程序）；對帳停了：看 %s 上 dcbot/state/supervisor.out 裡 [look] 開頭的行" % name
+                          alt_text.t("doctor.look_fix", name=name)
                           if (_g or _t or _late) else "", {"gone": len(_g), "unsure": len(_t)}))
     if "ownerless" in o and "dcbot" in roles:  # shown, not told: for the owner to decide, nothing is failing
         kept = (o.get("ownerless") or {}).get("kept")
         kept = [k for k in kept if isinstance(k, dict) and isinstance(k.get("name"), str)] if isinstance(kept, list) else []
         seen = _time((o.get("ownerless") or {}).get("at"))
-        old = "（這份清單是 %s 寫的，機器人之後沒有再看過：可能已經不是現況）" % stamp(seen) \
+        old = alt_text.t("doctor.list_old", at=stamp(seen)) \
             if seen is not None and o.get("now") and o["now"] - seen > 3600 else ""
         out.append(record("dcbot.ownerless-sessions", name, "warn" if kept else "ok",
-                          "機器人的 tmux 上有 %d 個頻道已經不在的 Claude 對話沒有自動關掉（不確定能不能關）：%s%s" % (len(kept), "；".join(
-                              "%s（原本的頻道 %s，閒置 %s 小時，%s）" % (k["name"], k.get("channel", "?"), k.get("idle_hours", "?"), k.get("why", "?"))
-                              for k in kept[:5]), old) if kept else "",
-                          "在 %s 上 tmux -L <機器人的 socket> attach -t <名字> 看它在做什麼；不要了就 tmux -L <機器人的 socket> kill-session -t <名字>"
-                          "（對話內容還在，之後可以在它的資料夾 claude --resume）" % name, len(kept)))
+                          alt_text.tn("doctor.ownerless", len(kept), items=alt_text.t("text.clause_sep").join(
+                              alt_text.tn("doctor.ownerless_row", k.get("idle_hours", "?"), name=k["name"], channel=k.get("channel", "?"), why=k.get("why", "?"))
+                              for k in kept[:5]), old=old) if kept else "",
+                          alt_text.t("doctor.ownerless_fix", name=name), len(kept)))
     if "posts_failed" in o and "dcbot" in roles:  # shown, not told: the notification path is what is down
         n = o.get("posts_failed") or 0
         out.append(record("dcbot.posts-failed", name, "warn" if n else "ok",
-                          "機器人有 %d 則通知（altention dc notify）送不出去，留在 dcbot/state/posts-failed/：指定的頻道、預設的通知頻道和 #audit 都沒送成"
-                          "（頭 24 小時每 5 分鐘重試一次）" % n if n else "",
-                          "看 %s 上 dcbot/state/posts-failed/ 裡每個檔的 text（通知的內容）和 dcbot/state/supervisor.out 的錯誤；"
-                          "Discord 通了它們會自己送出並消失，超過 24 小時的讀完自己移走" % name, n))
+                          alt_text.tn("doctor.posts_failed", int(n)) if n else "",
+                          alt_text.t("doctor.posts_failed_fix", name=name), n))
     if "posts_bad" in o and "dcbot" in roles:  # shown, not told: the sender's channel was told at the time (C-75)
         n = o.get("posts_bad") or 0
         out.append(record("dcbot.posts-bad", name, "warn" if n else "ok",
-                          "機器人有 %d 則 altention dc post 貼出去了、但交給對方頻道的 Claude 時出錯，那個 Claude 沒收到；"
-                          "內容留在 dcbot/state/posts-bad/" % n if n else "",
-                          "看 %s 上 dcbot/state/posts-bad/ 裡每個檔的 channel（要給哪個頻道）和 text（內容），還要的話請寄件的 Claude "
-                          "再送一次（或自己貼給那個頻道）；錯誤在 dcbot/state/supervisor.out；處理完把檔案移走" % name, n))
+                          alt_text.tn("doctor.posts_bad", int(n)) if n else "",
+                          alt_text.t("doctor.posts_bad_fix", name=name), n))
     if o.get("cards_failed") and "dcbot" in roles:  # update cards: said once the bot's retries kept failing 15 minutes
         n = o["cards_failed"]  # (a card stuck at ⏳ for hours looks like an update still running; #bot-dev 2026-10-19)
         out.append(record("dcbot.cards-failed", name, "warn",
-                          "#update 有 %d 張更新卡片一直貼不上去（Discord 那邊出錯），機器人每 5 分鐘再試，留在 dcbot/state/posts-failed/" % n,
-                          "看 %s 上 dcbot/state/supervisor.out 的錯誤（例如機器人在 #update 沒有權限）；修好之後，"
-                          "讀完 dcbot/state/posts-failed/ 裡那幾個檔（卡片的內容）就移走" % name, n))
+                          alt_text.tn("doctor.update_cards_failed", int(n)),
+                          alt_text.t("doctor.update_cards_failed_fix", name=name), n))
     tp = o.get("typed_as_paste") or {}
     if "typed_as_paste" in o and "dcbot" in roles:  # shown for a week after the last time; a warning, not told
         at, days = _time(tp.get("at")), None
@@ -1881,81 +1843,71 @@ def check(name, m, head, instance_repo=None):
         recent = days is not None and -REPORT_AHEAD / 1440.0 <= days < 7  # dated ahead: not believed, as every mark
         odd = bool(tp) and (at is None or (days is not None and days < -REPORT_AHEAD / 1440.0))
         out.append(record("dcbot.typed-as-paste", name, "warn" if recent or odd else "ok",
-                          ("機器人打的長訊息被 Claude Code 當成貼上（最近一次 %s，累計 %s 次）：長行會被包成貼上的內容、不被當成使用者的指示"
-                           % (stamp(at), tp.get("count", "?")) if recent else
-                           "dcbot/state/typed-as-paste.json 讀不懂（時間不是時間，或在未來）：不知道機器人打的長訊息有沒有被當成貼上") if recent or odd else "",
-                          "Claude Code 的貼上門檻可能變了：照 docs/gotchas.md「打字的節奏」重量一次，調 altention/connectors/claude_code/typist.py 的 TYPE_CHUNK／TYPE_PAUSE"
-                          "（改完刪掉 %s 上的 dcbot/state/typed-as-paste.json）" % name if recent else
-                          "看 %s 上的 dcbot/state/typed-as-paste.json：不是機器人寫的樣子就刪掉它" % name))
+                          (alt_text.tn("doctor.typed_as_paste", tp.get("count", "?"), at=stamp(at)) if recent else
+                           alt_text.t("doctor.typed_as_paste_odd")) if recent or odd else "",
+                          alt_text.t("doctor.typed_as_paste_fix", name=name) if recent else
+                          alt_text.t("doctor.typed_as_paste_odd_fix", name=name)))
     if "enter_differs" in o and "dcbot" in roles:  # shown, never told (manager 2026-10-09)
         times = (o.get("enter_differs") or {}).get("times")
         week = [t for t in times if _time(t) is not None and 0 <= (o.get("now") or 0) - t < 7 * 86400] if isinstance(times, list) else []
         out.append(record("dcbot.enter-differs", name, "warn" if len(week) >= ENTER_DIFFERS else "ok",
-                          "機器人自己的對話裡，按 Enter 時輸入框的字跟它打的對不上，這一週 %d 次（最近 %s）：比對認不得 Claude Code 的某種畫法，或有人在那些對話裡打字"
-                          % (len(week), stamp(max(week))) if len(week) >= ENTER_DIFFERS else "",
-                          "看 %s 上 dcbot/state/supervisor.out 裡 [enter] 開頭的行是哪些頻道、打了多少字；是畫法的問題就補 dcbot/bot/events.py 的 same_typed" % name,
+                          alt_text.tn("doctor.enter_mismatch", len(week), at=stamp(max(week))) if len(week) >= ENTER_DIFFERS else "",
+                          alt_text.t("doctor.enter_mismatch_fix", name=name),
                           len(week)))
     if "dcbot" in roles:
         out.extend(bot_notes(name, o))
         sec = o.get("planner_secretary") if isinstance(o.get("planner_secretary"), dict) else None
         if sec and sec.get("folder") and sec.get("cwd") != sec.get("folder"):  # never changed for them: said
             out.append(record("planner.secretary", name, "warn",
-                              "秘書提醒叫醒的頻道（planner.channel）%s，不是秘書自己的資料夾 %s：早報和回顧的說明（CLAUDE.md）和短期計畫不在它那裡。"
-                              "可以把秘書搬到自己的頻道 #secretary" % ("工作目錄是 %s" % sec["cwd"] if sec.get("cwd") else "不是機器人管的 Claude 頻道",
-                                                                 sec["folder"]),
-                              SECRETARY_FIX + "；原本的頻道照舊，不用動"))
+                              alt_text.t("doctor.secretary_elsewhere", where=alt_text.t("doctor.where_cwd", cwd=sec["cwd"]) if sec.get("cwd") else alt_text.t("doctor.where_not_bot"), folder=sec["folder"]),
+                              alt_text.t("doctor.secretary_fix", setting=SECRETARY_SETTING) + alt_text.t("doctor.secretary_keep")))
     shut = [d for d in o.get("open_dirs") or [] if d != "~/.cache"]
-    say("core.private-dirs", "私人資料夾別的帳號讀得到（應該是 700）：%s" % "、".join(shut) if shut else "",
-        "在 %s 上：chmod 700 %s" % (name, " ".join(shut)))
+    say("core.private-dirs", alt_text.t("doctor.private_loose", folders=alt_text.t("text.items_sep").join(shut)) if shut else "",
+        alt_text.t("doctor.private_loose_fix", name=name, folders=" ".join(shut)))
     if "~/.cache" in (o.get("open_dirs") or []):  # Claude Code's own installer makes it 755: a reminder, not a problem
-        out.append(record("core.cache-open", name, "warn", "~/.cache 別的帳號讀得到（Claude Code 的安裝程式就是這樣建的，不是故障）；"
-                          "chatlog 的資料也在裡面，這台有別的帳號就收起來", "在 %s 上：chmod 700 ~/.cache" % name))
+        out.append(record("core.cache-open", name, "warn", alt_text.t("doctor.cache_loose"), alt_text.t("doctor.cache_loose_fix", name=name)))
     guide = ""
     if not o.get("global_md"):
-        guide = "這台用的是自己的全域說明（~/.claude/CLAUDE.md 第一行不是 altention 的記號），不會收到引擎和實例的更新" \
-            if o.get("global_md_state") == "own" else "~/.claude/CLAUDE.md 沒有連到共用的全域說明（%s）" % o.get("global_md_state", "?")
-    say("core.global-guide", guide, ("要留的內容併進實例的 CLAUDE.global.md，刪掉 %s 上的 ~/.claude/CLAUDE.md，再%s" % (name, sync_it))
-        if o.get("instance") else ("這台沒有實例：要留的內容併進引擎的 CLAUDE.global.md（或先建實例），刪掉 %s 上的 "
-                                   "~/.claude/CLAUDE.md，再跑 %s" % (name, apply_it)), o.get("global_md_state"))
+        guide = alt_text.t("doctor.global_own") \
+            if o.get("global_md_state") == "own" else alt_text.t("doctor.global_not_linked", state=o.get("global_md_state", "?"))
+    say("core.global-guide", guide, (alt_text.t("doctor.global_fix", name=name, sync_it=sync_it))
+        if o.get("instance") else (alt_text.t("doctor.global_fix_no_instance", name=name, apply_it=apply_it)), o.get("global_md_state"))
     edited = o.get("global_edited") or []
-    say("core.global-guide-edited", "全域說明（~/.claude/CLAUDE.md）被改過、沒有覆寫，需要人看：實例的 global-notes-edited/ 有 %s。"
-        "處理方式：要留的內容併進實例的 CLAUDE.global.md；刪掉 global-notes-edited/ 裡看過的那幾個檔"
-        "（整個資料夾刪掉也可以，同步會提交刪除）；再刪掉 ~/.claude/CLAUDE.md，下一輪同步會重組" % "、".join(edited[:3]) if edited else "",
-        "要留的內容併進實例的 CLAUDE.global.md，刪掉 global-notes-edited/ 裡看過的檔，再刪掉 ~/.claude/CLAUDE.md")
+    say("core.global-guide-edited", alt_text.t("doctor.global_edited", files=alt_text.t("text.items_sep").join(edited[:3])) if edited else "",
+        alt_text.t("doctor.global_edited_short"))
     if "dcbot" in roles:  # each step only means something once the one before it holds
         beat = o["bot_heartbeat_age"]
-        steps = (("dcbot.settings", o["bot_env"], "機器人：還沒有 token（~/.config/altention/secrets/core/discord-token），不會啟動",
-                  "在 %s 上，在自己的終端機跑 %s/install.sh discord（只問 token，其他的自己查；寫好就接著安裝那台）" % (name, eng)),
-                 ("dcbot.cron", o["bot_cron"], "機器人：沒有排程", apply_it),
-                 ("dcbot.supervisor", o["bot_supervisor"], "機器人：supervisor 沒在跑",
-                  "等 cron 帶起來（5 分鐘內）；還是沒有就看 %s 上的 dcbot/state/supervisor.out" % name),
-                 ("dcbot.heartbeat", beat is not None and beat <= 120, "機器人：沒有心跳（%s）"
-                  % ("從未啟動" if beat is None else "%d 秒前" % beat), "機器人沒有心跳時 Discord 上的指令也沒有用：SSH 到 %s 照 dcbot/SUPERVISOR-RESCUE.md 做（先看 dcbot/state/supervisor.out）" % name))
+        steps = (("dcbot.settings", o["bot_env"], alt_text.t("doctor.bot_no_token"),
+                  alt_text.t("doctor.bot_no_token_fix", name=name, eng=eng)),
+                 ("dcbot.cron", o["bot_cron"], alt_text.t("doctor.bot_no_schedule"), apply_it),
+                 ("dcbot.supervisor", o["bot_supervisor"], alt_text.t("doctor.bot_no_supervisor"),
+                  alt_text.t("doctor.bot_no_supervisor_fix", name=name)),
+                 ("dcbot.heartbeat", beat is not None and beat <= 120, alt_text.t("doctor.bot_no_beat", why=alt_text.t("doctor.never_started") if beat is None else alt_text.tn("doctor.secs_ago", int(beat))), alt_text.t("doctor.bot_no_beat_fix", name=name)))
         for check_id, holds, problem, fix in steps:
             said, how = problem, fix
             if check_id == "dcbot.heartbeat" and not holds:  # why it has none, when the supervisor's lines say it plainly
                 started, ended = o.get("bot_started_age"), o.get("bot_last_exit")
                 if started is not None and 0 <= started < BOT_CONNECTING:  # a run going, just begun: not yet a problem
-                    out.append(record(check_id, name, "warn", "機器人剛啟動（%d 秒前），還在連上 Discord" % started,
-                                      "過一兩分鐘再跑一次 doctor", ""))
+                    out.append(record(check_id, name, "warn", alt_text.tn("doctor.bot_starting", int(started)),
+                                      alt_text.t("doctor.again_minutes"), ""))
                     break
                 if ended in WRONG_LOGIN and started is None:  # a run going past that has its own story: not the last one's
-                    said, how = WRONG_LOGIN[ended][0], WRONG_LOGIN[ended][1] % (name, eng)
+                    said, how = alt_text.t("doctor.wrong_%s" % ended), alt_text.t("doctor.wrong_%s_fix" % ended, machine=name, engine=eng)
             say(check_id, "" if holds else said, how)
             if not holds:
                 break
     elif o.get("bot_cron") and not single and not is_standby:  # (a standby's supervisor: core's on [bot, standby])
-        say("dcbot.not-listed", "清單上不負責 dcbot，卻有機器人排程", "%s 會移除；機器人要搬來這台就先改機器清單" % apply_it)
+        say("dcbot.not-listed", alt_text.t("doctor.bot_not_here"), alt_text.t("doctor.bot_not_here_fix", apply_it=apply_it))
     out.extend(token_records(name, eng, is_bot, o, standby="dcbot-standby" in (m.get("roles") or [])))
     out.extend(lease_records(name, eng, m, o, is_bot))
     out.extend(channel_backup_records(name, o, is_bot))
     if "progress" in roles and "progress" not in sched_off:
         problem = ""
         if o["cron_progress_paused"] and not o["cron_progress"]:
-            problem = "進度：排程暫停中%s" % ("（正在跑）" if o["progress_running"] else "")
+            problem = alt_text.t("doctor.progress_paused", running=alt_text.t("doctor.running_paren") if o["progress_running"] else "")
         elif not o["cron_progress"]:
-            problem = "進度：沒有排程"
-        say("progress.cron", problem, "%s（暫停中的話：把 %s 的 crontab 裡 progress/progress.py 那一行開頭的 # 拿掉）" % (apply_it, name))
+            problem = alt_text.t("doctor.progress_no_schedule")
+        say("progress.cron", problem, alt_text.t("doctor.progress_no_schedule_fix", apply_it=apply_it, name=name))
         a = age(o["progress_last_run"])
         sched = schedule_of("progress", "run", name)
         stale = not o["progress_running"] and turn_late(sched, o["progress_last_run"], timedelta(minutes=30)) and o["cron_progress"]
@@ -1964,27 +1916,27 @@ def check(name, m, head, instance_repo=None):
         f_at, f_why = failed.get("at"), failed.get("why")
         if f_at and (not o["progress_last_run"] or (age(f_at) is not None and age(o["progress_last_run"]) is not None
                                                      and age(f_at) < age(o["progress_last_run"]))):
-            say("progress.last-run", "進度最近一次執行失敗（%s）：%s" % (fmt_age(age(f_at)), f_why or "沒有說原因"),
-                "照上面那句修；完整的輸出看 %s 上的 ~/.cache/progress/cron.out" % name, f_at)
+            say("progress.last-run", alt_text.t("doctor.progress_failed", age=fmt_age(age(f_at)), why=f_why or alt_text.t("doctor.no_why_said")),
+                alt_text.t("doctor.progress_output_fix", name=name), f_at)
         elif not o["progress_last_run"] and not o["progress_running"] and log_tail("progress"):
             # never finished a round (or stopped before it could note why), and its output says something
-            say("progress.last-run", "進度還沒有跑完過一次，輸出的最後一行：%s" % log_tail("progress"),
-                "照上面那句修；完整的輸出看 %s 上的 ~/.cache/progress/cron.out" % name, "")
+            say("progress.last-run", alt_text.t("doctor.progress_never", tail=log_tail("progress")),
+                alt_text.t("doctor.progress_output_fix", name=name), "")
         elif turn and turn[1]:  # never yet, the line added a moment ago: a note, not a problem
-            out.append(record("progress.last-run", name, "warn", "進度還沒輪到第一次執行（排程%s裝上，%d 分鐘內會跑）" % (just(turn[0]), turn[1]),
-                              "看 %s 上的 ~/.cache/progress/cron.out 和 ~/.cache/progress/progress.log" % name, ""))
+            out.append(record("progress.last-run", name, "warn", alt_text.tn("doctor.progress_first", int(turn[1]), when=just(turn[0])),
+                              alt_text.t("doctor.progress_logs_fix", name=name), ""))
         elif turn:
-            never_ran("progress.last-run", "進度排程裝上 %d 分鐘了，還沒有執行過" % turn[0],
-                      "看 %s 上的 ~/.cache/progress/cron.out 和 ~/.cache/progress/progress.log" % name, turn[0])
+            never_ran("progress.last-run", alt_text.tn("doctor.progress_none_yet", int(turn[0])),
+                      alt_text.t("doctor.progress_logs_fix", name=name), turn[0])
         else:
-            say("progress.last-run", "進度上次執行：%s" % fmt_age(a) if stale else "",
-                "看 %s 上的 ~/.cache/progress/cron.out 和 ~/.cache/progress/progress.log" % name,
+            say("progress.last-run", alt_text.t("doctor.progress_last", age=fmt_age(a)) if stale else "",
+                alt_text.t("doctor.progress_logs_fix", name=name),
                 "running" if o["progress_running"] else (o["progress_last_run"] or ""))
-        say("progress.errors", "進度上次有 %s 個錯誤" % o["progress_errors"] if o["progress_errors"] else "", "看 %s 上的 ~/.cache/progress/progress.log" % name)
+        say("progress.errors", alt_text.tn("doctor.progress_errors", o["progress_errors"]) if o["progress_errors"] else "", alt_text.t("doctor.progress_log_fix", name=name))
     elif o["cron_progress"] and not single and "progress" not in unplaced and "progress" not in roles:
-        say("progress.not-listed", "plugins.json 的 plugins.progress.on 不是這台，卻有進度排程（會兩台同時寫進度的資料）", "%s 會移除" % apply_it)
+        say("progress.not-listed", alt_text.t("doctor.progress_elsewhere"), alt_text.t("doctor.apply_removes", apply_it=apply_it))
     if "usage" in roles and "usage" not in sched_off and not any(p == "usage" for p, _k, _w in unset_channels(name)):  # no channel: said above
-        look = "完整的輸出看 %s 上的 ~/.cache/usage.out" % name
+        look = alt_text.t("doctor.usage_output", name=name)
         a = age(o.get("usage_last_run"))
         failed = o.get("usage_failed") or {}
         f_at, f_why = (v if isinstance(v, str) else None for v in (failed.get("at"), failed.get("why")))
@@ -1996,30 +1948,29 @@ def check(name, m, head, instance_repo=None):
             wait = (first_wait(sched, changed) if sched and not sched.get("off") else None) or 70  # 70: hourly at :07
             turn = (int((now - changed) // 60), max(0, wait - int((now - changed) // 60)))
         if f_at and (not o.get("usage_last_run") or (age(f_at) is not None and a is not None and age(f_at) < a)):
-            say("usage.last-run", "用量統計最近一次收集失敗（%s）：%s" % (fmt_age(age(f_at)), f_why or "沒有說原因"),
-                "照上面那句修；" + look, o.get("usage_last_run") or "")
+            say("usage.last-run", alt_text.t("doctor.usage_failed", age=fmt_age(age(f_at)), why=f_why or alt_text.t("doctor.no_why_said")),
+                alt_text.t("doctor.fix_as_above") + look, o.get("usage_last_run") or "")
         elif not o.get("usage_last_run") and log_tail("usage"):
-            say("usage.last-run", "用量統計還沒有收集成功過，輸出的最後一行：%s" % log_tail("usage"), "照上面那句修；" + look, "")
+            say("usage.last-run", alt_text.t("doctor.usage_never", tail=log_tail("usage")), alt_text.t("doctor.fix_as_above") + look, "")
         elif not o.get("usage_last_run") and turn and turn[1]:
-            out.append(record("usage.last-run", name, "warn", "用量統計還沒輪到第一次收集（排程或程式%s裝上，%d 分鐘內會跑）"
-                              % (just(turn[0]), turn[1]), look, ""))
+            out.append(record("usage.last-run", name, "warn", alt_text.tn("doctor.usage_first", int(turn[1]), when=just(turn[0])), look, ""))
         elif not o.get("usage_last_run") and turn:
-            never_ran("usage.last-run", "用量統計的排程或程式裝上 %d 分鐘了，還沒有收集成功過" % turn[0], look, turn[0])
+            never_ran("usage.last-run", alt_text.tn("doctor.usage_none_yet", int(turn[0])), look, turn[0])
         elif not o.get("usage_last_run"):
-            out.append(record("usage.last-run", name, "warn", "用量統計還沒有收集成功過（每小時一次）", look, ""))
+            out.append(record("usage.last-run", name, "warn", alt_text.t("doctor.usage_never_hourly"), look, ""))
         else:
-            say("usage.last-run", "用量統計上次收集：%s" % fmt_age(a) if a is not None and turn_late(sched, o["usage_last_run"], timedelta(hours=3)) else "",
+            say("usage.last-run", alt_text.t("doctor.usage_last", age=fmt_age(a)) if a is not None and turn_late(sched, o["usage_last_run"], timedelta(hours=3)) else "",
                 look, o["usage_last_run"])
         if o.get("usage_errors"):
-            out.append(record("usage.errors", name, "warn", "用量統計上次有 %d 台讀不到：%s" % (len(o["usage_errors"]), "；".join(o["usage_errors"][:3])),
-                              "照上面那句修（別台要先在那台跑一次 usage/install-node.sh）", ""))
+            out.append(record("usage.errors", name, "warn", alt_text.tn("doctor.usage_errors", len(o["usage_errors"]), errors=alt_text.t("text.clause_sep").join(o["usage_errors"][:3])),
+                              alt_text.t("doctor.usage_errors_fix"), ""))
         if o.get("usage_names"):
             out.append(record("usage.project-names", name, "warn", o["usage_names"][:300],
-                              '改好實例 plugins.json 的 usage.project_names（例如 {"old-folder": "my-project"}），或拿掉它；下一輪收集就照新的設定', ""))
+                              alt_text.t("doctor.project_names_fix"), ""))
     if o.get("crontab_missing"):  # a whole fix of its own, never apply.py's command put inside another sentence
         for rec in out:
             if rec["id"] != "core.crontab" and rec["status"] == "fail" and apply_it in (rec.get("fix") or ""):
-                rec["fix"] = "先處理「沒有 crontab 指令」那一項（%s），再跑一次 doctor" % cron_first
+                rec["fix"] = alt_text.t("doctor.cron_first", cron_first=cron_first)
     return out
 
 
@@ -2041,8 +1992,7 @@ def privacy_record():
         return None
     if not found.get("total"):
         return None
-    return record("core.privacy-scan", None, "warn", "個資掃描：引擎已提交的樹裡有 %d 筆、%d 個檔案（tools/privacy-scan HEAD 看明細）"
-                  % (found["total"], found.get("files", 0)), "跑 tools/privacy-scan HEAD 看明細，把個人的內容搬到實例", found["total"])
+    return record("core.privacy-scan", None, "warn", alt_text.tn("doctor.privacy", int(found["total"]), files=alt_text.tn("doctor.n_files", int(found.get("files", 0)))), alt_text.t("doctor.privacy_fix"), found["total"])
 
 
 def collect(names, watch=False):
@@ -2054,8 +2004,8 @@ def collect(names, watch=False):
         out.append(record("core.machine-list", None, "ok", "", value="single" if inv.get("single") else "list"))
     except Exception as e:  # a broken list: say so, and still look at this machine
         inv = {"machines": {"local": {"ssh": ["local"], "roles": []}}, "single": True}
-        out.append(record("core.machine-list", None, "warn", "機器清單讀不出來：%s" % e,
-                          "檢查實例的 machines.json 是不是合法的 JSON", "single"))
+        out.append(record("core.machine-list", None, "warn", alt_text.t("doctor.list_unreadable", e=e),
+                          alt_text.t("doctor.list_unreadable_fix"), "single"))
     machines = inv["machines"]
     if inv.get("single"):
         for m in machines.values():
@@ -2071,12 +2021,12 @@ def collect(names, watch=False):
         m["_bot_nowhere"] = nobody
     unknown = [n for n in names if n not in machines]
     if unknown:
-        sys.exit("清單裡沒有：%s" % ", ".join(unknown))
+        sys.exit(alt_text.t("doctor.not_in_list", names=", ".join(unknown)))
     names = names or list(machines)
     (head, head_why), repo = local_head_status(), (inv.get("instance") or {}).get("repo")
     if head_why:  # a .git git cannot read: the versions are not compared (an archive has none, and that is no fault)
-        out.append(record("core.local-engine", None, "warn", "這台（跑 doctor 的）引擎%s；不比對各台的版本" % head_why,
-                          "在這台跑 git -C %s rev-parse HEAD 看 git 說什麼" % ENGINE_DIR))
+        out.append(record("core.local-engine", None, "warn", alt_text.t("doctor.head_unknown", head_why=head_why),
+                          alt_text.t("doctor.head_unknown_fix", engine_dir=ENGINE_DIR)))
     with ThreadPoolExecutor(max_workers=len(names)) as ex:
         for records in ex.map(lambda n: check_safely(n, machines[n], head, repo), names):
             out += records
@@ -2084,8 +2034,8 @@ def collect(names, watch=False):
         running = [n for n in names if any(r["machine"] == n and (r["id"] == "progress.not-listed" or (r["id"] == "progress.cron" and r["status"] == "ok"))
                                            for r in out)]
         out.append(record("progress.single", None, "fail" if len(running) > 1 else "ok",
-                          "進度同時排程在 %s，只能有一台" % ", ".join(running) if len(running) > 1 else "",
-                          "實例 plugins.json 的 plugins.progress.on 只寫一台，再對其他台跑 python3 ops/apply.py <機器>"))
+                          alt_text.t("doctor.progress_twice", machines=", ".join(running)) if len(running) > 1 else "",
+                          alt_text.t("doctor.progress_twice_fix")))
     scan = privacy_record()
     setup = setup_record()
     asks = asks_record()
@@ -2101,7 +2051,7 @@ def draft_leftovers(name, folder, d):
         lines = plancore.read_crontab()
         n = len([l for l in lines if plancore.marked(l) == name])
         if n:
-            left.append("排程 %d 行" % n)
+            left.append(alt_text.tn("doctor.n_schedule_lines", int(n)))
     except Exception:
         pass
     try:  # only hooks exactly as it declares them (C-61 E5): a person's own pointing into its folder is not its
@@ -2109,7 +2059,7 @@ def draft_leftovers(name, folder, d):
         theirs = plancore.external_hooks([(name, folder, d, "draft", "")], {})
         n = len(plancore.installed_hooks(cc, "\0no engine\0", theirs)) if theirs else 0
         if n:
-            left.append("hook %d 個" % n)
+            left.append(alt_text.tn("doctor.n_hooks", int(n)))
     except Exception:
         pass
     for item in (d or {}).get("data") or []:
@@ -2118,7 +2068,7 @@ def draft_leftovers(name, folder, d):
         except Exception:
             continue
         if os.path.isdir(path):
-            left.append("資料夾 %s" % path)
+            left.append(alt_text.t("doctor.folder", path=path))
     return left
 
 
@@ -2140,21 +2090,19 @@ def external_records(needs=True):
     out = []
     drafts = [n for n, _f, _d, where, _ in rows if where == "draft"]
     if drafts:
-        out.append(record("plugins.drafts", me, "ok", "草稿（實例還沒寫，不裝、不排程）：%s" % "、".join(drafts), value=drafts))
+        out.append(record("plugins.drafts", me, "ok", alt_text.t("doctor.drafts", names=alt_text.t("text.items_sep").join(drafts)), value=drafts))
     for n, f, d, where, _ in rows:  # a draft that ran here before (its lines, hooks or data still here): it stopped
         if where != "draft":
             continue
         left = draft_leftovers(n, f, d)
         if left:
-            out.append(record("plugin.%s.draft" % n, me, "warn", "%s 這個插件在這台沒在跑（實例沒寫它從哪來），但這台還有它的%s"
-                              % (n, "、".join(left)), "要用就在實例 plugins.json 寫 plugins.%s 的 source＋version，或 local: true；"
-                              "不用了，它的排程和 hook 下一次 apply 會拿掉，資料夾留著不刪" % n, left))
+            out.append(record("plugin.%s.draft" % n, me, "warn", alt_text.t("doctor.draft_leftovers", n=n, left=alt_text.t("text.items_sep").join(left)), alt_text.t("doctor.draft_leftovers_fix", n=n), left))
         elif os.path.isfile(plugin_update.state_path(n)):  # installed here before: said as 刻意停用 is (L3 off/on run)
             out.append(record("plugins.draft-left", me, "ok", alt_text.t(
                 "doctor.draft_left", plugin=n, folder=f, state=plugin_update.state_path(n)), value=n))
     for n, f, _d, where, why in rows:
-        if where == "unknown" and why.startswith("實例設定裡 plugins.%s 的來源" % n):
-            out.append(record("plugin.%s.source" % n, me, "fail", why, "改實例 plugins.json 的 plugins.%s：source 寫 git 網址、version 寫標籤（vX.Y.Z），或只寫 local: true" % n))
+        if where == "unknown" and getattr(why, "code", None) == "source-unusable":  # (plugin.on_this_machine)
+            out.append(record("plugin.%s.source" % n, me, "fail", why, alt_text.t("doctor.source_fix", n=n)))
     for n, words in altplugin.external_notes(rows, settings):
         out.append(record("plugin.%s.external" % n, me, "warn", words))
     engine_skills = os.path.join(altplugin.ENGINE, "skills")
@@ -2164,11 +2112,11 @@ def external_records(needs=True):
         for sk in d.get("skills", []):
             name = sk.get("name") if isinstance(sk, dict) else None
             if isinstance(name, str) and os.path.isdir(os.path.join(engine_skills, name)):
-                out.append(record("core.skills-clash", me, "warn", "插件 %s 的 skill %s 跟引擎的同名：用引擎的，插件的沒有連" % (n, name),
-                                  "請插件改 skill 的名字（plugin.json 的 skills[].name）"))
+                out.append(record("core.skills-clash", me, "warn", alt_text.t("doctor.skill_shadowed", n=n, name=name),
+                                  alt_text.t("doctor.skill_shadowed_fix")))
             elif isinstance(name, str) and not _inside(os.path.realpath(os.path.join(f, sk.get("path", ""))), os.path.realpath(f)):
-                out.append(record("core.skills-outside", me, "warn", "插件 %s 的 skill %s 指到插件資料夾外面：沒有連" % (n, name),
-                                  "請插件把 skills[].path 寫成資料夾裡的路徑"))
+                out.append(record("core.skills-outside", me, "warn", alt_text.t("doctor.skill_outside", n=n, name=name),
+                                  alt_text.t("doctor.skill_outside_fix")))
     try:  # C-61 E5: the external plugins' hooks the last apply here took out (a twin, or its plugin not in use)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import applycore
@@ -2179,27 +2127,24 @@ def external_records(needs=True):
         hooks = [h for h in (gone.get("hooks") or []) if isinstance(h, list) and len(h) == 3 and
                  (h[2] == "twin" or place.get(h[0]) != "on")] if isinstance(gone, dict) else []
         if hooks and time.time() - float(gone.get("at") or 0) < 7 * 86400:
-            out.append(record("plugins.hooks-removed", me, "warn", "%s apply 拿掉了插件的 hook：%s" % (
-                time.strftime("%m-%d %H:%M", time.localtime(gone["at"])),
-                "、".join("%s/%s（%s）" % (p, n, "多裝的那份" if why == "twin" else "插件沒在跑") for p, n, why in hooks))))
+            out.append(record("plugins.hooks-removed", me, "warn", alt_text.t("doctor.hooks_removed", at=time.strftime("%m-%d %H:%M", time.localtime(gone["at"])), hooks=alt_text.t("text.items_sep").join(alt_text.t("doctor.hook_row", p=p, n=n, why=alt_text.t("doctor.hook_twin") if why == "twin" else alt_text.t("doctor.hook_plugin_off")) for p, n, why in hooks))))
     except (OSError, ValueError, TypeError, ImportError):
         pass
     for n, since, fails, nxt in plugin_update.unreachable_now():  # C-61 E3: a source that did not answer
         out.append(record("plugin.%s.source-unreachable" % n, me, "warn",
-                          "%s 的來源連不上，從 %s 起（連續 %s 次）" % (n, plugin_update._hm(since or 0), fails),
-                          "檢查實例 plugins.%s.source 的網址和這台的網路；更新那一輪下次 %s 再試，連得上就自己恢復"
-                          % (n, plugin_update._hm(nxt or 0))))
+                          alt_text.tn("doctor.source_unreachable", fails, plugin=n, since=plugin_update._hm(since or 0)),
+                          alt_text.t("doctor.source_unreachable_fix", n=n, next=plugin_update._hm(nxt or 0))))
     for n, f, d, where, _ in rows:  # C-61 E2: setup items given up on (failed twice in a row)
         if where != "on" or d is None or not altplugin.external(f):
             continue
         for item, words in plugin_update.stuck(n, f, d, plugin_update.head(f) if os.path.isdir(os.path.join(f, ".git")) else "", settings):
-            out.append(record("plugin.%s.setup" % n, me, "warn", words, "照上面的「手動跑」那行跑，跑好之後就恢復"))
+            out.append(record("plugin.%s.setup" % n, me, "warn", words, alt_text.t("doctor.run_by_hand_fix")))
     out += catalog_records(me, settings)
     said = {}
     for n, words in altplugin.optional_lines(rows):  # plugin.format 2: an optional use that cannot be used is no fault
         said.setdefault(n, []).append(words)
     for n, words in sorted(said.items()):
-        out.append(record("plugin.%s.optional" % n, me, "ok", "%s：%s" % (n, "；".join(words)), ""))
+        out.append(record("plugin.%s.optional" % n, me, "ok", alt_text.t("doctor.named_n", n=n, words=alt_text.t("text.clause_sep").join(words)), ""))
     from altention import plugin_steps, text
     for n, f, d, where, _ in rows:  # C-61 E2, C-77: the system tools it looks for and its guide steps, on this machine only
         if not needs or where != "on" or d is None or not (d.get("needs") or d.get("guide")) or not altplugin.external(f):
@@ -2209,21 +2154,20 @@ def external_records(needs=True):
         extras = [x for x in p["needs"] if x["state"] == "todo" and x["optional"]]  # said as install says them: no warn
         if d.get("needs"):
             out.append(record("plugin.%s.needs" % n, me, "warn" if missing else "ok",
-                              "%s 要用的系統工具這台沒有：%s" % (n, "、".join(m for m, _ in missing)) if missing else
-                              text.t("install.optional_tools", plugin=n, names="、".join(x["name"] for x in extras),
-                                     what="、".join(f for x in extras for f in x["for"]) or "、".join(x["name"] for x in extras))
+                              alt_text.t("doctor.tools_missing", n=n, tools=alt_text.t("text.items_sep").join(m for m, _ in missing)) if missing else
+                              text.t("install.optional_tools", plugin=n, names=alt_text.t("text.items_sep").join(x["name"] for x in extras),
+                                     what=alt_text.t("text.items_sep").join(f for x in extras for f in x["for"]) or alt_text.t("text.items_sep").join(x["name"] for x in extras))
                               if extras else "",
-                              "；".join("%s：%s" % (m, h) for m, h in missing if h) or "照插件的 README 裝好"))
+                              alt_text.t("text.clause_sep").join(alt_text.t("doctor.tool_how", m=m, h=h) for m, h in missing if h) or alt_text.t("doctor.tools_readme")))
         todo = [s for s in p["guide"] if s["id"] in p["failing"]]
         if todo:  # only what a check said; steps asked about are #setup's (plugin-steps), never a warning here
-            out.append(record("plugin.%s.guide" % n, me, "warn", text.t("doctor.steps_left", plugin=n, n=len(todo),
-                              title=todo[0]["title"]), text.t("doctor.steps_fix", plugin=n), value=todo[0]["id"]))
+            out.append(record("plugin.%s.guide" % n, me, "warn", text.tn("doctor.steps_left", len(todo), plugin=n, title=todo[0]["title"]), text.t("doctor.steps_fix", plugin=n), value=todo[0]["id"]))
         elif p["guide"] and not p["left"]:
             out.append(record("plugin.%s.guide" % n, me, "ok", text.t("doctor.steps_done", plugin=n)))
         waiting = plugin_steps.gated(n, d)  # C-77 G5: the plan just written; what still waits for a step
         if waiting:
             out.append(record("plugin.%s.gated" % n, me, "warn", text.t("install.steps_gated", plugin=n,
-                              items="、".join(sorted(waiting)), steps="」「".join(sorted(set(waiting.values())))),
+                              items=alt_text.t("text.items_sep").join(sorted(waiting)), steps=alt_text.t("doctor.steps_sep").join(sorted(set(waiting.values())))),
                               text.t("doctor.steps_fix", plugin=n), value=sorted(waiting)))
     return out
 
@@ -2243,13 +2187,10 @@ def catalog_records(me, settings):
     out = []
     at = float(d.get("at") or 0)
     if time.time() - at > CATALOG_STALE:
-        out.append(record("plugins.catalog", me, "warn", "官方插件清單 %s 沒有抓到新的了%s" % (
-            "從 %s 起" % time.strftime("%m-%d", time.localtime(at)) if at else "一直",
-            "（上次試：%s）" % time.strftime("%m-%d %H:%M", time.localtime(float(d["tried"]))) if d.get("tried") else ""),
-            "這台要連得上 GitHub；python3 ops/plugins.py list --catalog-now 現在抓一次。已經裝好的插件不受影響"))
+        out.append(record("plugins.catalog", me, "warn", alt_text.t("doctor.catalog_stale", since=alt_text.t("doctor.since_day", day=time.strftime("%m-%d", time.localtime(at))) if at else alt_text.t("doctor.ever"), tried=alt_text.t("doctor.last_tried", at=time.strftime("%m-%d %H:%M", time.localtime(float(d["tried"])))) if d.get("tried") else ""),
+            alt_text.t("doctor.catalog_stale_fix")))
     else:
-        out.append(record("plugins.catalog", me, "ok", "官方插件清單：%d 個，沒收的 %d 個" % (
-            len(d["plugins"]), len(d.get("left_out") or [])), value=[x.get("repo") for x in d.get("left_out") or []]))
+        out.append(record("plugins.catalog", me, "ok", alt_text.t("doctor.catalog", n=len(d["plugins"]), n2=len(d.get("left_out") or [])), value=[x.get("repo") for x in d.get("left_out") or []]))
     if time.time() - at > 86400:
         return out
     gone = set(r.get("repo", "")[len("plugin-"):] for r in d.get("left_out") or [])
@@ -2257,8 +2198,8 @@ def catalog_records(me, settings):
         src = entry.get("source") if isinstance(entry, dict) else None
         m = re.search(r"github\.com[:/]%s/plugin-([a-z0-9-]+?)(?:\.git)?/?$" % re.escape(catalog.ORG), src or "")
         if m and m.group(1) == n and n not in d["plugins"] and n not in gone:
-            out.append(record("plugin.%s.catalog" % n, me, "warn", "%s 不在官方插件清單上了（repo 改名、刪掉或改成私有？）" % n,
-                              "已經裝的照常用；更新那邊連不上時 doctor 會另外說。要換來源就改實例 plugins.%s.source" % n))
+            out.append(record("plugin.%s.catalog" % n, me, "warn", alt_text.t("doctor.catalog_gone", n=n),
+                              alt_text.t("doctor.catalog_gone_fix", n=n)))
     return out
 
 
@@ -2275,8 +2216,7 @@ def joined_records(now=None):
     out = []
     for m, j in sorted(d.items() if isinstance(d, dict) else []):
         if isinstance(j, dict) and isinstance(j.get("at"), (int, float)) and now - j["at"] < 7 * 86400:
-            out.append(record("instance.joined-by-apply", m, "warn", "%s apply 讓 %s 接上了實例（%s）" % (
-                time.strftime("%m-%d %H:%M", time.localtime(j["at"])), m, j.get("url"))))
+            out.append(record("instance.joined-by-apply", m, "warn", alt_text.t("doctor.attached_instance", at=time.strftime("%m-%d %H:%M", time.localtime(j["at"])), m=m, url=j.get("url"))))
     return out
 
 
@@ -2300,8 +2240,8 @@ def asks_record():
         return None
     if not left:
         return None
-    return record("core.asks", None, "warn", "這版要的設定還沒選：%s" % "、".join(left),
-                  "在機器人那台跑 python3 ops/setup.py reconcile：它會在 Discord 的 #setup 一題一題問", len(left))
+    return record("core.asks", None, "warn", alt_text.t("doctor.settings_left", left=alt_text.t("text.items_sep").join(left)),
+                  alt_text.t("doctor.settings_left_fix"), len(left))
 
 
 def setup_record():
@@ -2314,23 +2254,54 @@ def setup_record():
         left = False
     if not left:
         return None
-    return record("core.setup", None, "warn", "設定還沒做完：到 Discord 的 #setup",
-                  "在 #setup 打任何一句，Claude 會從還沒答的題目接著問；做完之前不會整理進度、不讀訂閱額度")
+    return record("core.setup", None, "warn", alt_text.t("doctor.setup_not_done"),
+                  alt_text.t("doctor.setup_not_done_fix"))
 
 
 BOT_CONNECTING = 180  # seconds: a bot run just begun that has no heartbeat yet is still logging in (the supervisor's trial)
-WRONG_LOGIN = {  # how the bot's last run ended, as discord.py names it in supervisor.out: (problem, fix % (machine, engine))
-    "login": ("機器人登入不了 Discord：token 不對（最近一次啟動是 LoginFailure，supervisor 會一直重試）",
-              "token 不對：在 %s 上用 %s/install.sh discord 重新輸入（Developer Portal → 機器人（Bot）→ 重設權杖（Reset Token）拿新的）；"
-              "機器人下一次重試就會用新的"),
-    "intents": ("機器人連不上 Discord：Message Content Intent 沒開（最近一次啟動是 PrivilegedIntentsRequired）",
-                "Developer Portal → 這個應用程式 → 機器人（Bot）→ Privileged Gateway Intents 打開 Message Content Intent 並存檔；"
-                "%s 上的機器人下一次重試就會連上（引擎 %s）"),
-}
+CRON_LEGACY = (("不是這台的正式引擎", "not-ours"), ("保底", "fallback"))  # i18n: keep (lines an engine before
+# i18n 2b wrote, with no ALT-CRON code: another machine may still run one)
+
+
+def cron_line(line):
+    """(code, the line without its code) of a cron log line: "ALT-CRON <code>" as cron_update/cron_sync write it
+    (i18n 2b), or an older engine's words (CRON_LEGACY); code None when it says neither."""
+    line = line or ""
+    m = re.match(r"^(\S+ )?ALT-CRON (\S+) (.*)$", line)
+    if m:
+        return m.group(2), (m.group(1) or "") + m.group(3)
+    return next((code for words, code in CRON_LEGACY if words in line), None), line
+
+
+WRONG_LOGIN = ("login", "intents")  # how the bot's last run ended, as discord.py names it in supervisor.out:
+# said as doctor.wrong_<code> and doctor.wrong_<code>_fix (machine, engine)
 ENTER_DIFFERS = 3  # times in a week the bot's own box differed from what it typed before doctor warns
 WHERE_LATE = 600  # seconds since the bot's last look (C-201: every 2 minutes) before doctor says it stopped
 REPORT_STALE = 45  # minutes: an apply report older than this is no report (one is worked out every 15)
 REPORT_AHEAD = 5   # minutes: one dated further ahead than this is not believed (clocks differ by seconds, not minutes)
+
+
+UNUSABLE_LEGACY = (("實例的設定不能用", "instance", "；這一項現在的行不動"), ("這一筆不用", "problem", ""))  # i18n: keep
+# (a report of an engine before i18n 2b has no "unusable": its unknown says them in these words)
+
+
+def unusable_of(rep):
+    """[(name, code, detail, its words in unknown)] of the instance's schedule settings that cannot be used (C-37):
+    the report's "unusable" (i18n 2b), or, in a report of before (no such list), read from the words of its unknown
+    (UNUSABLE_LEGACY)."""
+    if "unusable" in rep:
+        words = rep.get("unusable_words")
+        words = words if isinstance(words, list) and len(words) == len(rep["unusable"]) else [None] * len(rep["unusable"])
+        return [tuple(u[:3]) + (w,) for u, w in zip(rep["unusable"], words)]  # (words None: a report with none, every
+        # entry of that item is taken for it, as before the nit)
+    out = []
+    for u in rep.get("unknown") or []:
+        for words, code, tail in UNUSABLE_LEGACY:
+            if str(u[1]).startswith(words):
+                detail = str(u[1]).split("：", 1)[-1]  # i18n: keep (an old report's words, read back)
+                out.append((u[0], code, detail.split(tail)[0] if tail else detail, str(u[1])))
+                break
+    return out
 
 
 def report_odd(rep):
@@ -2338,21 +2309,28 @@ def report_odd(rep):
     what it should (a report with fields missing said "nothing to change"; a field of another type raised and
     took every machine's checks down with it: #code-review 2026-10-09)."""
     if rep.get("format") != 1:
-        return "format 是 %r，這台的 doctor 只懂 1" % (rep.get("format"),)
+        return alt_text.t("doctor.report_format", format=rep.get("format"))
     for key in ("add", "remove", "retime", "core"):
         if not isinstance(rep.get(key), list) or not all(isinstance(i, dict) for i in rep[key]):
-            return "%s 不是項目的清單" % key
+            return alt_text.t("doctor.report_not_list", item=key)
     for key in ("gone", "kept"):  # newer reports: kept apart from the lists above
         if key in rep and (not isinstance(rep[key], list) or not all(isinstance(i, dict) for i in rep[key])):
-            return "%s 不是項目的清單" % key
+            return alt_text.t("doctor.report_not_list", item=key)
     for key, inside in (("unknown", (list, tuple)), ("problems", str), ("disabled", str)):
         if not isinstance(rep.get(key), list) or not all(isinstance(i, inside) and i for i in rep[key]):
-            return "%s 不在或內容不對" % key
+            return alt_text.t("doctor.report_bad_key", item=key)
+    if "unusable" in rep and (not isinstance(rep["unusable"], list) or not all(  # i18n 2b; older reports lack it
+            isinstance(i, list) and len(i) >= 3 and all(isinstance(x, str) and x for x in i[:3]) for i in rep["unusable"])):
+        # (3 or more: a field added later does not make a report unreadable to this doctor)
+        return alt_text.t("doctor.report_bad_unusable")
+    if "unusable_words" in rep and (not isinstance(rep["unusable_words"], list) or not all(
+            isinstance(w, str) for w in rep["unusable_words"])):
+        return alt_text.t("doctor.report_bad_unusable_words")
     if "blocked" in rep and (not isinstance(rep["blocked"], list) or not all(  # C-94; older reports lack it
             isinstance(i, list) and len(i) == 2 and all(isinstance(x, str) and x for x in i) for i in rep["blocked"])):
-        return "blocked 內容不對"
+        return alt_text.t("doctor.report_bad_blocked")
     if rep.get("refuse") is not None and not isinstance(rep["refuse"], str):
-        return "refuse 不是文字"
+        return alt_text.t("doctor.report_bad_refuse")
     return ""
 
 
@@ -2366,61 +2344,64 @@ def would_apply_record(name, rep, now, always_on=True, alone=False):
     plugin runs not known yet is not said here (before the bot's token nothing places the bot's plugins; doctor's
     core.placements says it once)."""
     rep = rep if isinstance(rep, dict) else {}
-    fix = "在那台看 python3 ops/plugins.py plan（只讀）；確定要改再 python3 ops/apply.py <機器>"
+    fix = alt_text.t("doctor.plan_fix")
     at = _time(rep.get("at"))
     mins = int((now - at) // 60) if at is not None and now else None
-    when = stamp(at, "沒有")
+    when = stamp(at, alt_text.t("doctor.none"))
     if mins is not None and mins < -REPORT_AHEAD:  # a mark in the future is not believed (as the record-only round's)
-        return record("plugins.would-apply", name, "warn", "套用報告的時間在未來（%d 分鐘後），不採信：不知道這台有沒有要改的" % -mins,
-                      "看那台的時鐘，和 ~/.local/state/altention/scheduler/apply-report.*.json 是不是被改過", mins)
+        return record("plugins.would-apply", name, "warn", alt_text.tn("doctor.report_future", int(-mins)),
+                      alt_text.t("doctor.report_future_fix"), mins)
     if mins is None or mins > REPORT_STALE:
         if not always_on:
-            return record("plugins.would-apply", name, "ok", "", "", "不在線（最後一份報告 %s）" % when)
-        return record("plugins.would-apply", name, "warn", "沒有套用報告（最後一份：%s）：不知道這台有沒有要改的" % when,
-                      "看那台的 ~/.local/state/altention/cron-schedule.log（每 15 分鐘算一次）", mins)
+            return record("plugins.would-apply", name, "ok", "", "", alt_text.t("doctor.offline", when=when))
+        return record("plugins.would-apply", name, "warn", alt_text.t("doctor.no_report", when=when),
+                      alt_text.t("doctor.no_report_fix"), mins)
     if rep.get("failed"):
-        return record("plugins.would-apply", name, "warn", "套用報告%s" % str(rep["failed"])[:200], fix, mins)
+        return record("plugins.would-apply", name, "warn", alt_text.t("doctor.report_failed", failed=str(rep["failed"])[:200]), fix, mins)
     odd = report_odd(rep)
     if odd:  # not ours to read: never "nothing to change"
-        return record("plugins.would-apply", name, "warn", "套用報告讀不懂（%s）" % odd, "看那台的 ~/.local/state/altention/scheduler/"
-                      "apply-report.*.json；那台的引擎可能比這台新或舊", mins)
+        return record("plugins.would-apply", name, "warn", alt_text.t("doctor.report_odd", odd=odd), alt_text.t("doctor.report_odd_fix"), mins)
 
     def names(items):
-        return "、".join("%s/%s" % (i.get("plugin") or "?", i.get("name") or (i.get("installed") or "?")[:40]) for i in items[:6]) + (
-            "…（共 %d 項）" % len(items) if len(items) > 6 else "")
+        return alt_text.t("text.items_sep").join("%s/%s" % (i.get("plugin") or "?", i.get("name") or (i.get("installed") or "?")[:40]) for i in items[:6]) + (
+            alt_text.t("doctor.more_items", n=len(items)) if len(items) > 6 else "")
     said = []
-    for key, word in (("add", "會補"), ("remove", "會拿掉"), ("retime", "時間不同"), ("kept", "留著（帶我們的標記但沒有插件要，apply 不動）")):
+    for key, word in (("add", alt_text.t("doctor.will_add")), ("remove", alt_text.t("doctor.will_remove")), ("retime", alt_text.t("doctor.retime")), ("kept", alt_text.t("doctor.kept"))):
         if rep.get(key):
-            said.append("%s %d 項：%s" % (word, len(rep[key]), names(rep[key])))
+            said.append(alt_text.t("doctor.word_items", word=word, n=len(rep[key]), items=names(rep[key])))
     # the instance's schedule overrides that cannot be used (C-37): said on every machine, the only one included
     # (#code-review on c45394d: a typo there otherwise went unsaid on a one-machine install)
-    bad = [u for u in rep.get("unknown") or [] if str(u[1]).startswith(("實例的設定不能用", "這一筆不用"))]
+    bad = unusable_of(rep)
     if bad:
-        said.append("實例的排程設定有 %d 筆不能用（apply 不動那幾行）：%s" % (len(bad), "；".join(
-            str(u[1]).split("：", 1)[-1].split("；這一項現在的行不動")[0] if str(u[1]).startswith("實例的設定不能用")
-            else "%s：%s" % (u[0], str(u[1]).split("：", 1)[-1]) for u in bad[:3])))
-    other = [u for u in rep.get("unknown") or [] if u not in bad]
+        said.append(alt_text.tn("doctor.overrides_bad", len(bad), items=alt_text.t("text.clause_sep").join(
+            detail if code == "instance" else alt_text.t("doctor.name_detail", name=name, detail=detail) for name, code, detail, _w in bad[:3])))
+    whole = {(b[0], b[3]) for b in bad if b[3] is not None}
+    named = {b[0] for b in bad if b[3] is None}
+    other = [u for u in rep.get("unknown") or [] if (u[0], str(u[1])) not in whole and u[0] not in named]
     if other and not alone:
-        said.append("不知道 %d 項：%s" % (len(other), "、".join(str(u[0]) for u in other[:6])))
+        said.append(alt_text.t("doctor.unknown_items", n=len(other), items=alt_text.t("text.items_sep").join(str(u[0]) for u in other[:6])))
     if rep.get("problems"):
-        said.append("問題：%s" % "；".join(str(p)[:120] for p in rep["problems"][:3]))
+        said.append(alt_text.t("doctor.problems", problems=alt_text.t("text.clause_sep").join(str(p)[:120] for p in rep["problems"][:3])))
     if rep.get("gone"):  # kept by apply: nothing removed or added for them; plugins.old-engine says what to do
-        said.append("%d 項像是引擎搬家前的舊行或 hook，但舊資料夾已經不在，apply 不動它們（見 plugins.old-engine）" % len(rep["gone"]))
+        said.append(alt_text.tn("doctor.gone_items", len(rep["gone"])))
     left = [x for x in rep.get("leftovers") or [] if isinstance(x, dict) and x.get("plugin") and x.get("installed")]
     if left:  # C-85 (f): apply never touches these (commented out by hand, or the old format): a person's to clear
-        said.append("關掉的插件在 crontab 還有 apply 不動的舊行（註解掉的，或舊格式）：%s；不要了就 crontab -e 刪掉" % "；".join(
-            "%s：%s" % (x["plugin"], x["installed"][:80]) for x in left[:3]))
-    off = "刻意停用：%s" % "、".join(rep["disabled"]) if rep.get("disabled") else ""
+        said.append(alt_text.t("doctor.off_old_lines", lines=alt_text.t("text.clause_sep").join(
+            alt_text.t("doctor.plugin_line", plugin=x["plugin"], line=x["installed"][:80]) for x in left[:3])))
+    off = alt_text.t("doctor.disabled", names=alt_text.t("text.items_sep").join(rep["disabled"])) if rep.get("disabled") else ""
     if rep.get("refuse") or rep.get("core"):
         bad = ([str(rep["refuse"])] if rep.get("refuse") else []) + (
-            ["core 的 %d 項跟要的不一樣（永遠不會自動改，要人處理）：%s" % (len(rep["core"]), names(rep["core"]))] if rep.get("core") else [])
-        return record("plugins.would-apply", name, "fail", "套用報告（只報告，沒有動手）：%s" % "；".join(bad + said)[:600], fix, mins)
+            [alt_text.tn("doctor.core_differs", len(rep["core"]), items=names(rep["core"]))] if rep.get("core") else [])
+        return record("plugins.would-apply", name, "fail", alt_text.t("doctor.report_only", said=alt_text.t("text.clause_sep").join(bad + said)[:600]), fix, mins)
     if said:
         if rep.get("add") and not rep.get("remove") and not rep.get("retime"):  # only to add (a plugin's new version: 6b)
-            fix = "%s 要跑一次安裝：python3 ~/altention/engine/ops/apply.py %s" % (name, name)
-        return record("plugins.would-apply", name, "warn", "套用報告（只報告，沒有動手）：%s%s" % ("；".join(said)[:600], "；" + off if off else ""),
+            fix = alt_text.t("doctor.needs_install", name=name)
+        return record("plugins.would-apply", name, "warn", alt_text.t("doctor.report_only_off", said=alt_text.t("text.clause_sep").join(said)[:600], off=alt_text.t("text.clause_sep") + off if off else ""),
                       fix, mins)
-    return record("plugins.would-apply", name, "ok", "", "", "沒有要改的%s" % ("（%s）" % off if off else ""))
+    return record("plugins.would-apply", name, "ok", "", "", alt_text.t("doctor.nothing_to_change", off=alt_text.t("doctor.paren_off", off=off) if off else ""))
+
+
+TABLE_WIDTHS = (9, 10, 10, 11, 11, 11)  # the machine table's least column widths (the last column is not padded)
 
 
 def render(records, fixes=False):
@@ -2431,10 +2412,10 @@ def render(records, fixes=False):
             names.append(r["machine"])
     listed = next((r for r in records if r["id"] == "core.machine-list"), None)
     if listed and listed["status"] == "warn":
-        lines.append("✗ %s\n只檢查這台。" % listed["msg"])
+        lines.append(alt_text.t("doctor.only_here", msg=listed["msg"]))
     if listed and listed.get("value") == "single":
-        lines.append("（沒有機器清單：只有這台，不比對各機器版本）")
-    lines.append("%-7s %-8s %-8s %-9s %-9s %-9s %s" % ("機器", "連線", "程式碼", "chatlog", "進度", "用量", "狀態"))
+        lines.append(alt_text.t("doctor.no_list"))
+    table = [[alt_text.t("doctor.col_machine"), alt_text.t("doctor.col_reach"), alt_text.t("doctor.col_code"), "chatlog", alt_text.t("doctor.col_progress"), alt_text.t("doctor.col_usage"), alt_text.t("doctor.col_state")]]
     for name in names:
         mine = {}
         for r in records:
@@ -2445,15 +2426,19 @@ def render(records, fixes=False):
         cl = fmt_age(age(value("chatlog.last-sync"))) if "chatlog.last-sync" in mine else "—"
         prog = "—"
         if "progress.last-run" in mine:
-            prog = "執行中" if value("progress.last-run") == "running" else fmt_age(age(value("progress.last-run")))
+            prog = alt_text.t("doctor.running") if value("progress.last-run") == "running" else fmt_age(age(value("progress.last-run")))
         use = fmt_age(age(value("usage.last-run"))) if value("usage.last-run") else "—"  # 上次收集
         bad = len([r for r in records if r["machine"] == name and r["status"] == "fail"])
-        lines.append("%-9s %-10s %-10s %-11s %-11s %-11s %s" % (name, value("core.reachable") or "×", code, cl, prog, use,
-                                                         "正常" if not bad else "有 %d 個問題" % bad))
-    off = ["%s（%s）" % ("、".join(r["value"]), r["machine"]) for r in records
+        table.append([name, value("core.reachable") or "×", code, cl, prog, use,
+                      alt_text.t("doctor.ok") if not bad else alt_text.tn("doctor.n_problems", int(bad))])
+    # columns as shown, not characters: a Chinese or Japanese word takes two columns a character (and a column is
+    # never narrower than before, so a short table looks as it did)
+    widths = [max([least] + [alt_text.shown_width(row[i]) for row in table]) for i, least in enumerate(TABLE_WIDTHS)]
+    lines += [" ".join(alt_text.pad(cell, w) for cell, w in zip(row, widths)) + " " + row[-1] for row in table]
+    off = [alt_text.t("doctor.value_on", value=alt_text.t("text.items_sep").join(r["value"]), machine=r["machine"]) for r in records
            if r["id"] == "plugins.disabled" and r.get("value")]
     if off:  # C-85 (b): turned off on purpose is said in the plain output too, as that and not as a fault
-        lines.append("刻意停用：%s" % "；".join(off))
+        lines.append(alt_text.t("doctor.disabled", names=alt_text.t("text.clause_sep").join(off)))
     lines += [r["msg"] for r in records if r["id"] == "plugins.draft-left"]  # a draft installed here before, likewise
     for r in records:
         if r["status"] == "warn" and r["id"] != "core.machine-list":
@@ -2461,13 +2446,13 @@ def render(records, fixes=False):
     problems = [r for r in records if r["status"] == "fail" and r["machine"] is not None] + \
         [r for r in records if r["status"] == "fail" and r["machine"] is None]
     if problems:
-        lines.append("\n問題：")
+        lines.append(alt_text.t("doctor.problems_head"))
         for r in problems:
-            lines.append("- %s：%s" % (r["machine"] or "全體", r["msg"]))
+            lines.append(alt_text.t("doctor.problem_row", machine=r["machine"] or alt_text.t("doctor.all_machines"), msg=r["msg"]))
             if fixes and r["fix"]:
-                lines.append("  修：%s" % r["fix"])
+                lines.append(alt_text.t("doctor.fix_row", fix=r["fix"]))
     else:
-        lines.append("\n全部正常。")
+        lines.append(alt_text.t("doctor.all_ok"))
     return "\n".join(lines)
 
 
@@ -2499,7 +2484,7 @@ def keep_records(state_dir, records, now=None):
         os.replace(path + ".tmp", path)
         return True
     except (OSError, TypeError, ValueError) as e:
-        print("doctor --watch：這一輪的結果寫不下來（%s: %s）；通知照常" % (type(e).__name__, e))
+        print(alt_text.t("doctor.watch_unwritten", name=type(e).__name__, e=e))
         return False
 
 
@@ -2529,7 +2514,7 @@ def check_errors_told(altupdate, errors, looked_at, unreachable=()):
     for machine, msg in errors.items():
         if machine not in was:  # a kind of its own each time it begins: alert()'s once-in-six-hours never holds it back
             now[machine] = int(time.time())
-            altupdate.alert("watch", "%s/core.check-error@%d" % (machine, now[machine]), "%s：%s" % (machine, msg))
+            altupdate.alert("watch", "%s/core.check-error@%d" % (machine, now[machine]), alt_text.t("doctor.machine_msg", machine=machine, msg=msg))
     for machine in sorted(was):
         if machine in looked_at and machine not in errors:
             del now[machine]
@@ -2537,7 +2522,7 @@ def check_errors_told(altupdate, errors, looked_at, unreachable=()):
                 continue  # not checked again, only not reached now: "can be checked again" would say the opposite
                 # (it went to the owner so, #code-review 2026-10-09); core.reachable tells what there is to tell
             altupdate.alert("watch", "%s/core.check-error-over@%d" % (machine, int(was[machine])),
-                            "%s：doctor 又檢查得了這台了（從 %s 起檢查不了）" % (machine, stamp(was[machine])))
+                            alt_text.t("doctor.checkable_again", machine=machine, since=stamp(was[machine])))
     if now != was:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -2558,7 +2543,7 @@ def _watch(records, whole=True):
     from altention import update as altupdate
     kind, why = altupdate.verdict()
     if kind == "other":  # from another checkout nothing is told and nothing written
-        print("doctor --watch：這不是這台的正式引擎（%s），不看也不通知" % why)
+        print(alt_text.t("doctor.watch_not_engine", why=why))
         return 0
     if whole:  # a round of some machines only would pass for all of them: not kept
         keep_records(altupdate.state_dir(), records)
@@ -2572,12 +2557,11 @@ def _watch(records, whole=True):
     errors = {r["machine"]: r["msg"] for r in bad if r["id"] == "core.check-error"}
     for r in bad:
         if r["id"] != "core.check-error":
-            altupdate.alert("watch", "%s/%s" % (r["machine"], r["id"]), "%s：%s" % (r["machine"], r["msg"]))
+            altupdate.alert("watch", "%s/%s" % (r["machine"], r["id"]), alt_text.t("doctor.machine_msg", machine=r["machine"], msg=r["msg"]))
     check_errors_told(altupdate, errors, {r["machine"] for r in records if r["machine"]},
                       {r["machine"] for r in records if r["id"] == "core.reachable" and r["status"] != "ok"})
     # one line every round, so the log's last line is never old news (#code-review-2 2026-10-06)
-    print("%s 看了 %d 台：%s" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), len({r["machine"] for r in records if r["machine"]}),
-                                "、".join("%s %s" % (r["machine"], r["id"]) for r in bad) or "沒有要通知的"), flush=True)
+    print(alt_text.tn("doctor.watch_log", len({r["machine"] for r in records if r["machine"]}), at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), items=alt_text.t("text.items_sep").join("%s %s" % (r["machine"], r["id"]) for r in bad) or alt_text.t("doctor.nothing_to_tell")), flush=True)
     return 1 if bad else 0
 
 
@@ -2602,11 +2586,11 @@ def main(argv):
     flags = [a for a in argv if a.startswith("--")]
     unknown = [f for f in flags if f not in ("--json", "--fix", "--watch")]
     if unknown:
-        sys.exit("doctor：不認得 %s（可以用 --json、--fix、--watch）" % " ".join(unknown))
+        sys.exit(alt_text.t("doctor.unknown_args", args=" ".join(unknown)))
     if "--watch" in flags and not [a for a in argv if not a.startswith("--")]:
         other = watch_elsewhere()
         if other:  # (before asking any machine: the bot's machine does this round)
-            print("%s 這台現在不是機器人（%s 是），系統檢查由那台跑" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), other),
+            print(alt_text.t("doctor.not_bot_now", at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), other=other),
                   flush=True)
             return 0
     records = collect([a for a in argv if not a.startswith("--")], watch="--watch" in flags)

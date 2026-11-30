@@ -11,6 +11,9 @@
   python3 ops/release.py check-plugin NAME [REV] [--version X.Y.Z]   the same, for the external plugin NAME
   python3 ops/release.py publish-plugin NAME VERSION [REV] [--push]
   python3 ops/release.py seen-plugin NAME VERSION        read NAME's public vVERSION as anyone would, nothing made
+  python3 ops/release.py merged-back VERSION [REV]       after a release from a release branch (checklist C2): is
+                                                         vVERSION in REV's history (default: this repository's
+                                                         remote's main, fetched)? 0 yes, 1 no (and how to join it)
 
 REV is a commit of this repository (default HEAD): what is published is its tree, never the working directory.
 Where it goes and as whom come from the instance's settings (plugins.json), never from the engine:
@@ -49,7 +52,8 @@ with the same blacklist; the release author's address is a noreply one.
   docs/release-guide-exempt.json (A15), each official plugin's newest public plugin.json read by REV's engine with
   the interface versions it uses (A16; no network, no release), and the checklist
   <instance>/docs/refactor/releases/vX.Y.Z-checklist.md naming REV with B1-B12 ticked and proved (A17; B11 and
-  B12 may wait without --push). check takes the version with --version, else CHANGELOG's first "## vX.Y.Z" not
+  B12 may wait without --push), every earlier private vX.Y.Z tag in REV's history (A18: a release branch that came
+  back into main without its tag would make A7, A8 and A12 look back too far). check takes the version with --version, else CHANGELOG's first "## vX.Y.Z" not
   public yet. An external plugin gets A7, A13 and A14 of these.
 The commit: REV's tree, its one parent the public repository's main (none for the first release), author and
 committer the release author (dates now). The main and the tag are pushed in one atomic push, without force (the
@@ -392,7 +396,7 @@ def own_words(version, text, notes):
             part = line[4:].strip().lower()
         elif line.startswith("- "):
             parts[part] = parts.get(part, 0) + 1
-    for lang in sorted(alt_text.TEXT):
+    for lang in alt_text.SPOKEN:
         if lang.lower().split("-")[0] == "en":
             continue
         if not parts.get("for people (%s)" % lang.lower()):
@@ -417,6 +421,7 @@ def plugin_json(rev, name, said, notes):
         return False
     for where, todo in alt_plugin.retired(d):
         notes.append("plugin.json 還寫著 %s，引擎已經不讀了（%s）" % (where, todo))
+    notes.extend(alt_plugin.language_notes(d))  # (#release 11-20, #code-review of b3c2a066: reminders, not refusals)
     return engine_use(rev, d, said, notes)
 
 
@@ -424,6 +429,7 @@ DCBOT_PATH = re.compile(r"\bdcbot/[A-Za-z0-9_.][A-Za-z0-9_./-]*")
 SKILL_RUNS = re.compile(r"\b(?:dcbot|ops)/[A-Za-z0-9_.][A-Za-z0-9_./-]*")  # engine files a skill may tell Claude to run
 DC_USE = re.compile(r"\bdc\b[\"']?\s*,?\s*[\"']?(post|notify|read)\b")  # altention dc post, [.., "dc", "post"]
 USES_RUN = re.compile(r"\bplugins\b[\"']?\s*,?\s*[\"']?uses\b")  # altention plugins uses, [.., "plugins", "uses"]
+LANGUAGE_RUN = re.compile(r"\baltention\b[\"']?\s*,?\s*[\"']?language\b")  # altention language, [.., "language"]: text
 SKILL_FILE = re.compile(r"(^|/)skills/.*\.md$|(^|/)SKILL\.md$")
 SKIPPED = re.compile(r"(^|/)(tests?|docs)/|(^|/)test_[^/]*\.py$|\.md$")  # not what the plugin runs
 
@@ -562,6 +568,8 @@ def derived_uses(path, text):
             out.setdefault("tokens", n)
         if path != "plugin.json" and USES_RUN.search(line):
             out.setdefault("plugin.format", n)
+        if path != "plugin.json" and LANGUAGE_RUN.search(line):
+            out.setdefault("text", n)
     return out
 
 
@@ -832,6 +840,7 @@ def gate(commit, tree, version, push, name, said, notes):
     """The checks of the release checklist's part A that came after the first ones (release_gates.py): for an external
     plugin only the CHANGELOG's shape (A7), conflict markers (A13) and skill heads (A14)."""
     last = gates.last_tag(git, commit, version)
+    gates.tags_in_history(git, commit, version, said)
     gates.changelog_shape(git, commit, version, last, push, said, notes)
     gates.markers(git, commit, said)
     gates.heads(git, commit, said)
@@ -947,6 +956,27 @@ def run(action, version, rev, push, name=None):
     return code
 
 
+def merged_back(version, rev=None):
+    """C-209: is the tag vVERSION in REV's history (default the private remote's main, fetched first)? deploy.sh
+    --commit brings a release branch back as a candidate with one parent, so it never is by itself."""
+    if git("rev-parse", "-q", "--verify", "refs/tags/v%s^{commit}" % version).returncode != 0:
+        print(alt_text.t("release.merged_back_no_tag", version=version))
+        return 2
+    if rev is None:
+        remote = private_remote()
+        git("fetch", "-q", remote, check=True)
+        rev = "%s/main" % remote
+    commit = git("rev-parse", "-q", "--verify", rev + "^{commit}").stdout.strip()
+    if not commit:
+        print(alt_text.t("release.merged_back_no_rev", rev=rev))
+        return 2
+    if git("merge-base", "--is-ancestor", "v%s" % version, commit).returncode == 0:
+        print(alt_text.t("release.merged_back_yes", version=version, rev=rev, commit=commit[:12]))
+        return 0
+    print(alt_text.t("release.merged_back_no", version=version, rev=rev, commit=commit[:12]))
+    return 1
+
+
 def main(argv):
     if "-h" in argv or "--help" in argv:  # spec §11.1 (C-150): says how, does nothing
         print(__doc__)
@@ -972,6 +1002,15 @@ def main(argv):
             return 2
         finally:
             REPO = None
+    if args[:1] == ["merged-back"]:
+        if push or not 2 <= len(args) <= 3 or not VERSION.match(args[1]):
+            print(__doc__.split("\n\n")[1])
+            return 2
+        try:
+            return merged_back(args[1], args[2] if len(args) > 2 else None)
+        except Failed as e:
+            print(alt_text.t("release.merged_back_failed", error=e))
+            return 2
     if args[:1] in (["check-plugin"], ["publish-plugin"]) and len(args) > 1:
         name, args = args[1], [args[0][:-len("-plugin")]] + args[2:]
     if not args or args[0] not in ("check", "publish") or (args[0] == "check" and (push or len(args) > 2)) \

@@ -71,10 +71,10 @@ class Basic(unittest.TestCase):
 
     def test_reply_context(self):
         self.assertEqual(reply_context(True, "🔔 Claude Code needs\n your approval"),
-                         "（這則是回覆，針對你（Claude）先前的這則訊息：「🔔 Claude Code needs your approval」）\n")
-        self.assertIn("使用者自己", reply_context(False, "x"))
-        self.assertIn("附 2 個附件", reply_context(False, "", 2))
-        self.assertTrue(reply_context(True, "y" * 2000).endswith("…」）\n"))
+                         "(This is a reply to this earlier message of yours (Claude): \"🔔 Claude Code needs your approval\")\n")
+        self.assertIn("the user's own", reply_context(False, "x"))
+        self.assertIn("with 2 attachments", reply_context(False, "", 2))
+        self.assertTrue(reply_context(True, "y" * 2000).endswith("…\")\n"))
 
     def test_split_short(self):
         self.assertEqual(split_message("hello"), ["hello"])

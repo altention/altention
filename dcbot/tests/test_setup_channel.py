@@ -9,12 +9,14 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.
 from altention import testing as _testing  # noqa: E402
 _testing.guard_home()  # tests never touch the real home (altention/testing.py; 11-08: one left a real dcremote-owner)
 import asyncio
+import contextlib
+import io
 import os
 import tempfile
 import unittest
 from unittest import mock
 
-from bot import config, posts
+from bot import config, posts, toclaude
 from tests import tmuxguard  # noqa: F401,E402  (no test reaches a real tmux server)
 
 
@@ -46,7 +48,7 @@ class Guild(object):
         return ch
 
     async def create_category(self, name):
-        cat = type("Cat", (), {"name": name, "position": len(self.categories), "text_channels": []})()
+        cat = type("Cat", (), {"name": name, "position": len(self.categories), "text_channels": [], "id": 700 + len(self.categories)})()
         self.categories.append(cat)
         return cat
 
@@ -114,7 +116,7 @@ class OpenSetup(Base):
         st = b.channels_state[str(setup.id)]
         self.assertEqual((st["cwd"], st["permission"], st["mode"], st["configured"]), (self.folder, "auto", "tmux", True))
         self.assertIsNone(setup.category, "the main area")
-        self.assertEqual(b.submitted, [(config.SETUP_CHANNEL, "請用 setup skill 帶使用者做完設定。")])
+        self.assertEqual(b.submitted, [(config.SETUP_CHANNEL, toclaude.SETUP_FIRST)])
 
     def test_setup_done_or_no_such_key_is_chat_as_before(self):
         for value in (True, None):
@@ -222,7 +224,7 @@ class OpenSetup(Base):
         run(b.open_setup(b.guild, resend=False))
         self.assertEqual(b.submitted, [])
         self.assertIs(run(b.open_setup(b.guild)), ch)
-        self.assertEqual(b.submitted, [(config.SETUP_CHANNEL, "請用 setup skill 帶使用者做完設定。")], "the reconcile's new questions")
+        self.assertEqual(b.submitted, [(config.SETUP_CHANNEL, toclaude.SETUP_FIRST)], "the reconcile's new questions")
 
 
 class Restart(Base):
@@ -256,7 +258,7 @@ class Restart(Base):
             await asyncio.gather(*b.handing)
         asyncio.run(go())
         self.assertEqual(said, [])
-        self.assertEqual(b.submitted, [(config.SETUP_CHANNEL, "請用 setup skill 帶使用者做完設定。")])
+        self.assertEqual(b.submitted, [(config.SETUP_CHANNEL, toclaude.SETUP_FIRST)])
 
     def test_a_failure_to_hand_it_over_is_printed_not_raised(self):
         import contextlib
@@ -355,3 +357,43 @@ class Reconcile(Base):
                 mock.patch.object(botmain.asyncio, "create_subprocess_exec", spawn):
             run(b.reconcile())
         self.assertEqual(len(seen), 1, "no ops/setup.py: nothing run")
+
+    def test_with_a_standby_it_waits_for_this_machines_bot_host_then_runs_anyway(self):
+        """The standby right after a takeover: its dcctl went to the old bot machine before its own bot-host named it."""
+        from bot import main as botmain
+        _, b = bot()
+        order, here = [], {"n": 0}
+
+        class Proc(object):
+            returncode = 0
+
+            async def communicate(self):
+                return b"ok\n", None
+
+        async def spawn(*argv, **kw):
+            order.append("run")
+            return Proc()
+
+        def bot_machine():
+            here["n"] += 1
+            order.append("asked")
+            return ("host-b", {}, here["n"] >= 3)
+        b.lease = object()
+        out = io.StringIO()
+        with mock.patch.object(botmain.asyncio, "create_subprocess_exec", spawn), \
+                mock.patch.object(botmain.config_mod, "bot_machine", bot_machine), \
+                mock.patch.object(botmain, "RECONCILE_HOST_POLL", 0.01), contextlib.redirect_stdout(out):
+            run(b.reconcile())
+            self.assertEqual(order, ["asked", "asked", "asked", "run"], "run once its bot-host names it")
+            order.clear()
+            here["n"] = -10**6
+            with mock.patch.object(botmain, "RECONCILE_HOST_WAIT", 0.05):
+                run(b.reconcile())
+        self.assertEqual(order[-1], "run", "past the limit it runs anyway")
+        self.assertIn("still does not name it after", out.getvalue())
+        order.clear()
+        b.lease = None
+        with mock.patch.object(botmain.asyncio, "create_subprocess_exec", spawn), \
+                mock.patch.object(botmain.config_mod, "bot_machine", bot_machine):
+            run(b.reconcile())
+        self.assertEqual(order, ["run"], "no standby: not asked")

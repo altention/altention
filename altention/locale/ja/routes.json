@@ -1,0 +1,10 @@
+{
+ "routes.whole_project": "📁 プロジェクト全体 {name}（{n:d}個）",
+ "routes.pane_button": "{window}（{folder}）",
+ "routes.none": "このマシンのtmuxで動いているClaude Codeはありません。\n先にtmuxで起動してください（例：`tmux new -s 名前`のあと`claude`を実行）。起動するとここに表示されます。",
+ "routes.attached_to": "　→ <#{to}>に接続済み",
+ "routes.row": "`{i:d}` tmux `{window}` · `{folder}` · プロジェクト {project}{attached}",
+ "routes.listing": "**tmux内のClaude Code**（ほかのマシンのものにはマシン名が付きます）\n{rows}\n下のボタンを押すと接続します。ボットがそのプロジェクトのカテゴリにチャンネルを作ります。ボタンは15分で無効になります。\n-# 入力でもできます：`!attach <番号>`、`!attach project:<プロジェクト名>`、`!attach all`",
+ "routes.topic_head": "{host}のClaude Code：tmux ",
+ "routes.topic_tail": "、{cwd}"
+}

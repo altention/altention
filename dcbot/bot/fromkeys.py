@@ -9,6 +9,7 @@ import time
 import traceback
 
 from . import ledger, senders
+from altention import text as alt_text
 
 
 def mark_path():
@@ -74,7 +75,6 @@ async def once(bot, guild_id):
         os.makedirs(os.path.dirname(mark_path()), exist_ok=True)
         with open(mark_path(), "w") as f:
             f.write("%d\n" % time.time())
-        await bot.audit("[ledger] 寄件人改成固定的鍵：轉了 %d 則，留原樣 %d 則（同名的頻道、找不到的名字、tmux 窗格號不轉；留原樣的不能再用 dcctl edit 改）"
-                        % (turned, left))
+        await bot.audit(alt_text.t("fromkeys.turned", turned=turned, left=left))
     except Exception:
         traceback.print_exc()

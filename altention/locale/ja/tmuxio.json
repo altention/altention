@@ -1,0 +1,10 @@
+{
+ "tmuxio.no_window_id": "{command}の終了コード{code}、新しいウィンドウの番号が返されませんでした",
+ "tmuxio.said_sep": "；",
+ "tmuxio.pane": "ペイン{pane_id}",
+ "tmuxio.pane_not_found": "ペインはまだ見つかっていません",
+ "tmuxio.label_host_socket": "{host}のtmux {flag} {socket}（{pane}）",
+ "tmuxio.label_host_bot": "{host}のボットのtmux（{pane}）",
+ "tmuxio.label_socket": "tmux {flag} {socket}（{pane}）",
+ "tmuxio.label_bot": "ボットのtmux（{pane}）"
+}

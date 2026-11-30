@@ -21,6 +21,103 @@ import time
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ENGINE)
+
+
+# The words people read (i18n; manager 11-23): from locale/<language>/cron_schedule.json, read here by a copy of
+# altention/engine_id.py's reader (text.py's lookup() and fill()): this file is standard library only and says
+# "the engine's modules cannot be loaded" exactly when the engine cannot be imported. Every copy is the same word
+# for word between the "words reader" marks, its own name in _NAME, and reads as text.py does:
+# altention/tests/test_words_reader.py finds them all and checks both, so changing one is changing all of them. It
+# never raises: a table that cannot be read is passed over (the next language, at last the key itself). The language
+# is read without words of its own, so no guard against asking for it while it is asked for.
+_NAME = "cron_schedule"  # what the reader's stderr line starts with
+
+
+def _language():
+    """The instance's core.language, found the way altention/config.py finds the instance; _DEFAULT when there is
+    none or it cannot be read (never raises, says nothing)."""
+    try:
+        named = os.environ.get("ALT_INSTANCE")
+        pointer = os.path.expanduser("~/.config/altention/instance")
+        if not named and os.path.exists(pointer):
+            with open(pointer) as f:
+                named = f.readline().strip()
+        if named == "-":
+            return _DEFAULT
+        inst = os.path.expanduser(named) if named else os.path.join(
+            os.path.expanduser(os.environ.get("ALT_ROOT") or "~/altention"), "instance")
+        with open(os.path.join(inst, "plugins.json"), encoding="utf-8") as f:
+            lang = json.load(f).get("core", {}).get("language")
+        return lang.strip() if isinstance(lang, str) and lang.strip() else _DEFAULT
+    except Exception:  # the words must not stop the round
+        return _DEFAULT
+
+
+def _locale_dir():
+    return os.path.join(ENGINE, "altention", "locale")
+
+
+# --- words reader v1: the same in every copy, word for word (altention/tests/test_words_reader.py) ---
+_LANGUAGES, _FALLBACK, _DEFAULT = ("zh-TW", "en", "ja"), "en", "zh-TW"  # text.LANGUAGES, FALLBACK, DEFAULT
+_FAKE, _FAKE_ON = "xx", "ALTENTION_FAKE_LANGUAGE"  # text.FAKE, FAKE_ON (tests only)
+_tables = {}
+
+
+def _table(language, area):
+    """text.table()."""
+    got = _tables.get((language, area))
+    if got is None:
+        path = os.path.join(_locale_dir(), language, area + ".json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                got = json.load(f)
+            if not isinstance(got, dict):
+                raise ValueError("not an object")
+        except FileNotFoundError:
+            got = {}
+        except (OSError, ValueError) as e:
+            print("%s: %s cannot be read (%s); the words of other languages are used" % (_NAME, path, e), file=sys.stderr)
+            got = {}
+        _tables[(language, area)] = got
+    return got
+
+
+def _lookup(key, language):
+    """text.lookup(key, language) with a language given."""
+    if language == _FAKE and os.environ.get(_FAKE_ON) == "1":
+        said = _lookup(key, _DEFAULT)
+        return None if said is None else "\u27e6%s\u27e7" % said
+    language = language if language in _LANGUAGES else _DEFAULT
+    area = key.split(".", 1)[0]
+    for one in dict.fromkeys((language, _FALLBACK, _DEFAULT)):
+        said = _table(one, area).get(key)
+        if isinstance(said, str) and said:
+            return said
+    return None
+
+
+def _fill(words, fields):
+    """text.fill()."""
+    try:
+        return words.format(**fields) if fields else words
+    except (KeyError, IndexError, ValueError):
+        return words
+# --- end words reader ---
+
+
+def _t(key, **fields):
+    """text.t(), in the installation's language (_language())."""
+    try:
+        language = _language()
+    except Exception:  # the words must not stop the round
+        language = _DEFAULT
+    return _fill(_lookup(key, language) or key, fields)
+
+
+class alt_text(object):  # noqa: N801 (read as everywhere else: alt_text.t(…))
+    t = staticmethod(_t)
+
+
 config = engine_id = plugin = scheduler = None  # loaded by load(), inside main()'s taking over of the output
 BROKEN = None
 REFUSED = False  # another checkout: nothing at all is written, not even what turned up on the output
@@ -57,12 +154,13 @@ def say(text):
 
 
 AGAIN = 3600  # seconds: a problem that goes on is said again this often
-ONCE = "在不在這台跑不知道"  # a plugin's place not known (no bot yet): said when it starts, not again while it lasts
+_NOT_SAMPLED = "cron_schedule.not_sampled"  # watched()'s reason when the trace was not sampled then (its words: _words())
+ONCE = "place-unknown"  # a plugin's place not known (no bot yet): said when it starts, not again while it lasts
 
 
 def to_say(machine, problems, now):
-    """The problems of this round to write down: those not said within AGAIN seconds (their "連續第 N 輪" counts
-    left out when compared; one with ONCE in it only when it starts), and a line when the last ones are gone. Kept
+    """The problems of this round to write down: those not said within AGAIN seconds (their counts, scheduler.rounds(),
+    left out when compared; one whose code is ONCE only when it starts), and a line when the last ones are gone. Kept
     beside the scheduler's state; never raises (then: all of them)."""
     import re
     path = os.path.join(scheduler.state_dir(), "said-dry.%s.json" % re.sub(r"[/\\\0]", "_", machine))
@@ -70,14 +168,15 @@ def to_say(machine, problems, now):
     said = said if isinstance(said, dict) else {}
     keep, out = {}, []
     for p in problems:
-        key = re.sub(r"連續第 \d+ 輪", "", p)
+        key = getattr(p, "key", None) or re.sub(re.escape(scheduler.rounds("\0")).replace(re.escape("\0"), r"\d+"), "", p)
+        # (a Problem's key, the same in any language; else its words without scheduler's own count)
         at = said.get(key)
-        if isinstance(at, (int, float)) and (now - at < AGAIN or ONCE in key):
+        if isinstance(at, (int, float)) and (now - at < AGAIN or getattr(p, "code", None) == ONCE):
             keep[key] = at
         else:
             keep[key], out = now, out + [p]
     if said and not problems:
-        out = ["（上一輪的問題都沒了）"]
+        out = [alt_text.t("cron_schedule.all_gone")]
     if keep != said:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -98,12 +197,13 @@ def paths_here(machine):
         settings = config.settings()
     except Exception as e:  # on_this_machine has said it already, unless it read them before they broke
         settings = {}
-        if not any(p.startswith("實例設定讀不出來") for p in problems):
-            problems.append("實例設定讀不出來（%s）：排程檔的設定拿不到" % e)
+        if not any(getattr(p, "code", None) == "settings-unread" for p in problems):
+            problems.append(plugin.Problem(alt_text.t("cron_schedule.settings_unread", e=e), "settings-unread"))
     paths, labels = [], {}
     for name, folder, d, where, reason in rows:
         if where == "unknown":
-            problems.append("%s 在不在這台跑不知道（%s），這輪不看它的排程" % (name, reason))
+            problems.append(plugin.Problem(alt_text.t("cron_schedule.place_unknown", name=name, reason=reason), ONCE,
+                                           "%s:%s" % (ONCE, name)))
             continue
         if where != "on" or d is None or name == "core":
             continue
@@ -116,7 +216,7 @@ def paths_here(machine):
                 paths.append(path)
                 labels[path] = name
         except Exception as e:
-            problems.append("%s 的排程檔：%s" % (name, e))
+            problems.append(alt_text.t("cron_schedule.schedule_file", name=name, e=e))
     return paths, labels, problems
 
 
@@ -197,7 +297,7 @@ def sample(machine, traces, now):
             json.dump({"last": last, "span": span}, f, ensure_ascii=False)
         os.replace(tmp, seen_path)
     except OSError as e:
-        problems.append("痕跡的歷史寫不進去：%s" % e)
+        problems.append(alt_text.t("cron_schedule.history_unwritten", e=e))
     return problems
 
 
@@ -234,12 +334,12 @@ def sample_round(machine, paths, now):
     _history, _seen, pid_path = history_paths(machine)
     old = still_sampling(pid_path)
     if old:
-        return ["上一次的取樣還沒結束（pid %d），這一輪沒有取樣" % old]
+        return [alt_text.t("cron_schedule.sample_busy", old=old)]
     try:
         child = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--sample"], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except OSError as e:
-        return ["取樣起不來：%s" % e]
+        return [alt_text.t("cron_schedule.sample_start", e=e)]
     try:
         os.makedirs(os.path.dirname(pid_path), exist_ok=True)
         with open(pid_path, "w") as f:
@@ -250,15 +350,15 @@ def sample_round(machine, paths, now):
         out, _ = child.communicate(json.dumps({"machine": machine, "traces": traces, "now": now}).encode(), timeout=SAMPLE_LIMIT)
     except subprocess.TimeoutExpired:
         child.kill()
-        return ["取樣超過 %d 秒，這一輪沒有取樣完（痕跡檔所在的檔案系統可能卡住）" % SAMPLE_LIMIT]
+        return [alt_text.t("cron_schedule.sample_slow", sample_limit=int(SAMPLE_LIMIT))]
     except OSError as e:
-        return ["取樣：%s" % e]
+        return [alt_text.t("cron_schedule.sample_said", said=e)]
     try:
         os.remove(pid_path)
     except OSError:
         pass
     said = [" ".join(l.split()) for l in out.decode("utf-8", "replace").splitlines() if l.strip()]
-    return ["取樣：%s" % l[:300] for l in said[:5]] + ([] if child.returncode == 0 else ["取樣結束碼 %d" % child.returncode])
+    return [alt_text.t("cron_schedule.sample_said", said=l[:300]) for l in said[:5]] + ([] if child.returncode == 0 else [alt_text.t("cron_schedule.sample_exit", returncode=child.returncode)])
 
 
 REPORT_EVERY = 900  # seconds: how often a machine works out what apply would change (3a.12), at its own minute
@@ -304,11 +404,11 @@ def report_round(machine, now):
     path, history, pid_path = report_paths(machine)
     old = still_sampling(pid_path, ("plugins.py", "report"))
     if old:
-        return ["上一次的套用報告還沒算完（pid %d），這一輪沒有算" % old]
+        return [alt_text.t("cron_schedule.report_busy", old=old)]
     try:
         child = subprocess.Popen(report_command(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as e:
-        return ["套用報告起不來：%s" % e]
+        return [alt_text.t("cron_schedule.report_start", e=e)]
     try:
         os.makedirs(os.path.dirname(pid_path), exist_ok=True)
         with open(pid_path, "w") as f:
@@ -319,9 +419,9 @@ def report_round(machine, now):
         out, err = child.communicate(timeout=REPORT_LIMIT)
     except subprocess.TimeoutExpired:
         child.kill()
-        return ["套用報告超過 %d 秒沒有算完，這一輪沒有報告" % REPORT_LIMIT]
+        return [alt_text.t("cron_schedule.report_slow", report_limit=int(REPORT_LIMIT))]
     except OSError as e:
-        return ["套用報告：%s" % e]
+        return [alt_text.t("cron_schedule.report_said", said=e)]
     try:
         os.remove(pid_path)
     except OSError:
@@ -329,13 +429,14 @@ def report_round(machine, now):
     try:
         report = json.loads(out.decode("utf-8", "replace"))
         if child.returncode != 0 or not isinstance(report, dict) or report.get("format") != 1:
-            raise ValueError("結束碼 %d" % child.returncode)
+            raise ValueError(alt_text.t("cron_schedule.exit_code", returncode=child.returncode))
     except ValueError as e:
         said = " ".join(err.decode("utf-8", "replace").split())[-200:]
-        report = {"format": 1, "machine": machine, "failed": "算不出來（%s）%s" % (e, "：" + said if said else "")}
+        report = {"format": 1, "machine": machine, "failed": alt_text.t("cron_schedule.report_failed_said", e=e, said=said)
+                  if said else alt_text.t("cron_schedule.report_failed", e=e)}
     report["at"] = int(now)
     if mode not in ("report", "off"):
-        report["note"] = "core.auto_apply 是 %r：這一版只會報告，不會寫" % (mode,)
+        report["note"] = alt_text.t("cron_schedule.auto_apply_note", mode=mode)
     same = dict(report, at=0, engine=None, instance=None)  # what it says, apart from when and of which commits
     try:
         with open(path, encoding="utf-8") as f:
@@ -359,21 +460,21 @@ def report_round(machine, now):
             with open(history, "a", encoding="utf-8") as f:
                 f.write(json.dumps(report, ensure_ascii=False) + "\n")
     except OSError as e:
-        problems.append("套用報告寫不下來：%s" % e)
+        problems.append(alt_text.t("cron_schedule.report_unwritten", e=e))
     return problems
 
 
 def sample_main():
     """--sample: the child of sample_round. Its problems are its output."""
     if load():
-        print("載不進引擎的模組：%s" % BROKEN)
+        print(alt_text.t("cron_schedule.broken", broken=BROKEN))
         return 1
     try:
         job = json.loads(sys.stdin.read())
         for p in sample(job["machine"], [tuple(t) for t in job["traces"]], job["now"]):
             print(p)
     except Exception as e:
-        print("取樣出錯：%s: %s" % (type(e).__name__, e))
+        print(alt_text.t("cron_schedule.sample_crashed", name=type(e).__name__, e=e))
         return 1
     return 0
 
@@ -387,18 +488,18 @@ def trace_of(raw):
     if isinstance(raw, str) and raw.strip():
         return os.path.expanduser(raw), None, WITHIN
     if not isinstance(raw, dict) or not isinstance(raw.get("file"), str) or not raw["file"].strip():
-        raise ValueError("trace 要是檔案路徑，或有 file 的物件，不是 %s" % json.dumps(raw, ensure_ascii=False))
+        raise ValueError(alt_text.t("cron_schedule.trace_kind", raw=json.dumps(raw, ensure_ascii=False)))
     key = raw.get("key")
     if key is not None and (not isinstance(key, str) or not key.strip()):
-        raise ValueError("trace 的 key 要是欄位名稱")
+        raise ValueError(alt_text.t("cron_schedule.trace_key"))
     within = raw.get("within", WITHIN)
     if isinstance(within, str):
         try:
             within = scheduler.duration(within, "smh")
         except scheduler.ScheduleError as e:
-            raise ValueError("trace 的 within：%s" % e)
+            raise ValueError(alt_text.t("cron_schedule.trace_within", e=e))
     if isinstance(within, bool) or not isinstance(within, (int, float)) or within <= 0:
-        raise ValueError("trace 的 within 要是秒數或像 10m 的長度")
+        raise ValueError(alt_text.t("cron_schedule.trace_within_kind"))
     return os.path.expanduser(raw["file"]), key, within
 
 
@@ -410,12 +511,12 @@ def trace_time(path, key):
         try:
             return os.path.getmtime(path)
         except OSError as e:
-            raise ValueError("痕跡檔讀不到（%s）" % e)
+            raise ValueError(alt_text.t("cron_schedule.trace_unread", e=e))
     try:
         with open(path, encoding="utf-8") as f:
             value = json.load(f)
     except (OSError, ValueError) as e:
-        raise ValueError("痕跡檔讀不到（%s）" % e)
+        raise ValueError(alt_text.t("cron_schedule.trace_unread", e=e))
     for part in key.split("."):
         value = value.get(part) if isinstance(value, dict) else None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -423,7 +524,7 @@ def trace_time(path, key):
     try:
         return datetime.datetime.fromisoformat(value).timestamp()  # no zone written: this machine's
     except (TypeError, ValueError):
-        raise ValueError("痕跡檔的 %s 不是時間（%s）" % (key, json.dumps(value, ensure_ascii=False)[:40]))
+        raise ValueError(alt_text.t("cron_schedule.trace_not_time", field=key, value=json.dumps(value, ensure_ascii=False)[:40]))
 
 
 def judge(mine, ours, others, t, within, now):
@@ -433,13 +534,13 @@ def judge(mine, ours, others, t, within, now):
     last time. 時間不同: it was, at a time that is no scheduled time (the schedule and what really runs differ,
     or a run by hand). 不相符: the last time left no trace. 無法判斷: what the trace shows is not about this item."""
     verdict, why = _judge(mine, ours, others, t, within)
-    if verdict == "相符" or now - mine[-1] >= within:
+    if verdict == MATCH or now - mine[-1] >= within:
         return verdict, why
     # the last one may still be running: the one before it is what can be checked
     if len(mine) == 1:
-        return "無法判斷", "最後一次 %s 才剛到，可能還在跑" % _hm(mine[-1])
+        return UNKNOWN, alt_text.t("cron_schedule.last_just_due", at=_hm(mine[-1]))
     verdict, why = _judge(mine[:-1], [x for x in ours if now - x >= within], others, t, within)
-    return verdict, why + "（%s 那次可能還在跑，看前一次）" % _hm(mine[-1])
+    return verdict, why + alt_text.t("cron_schedule.last_maybe_running", at=_hm(mine[-1]))
 
 
 def _hm(x):
@@ -450,17 +551,35 @@ def _judge(mine, ours, others, t, within):
     last = mine[-1]
     match = max((x for x in ours if x <= t <= x + within), default=None)
     if match == last:
-        return "相符", "會跑 %s，痕跡 %s" % (_hm(last), _hm(t))
+        return MATCH, alt_text.t("cron_schedule.matched", at=_hm(last), trace=_hm(t))
     if match is not None and match > last:
-        return "無法判斷", "痕跡 %s 是同一個痕跡檔裡較晚的另一項（%s）留下的，看不出 %s 那次" % (_hm(t), _hm(match), _hm(last))
+        return UNKNOWN, alt_text.t("cron_schedule.later_item", trace=_hm(t), match=_hm(match), at=_hm(last))
     if match is None and t > last and any(x <= t <= x + within for x in others):
-        return "無法判斷", "痕跡 %s 可能是輸出寫到同一個檔的其他項目留下的，看不出 %s 那次" % (_hm(t), _hm(last))
+        return UNKNOWN, alt_text.t("cron_schedule.other_output", trace=_hm(t), at=_hm(last))
     if t > last + within:
-        return "時間不同", "會跑 %s，痕跡 %s，不對應任何一次會跑" % (_hm(last), _hm(t))
-    return "不相符", "會跑 %s 沒有痕跡（痕跡最後是 %s%s）" % (_hm(last), _hm(t), "，對得上 %s 那次" % _hm(match) if match else "")
+        return OTHER_TIME, alt_text.t("cron_schedule.no_run_matches", at=_hm(last), trace=_hm(t))
+    if match:
+        return MISS, alt_text.t("cron_schedule.missed_match", at=_hm(last), trace=_hm(t), match=_hm(match))
+    return MISS, alt_text.t("cron_schedule.missed_last", at=_hm(last), trace=_hm(t))
 
 
-VERDICTS = ("相符", "時間不同", "不相符", "無法判斷")
+MATCH, OTHER_TIME, MISS, UNKNOWN = "match", "other-time", "miss", "unknown"  # i18n 2b: what judge() returns
+VERDICTS = (MATCH, OTHER_TIME, MISS, UNKNOWN)
+VERDICT_KEYS = {MATCH: "cron_schedule.verdict_match", OTHER_TIME: "cron_schedule.verdict_other_time",
+                MISS: "cron_schedule.verdict_miss", UNKNOWN: "cron_schedule.verdict_unknown"}
+
+
+def verdict_words(verdict):
+    """What the report shows for a verdict, in the installation's language."""
+    return alt_text.t(VERDICT_KEYS[verdict])
+
+
+def __getattr__(name):  # the words once module constants, looked up when asked for (i18n)
+    if name == "NOT_SAMPLED":
+        return alt_text.t(_NOT_SAMPLED)
+    if name == "VERDICT_WORDS":
+        return {v: verdict_words(v) for v in VERDICTS}
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 def read_history(machine):
@@ -519,23 +638,24 @@ def watched(hist, tid, x, within):
     """None when the history watched trace `tid` all through [x, x + within], else why it did not: the one place
     that says whether a time can be judged (manager 2026-10-08: where nothing is kept, nothing is concluded)."""
     if hist["first"] is None:
-        return "還沒有痕跡的歷史"
+        return alt_text.t("cron_schedule.no_history")
     if x < hist["first"]:
-        return "早於留下來的歷史（歷史已輪替）" if hist.get("rotated") else "早於痕跡的歷史開始"
+        return alt_text.t("cron_schedule.before_rotated") if hist.get("rotated") else alt_text.t("cron_schedule.before_history")
     start = hist["starts"].get(tid)
     if start is None or x < start:
-        return "那時的 trace 沒被取樣"
+        return _NOT_SAMPLED
     if not any(a <= x and b >= x + within for a, b in hist["spans"]):
-        return "那段沒有取樣"
+        return alt_text.t("cron_schedule.not_sampled_span")
     return None
 
 
 def _label(how):
     if how is None:
-        return "沒有 trace"
+        return alt_text.t("cron_schedule.no_trace")
     if isinstance(how, ValueError):
-        return "寫錯的 trace"
-    return "%s%s" % (how[0].replace(os.path.expanduser("~"), "~", 1), " 的 %s" % how[1] if how[1] else "")
+        return alt_text.t("cron_schedule.bad_trace")
+    path = how[0].replace(os.path.expanduser("~"), "~", 1)
+    return alt_text.t("cron_schedule.label_key", path=path, field=how[1]) if how[1] else path
 
 
 def judge_history(times, hist, ours, others, now, start, recorded=None):
@@ -550,7 +670,7 @@ def judge_history(times, hist, ours, others, now, start, recorded=None):
     hit, miss, why_not, waiting, used = [], [], {}, 0, {}
     for x, how in times:
         if not isinstance(how, tuple):
-            why_not.setdefault("那時沒有 trace" if how is None else "那時的 trace 寫錯（%s）" % how, []).append(x)
+            why_not.setdefault(alt_text.t("cron_schedule.no_trace_then") if how is None else alt_text.t("cron_schedule.bad_trace_then", how=how), []).append(x)
             continue
         file, key, within = how
         if now - x < within + GAP:
@@ -562,11 +682,13 @@ def judge_history(times, hist, ours, others, now, start, recorded=None):
             hit.append(x)
             continue
         reason = watched(hist, tid, x, within)
-        if reason == "那時的 trace 沒被取樣" and tid not in hist["starts"]:
+        if reason is _NOT_SAMPLED and tid not in hist["starts"]:  # (this very value, never its words: i18n 2b)
             try:
                 trace_time(file, key)
             except ValueError as e:
                 reason = str(e)  # never once in the history and not readable now: a wrong path, not a miss
+        if reason is _NOT_SAMPLED:
+            reason = alt_text.t(_NOT_SAMPLED)
         if reason:
             why_not.setdefault(reason, []).append(x)
         else:
@@ -578,21 +700,21 @@ def judge_history(times, hist, ours, others, now, start, recorded=None):
         extra += [u for u in hist["updates"].get(tid, []) if since <= u <= now and not any(x <= u <= x + within for x in near)
                   and u != hist.get("initial", {}).get(tid)]  # what it showed when first looked at: no run seen then
     extra.sort()
-    more = "（另有 %d 次剛到，還不算）" % waiting if waiting else ""
+    more = alt_text.t("cron_schedule.more_waiting", waiting=waiting) if waiting else ""
     judged = len(hit) + len(miss)
 
     def at(xs):
-        return "、".join(_hm(x) for x in xs[-3:]) + ("…" if len(xs) > 3 else "")
+        return alt_text.t("text.items_sep").join(_hm(x) for x in xs[-3:]) + ("…" if len(xs) > 3 else "")
     if miss:
-        return "不相符", "%d 次裡有 %d 次沒有更新：%s%s" % (judged, len(miss), at(miss), more)
+        return MISS, alt_text.t("cron_schedule.missed", judged=judged, n=len(miss), at=at(miss), more=more)
     if extra:
-        return "時間不同", "更新在 %s，不對應任何一次會跑（最後一次會跑 %s）%s" % (at(extra), _hm(times[-1][0]), more)
+        return OTHER_TIME, alt_text.t("cron_schedule.other_time", at=at(extra), last=_hm(times[-1][0]), more=more)
     if why_not:
-        parts = "、".join("%d 次%s（%s）" % (len(xs), r, at(xs)) for r, xs in why_not.items())
-        return "無法判斷", "%s，%d 次對得到%s" % (parts, len(hit), more)
+        parts = alt_text.t("text.items_sep").join(alt_text.t("cron_schedule.why_count", n=len(xs), why=r, at=at(xs)) for r, xs in why_not.items())
+        return UNKNOWN, alt_text.t("cron_schedule.unknown_parts", parts=parts, n=len(hit), more=more)
     if not hit:
-        return "無法判斷", "最後一次 %s 才剛到，可能還在跑" % _hm(times[-1][0])
-    return "相符", "%d 次都對得到更新%s" % (len(hit), more)
+        return UNKNOWN, alt_text.t("cron_schedule.last_just_due", at=_hm(times[-1][0]))
+    return MATCH, alt_text.t("cron_schedule.all_matched", n=len(hit), more=more)
 
 
 def switched(times):
@@ -606,8 +728,8 @@ def switched(times):
             runs.append([name, 1])
     if len(runs) < 2:
         return ""
-    words = ["前"] + ["接著"] * (len(runs) - 2) + ["後"]
-    return "；視窗內 trace 換過：" + "、".join("%s %d 次用 %s" % (w, n, name) for w, (name, n) in zip(words, runs))
+    words = [alt_text.t("cron_schedule.first")] + [alt_text.t("cron_schedule.then")] * (len(runs) - 2) + [alt_text.t("cron_schedule.last")]
+    return alt_text.t("cron_schedule.switched") + alt_text.t("text.items_sep").join(alt_text.t("cron_schedule.switched_run", which=w, n=n, name=name) for w, (name, n) in zip(words, runs))
 
 
 def compare(hours, out=sys.stdout, now=None):
@@ -653,7 +775,7 @@ def compare(hours, out=sys.stdout, now=None):
             got["log"] = e.get("log") or got["log"]
     seen = {k: g for k, g in seen.items() if g["times"]}
     if not seen:
-        out.write("最近 %d 小時沒有任何「會跑」的紀錄（%s）\n" % (hours, path))
+        out.write(alt_text.t("cron_schedule.no_runs", hours=hours, path=path))
         return 0
     ours, others = {}, {}
     for got in seen.values():
@@ -671,9 +793,9 @@ def compare(hours, out=sys.stdout, now=None):
         if hist["first"] is not None:
             verdict, why = judge_history(times, hist, ours, others, now, start, recorded)
         elif how is None:
-            verdict, why = "無法判斷", ("沒有 trace；log 只在有輸出時才寫，不能當證據" if got["log"] else "沒有 trace")
+            verdict, why = UNKNOWN, (alt_text.t("cron_schedule.no_trace_log") if got["log"] else alt_text.t("cron_schedule.no_trace"))
         elif isinstance(how, ValueError):
-            verdict, why = "無法判斷", str(how)
+            verdict, why = UNKNOWN, str(how)
         else:
             file, key, within = how
             mine = [x for x, h in times if h == how]
@@ -681,19 +803,20 @@ def compare(hours, out=sys.stdout, now=None):
                 verdict, why = judge(mine, sorted(x for x in ours.get(trace_id(file, key), []) if x >= start),
                                      sorted(x for x in ([] if key else others.get(file, [])) if x >= start),
                                      trace_time(file, key), within, now)
-                why += "（還沒有取樣的歷史，只比最後一次）"
+                why += alt_text.t("cron_schedule.last_only")
             except ValueError as e:
-                verdict, why = "無法判斷", str(e)
+                verdict, why = UNKNOWN, str(e)
         if how is None and hist["first"] is not None and all(h is None for _x, h in times):
-            why = ("沒有 trace；log 只在有輸出時才寫，不能當證據" if got["log"] else "沒有 trace")
+            why = (alt_text.t("cron_schedule.no_trace_log") if got["log"] else alt_text.t("cron_schedule.no_trace"))
         elif isinstance(how, tuple):
-            why += "；%s" % _label(how)
+            why += alt_text.t("text.clause_sep") + _label(how)
         why += switched(times)
         counts[verdict] += 1
-        out.write("[%s] %s/%s：會跑 %d 次，%s\n" % (verdict, os.path.basename(os.path.dirname(f)), item, len(times), why))
-    cover = "；會跑的紀錄涵蓋 %s 起" % _hm(recorded) + \
-        ("；痕跡的歷史涵蓋 %s 起" % _hm(hist["first"]) if hist["first"] is not None else "；還沒有痕跡的歷史")
-    out.write("最近 %d 小時共 %d 項：%s%s\n" % (hours, len(seen), "／".join("%s %d" % (v, counts[v]) for v in VERDICTS), cover))
+        out.write(alt_text.t("cron_schedule.compare_line", verdict=verdict_words(verdict), plugin=os.path.basename(os.path.dirname(f)), item=item, n=len(times), why=why))
+    cover = alt_text.t("cron_schedule.cover_log", at=_hm(recorded)) + \
+        (alt_text.t("cron_schedule.cover_history", at=_hm(hist["first"])) if hist["first"] is not None else alt_text.t("cron_schedule.cover_none"))
+    out.write(alt_text.t("cron_schedule.compare_total", hours=hours, items=len(seen), counts=alt_text.t("cron_schedule.counts_sep").join(
+        alt_text.t("cron_schedule.verdict_count", verdict=verdict_words(v), n=counts[v]) for v in VERDICTS), cover=cover))
     return 0
 
 
@@ -704,7 +827,7 @@ def main(argv=()):
         print(__doc__)
         return 0
     if argv and argv[:1] not in (["--sample"], ["--compare"]):  # cron gives none: a mistake, never a round
-        print("不認得 %s（這支平常由排程呼叫，只收 --sample、--compare；-h 看說明），什麼都沒做" % " ".join(argv))
+        print(alt_text.t("cron_schedule.unknown_args", args=" ".join(argv)))
         return 2
     if argv[:1] == ["--sample"]:  # the child of a round's sampling: its output goes back to the round
         return sample_main()
@@ -741,12 +864,12 @@ def main(argv=()):
         if lines and not REFUSED:
             said = to_say("output", sorted(set(lines))[:20], time.time()) if not BROKEN else lines[:1]
             for p in said:
-                say("輸出：%s" % p[:300])
+                say(alt_text.t("cron_schedule.output", said=p[:300]))
 
 
 def _main(argv):
     if BROKEN:
-        say("載不進引擎的模組，沒有記：%s" % BROKEN[:300])  # bounded by say()'s renaming
+        say(alt_text.t("cron_schedule.broken_unrecorded", broken=BROKEN[:300]))  # bounded by say()'s renaming
         return 0
     try:
         global REFUSED
@@ -755,7 +878,7 @@ def _main(argv):
             REFUSED = True
             return 0
         if kind != "official":  # cannot be told: nothing recorded, said (bounded) so someone can see why
-            for p in to_say("refused", ["沒有記：%s" % why], time.time()):
+            for p in to_say("refused", [alt_text.t("cron_schedule.unrecorded", why=why)], time.time()):
                 say(p)
             return 0
         clean_tmp()
@@ -763,8 +886,7 @@ def _main(argv):
     except Exception as e:  # anything left: one bounded line, never a traceback every minute
         import traceback
         where = traceback.extract_tb(e.__traceback__)[-1]
-        for p in to_say("crashed", ["這一輪出錯，沒有記完：%s: %s（%s:%d）" % (type(e).__name__, e, os.path.basename(where.filename),
-                                                                    where.lineno)], time.time()):
+        for p in to_say("crashed", [alt_text.t("cron_schedule.crashed", name=type(e).__name__, e=e, file=os.path.basename(where.filename), lineno=where.lineno)], time.time()):
             say(p)
         return 0
 
@@ -792,22 +914,22 @@ def one_round():
     tz = scheduler.timezone()[0]  # not known: the round itself says so (core.timezone) and holds what needs it
     due, round_problems = scheduler.record_only(paths, machine, tz=tz, labels=labels)
     if due:
-        say("會跑（只記錄，沒有執行）：%s" % "、".join("%s/%s" % (labels.get(d["path"], "?"), d["item"]["name"]) for d in due))
-    problems += ["%s：%s" % (what, text) for what, text in round_problems]
+        say(alt_text.t("cron_schedule.would_run", items=alt_text.t("text.items_sep").join("%s/%s" % (labels.get(d["path"], "?"), d["item"]["name"]) for d in due)))
+    problems += [alt_text.t("cron_schedule.labeled", what=what, text=text) for what, text in round_problems]
     for p in to_say(machine, problems, time.time()):  # the same problem every minute: said once an hour, not 1440 times
-        say("問題：%s" % p)
+        say(alt_text.t("cron_schedule.problem", p=p))
     try:  # after the round is done and marked; nothing here can make it not done
         sampled = sample_round(machine, paths, int(time.time()))
     except Exception as e:
-        sampled = ["取樣出錯：%s: %s" % (type(e).__name__, e)]
+        sampled = [alt_text.t("cron_schedule.sample_crashed", name=type(e).__name__, e=e)]
     for p in to_say("sample-" + machine, sampled, time.time()):
-        say("痕跡：%s" % p)
+        say(alt_text.t("cron_schedule.trace_said", p=p))
     try:  # 3a.12: what apply would change here, worked out and kept; nothing applied
         reported = report_round(machine, int(time.time()))
     except Exception as e:
-        reported = ["套用報告出錯：%s: %s" % (type(e).__name__, e)]
+        reported = [alt_text.t("cron_schedule.report_crashed", name=type(e).__name__, e=e)]
     for p in to_say("report-" + machine, reported, time.time()):
-        say("套用報告：%s" % p)
+        say(alt_text.t("cron_schedule.report_said", said=p))
     return 0
 
 

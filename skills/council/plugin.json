@@ -21,5 +21,22 @@
       "sync": "timer",
       "private": true
     }
-  ]
+  ],
+  "language": "zh-TW",
+  "i18n": {
+    "en": {
+      "title": "Council",
+      "description": "A multi-perspective council skill: several roles analyse the same decision in parallel and produce a decision panel; after each run it writes its lessons back into its own files.",
+      "pitch": "A skill: when a decision is hard, several roles analyse it from different angles. Used when you ask to convene the council, and Claude may use it by itself when a question suits it; it never runs otherwise, and uses your subscription allowance only when used (one run starts several subagents).",
+      "keep": "You can convene the council for hard decisions",
+      "lose": "Asking to convene the council finds no such skill"
+    },
+    "ja": {
+      "title": "評議会",
+      "description": "多視点の評議会 skill：複数の役割が同じ決定を並行して分析し、判断パネルを作ります。実行のたびに教訓を自分のファイルに書き戻します。",
+      "pitch": "skill の一つ：決めにくい判断のとき、いくつかの役割が別々の角度から同じ決定を分析します。評議会を開くように頼んだときに使い、問題が合っていれば Claude が自分で使うこともあります。普段は動かず、使うときだけサブスクリプションの上限を使います（1 回で複数のサブエージェントを起動します）。",
+      "keep": "決めにくい判断で評議会を開ける",
+      "lose": "評議会を開くように頼んでもこの skill がない"
+    }
+  }
 }

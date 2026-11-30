@@ -1,0 +1,14 @@
+{
+ "botside.config_unreadable": "設定を読めません（{e}）",
+ "botside.last_bot": "{prog}：{problem}。前回見つけたボット（{name}）を使います\n",
+ "botside.no_last_bot": "{problem}。前回見つけたボットもありません",
+ "botside.unreachable_tried": "{name}につながりません（{tried}を試しました）",
+ "botside.unreachable_no_alias": "{name}につながりません（マシン一覧にsshの別名がありません）",
+ "botside.minutes": "{n:d}分",
+ "botside.seconds": "{timeout:d}秒",
+ "botside.timed_out": "{name}へのコマンドが{took}たっても終わらなかったため（{alias}経由）、止めました。コマンドは実行済みかもしれません。送り直していません",
+ "botside.line_dropped": "{name}への接続が切れました（{alias}経由）。コマンドは実行済みかもしれません。送り直していません",
+ "botside.dcctl_error": "dcctl：{e}",
+ "botside.handed_twice": "dcctl：このコマンドは別のマシンから転送されましたが、このマシンはボットが{name}にあると判断しています。再転送はしていません（2台のマシン一覧を照らし合わせてください）",
+ "botside.usage": "使い方：botside.py --reach（doctor用：このマシンのdcctlからボットのマシンにコマンドを渡せるか、JSONで）"
+}

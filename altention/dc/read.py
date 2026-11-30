@@ -24,6 +24,7 @@ import sys
 HOME_REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # altention/dc/ -> the engine
 sys.path.insert(0, HOME_REPO)
 from altention.dc import botside  # noqa: E402  (which machine runs the bot, and the one way to its dcctl)
+from altention import text as alt_text  # noqa: E402
 
 quote, dcctl_on, this_engine = botside.quote, botside.dcctl_on, botside.this_engine
 
@@ -65,7 +66,7 @@ def main():
     try:
         r = botside.run(args, prog="altention dc read", repo=HOME_REPO)
     except botside.NoBot as e:
-        sys.exit("altention dc read：%s" % e)
+        sys.exit(alt_text.t("read.failed", error=e))
     sys.exit(r.returncode)
 
 

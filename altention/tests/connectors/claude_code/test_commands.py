@@ -8,6 +8,7 @@ import stat
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 from altention.connectors.claude_code import commands
 
@@ -42,6 +43,17 @@ class Asking(unittest.TestCase):
             os.kill(int(self.read("pid")), 0)
         self.assertEqual(self.read("args"), "-p x --model haiku --output-format stream-json --verbose --no-session-persistence")
         self.assertEqual(self.read("env"), "given|" + os.path.realpath(self.tmp.name), "the environment and the folder it was given")
+
+    def test_a_child_holding_its_pipes_after_the_kill_is_not_waited_on_for_ever(self):
+        """#code-review-2 on e02739ac: kill(), then a wait() with no limit, as the bot's restart of 11-20 hung on:
+        a child of claude's keeps stdout open after claude is killed. Ended within REAP_SECS, its pipes closed."""
+        init = json.dumps({"type": "system", "subtype": "init", "slash_commands": [], "skills": []})
+        claude = self.claude("(sleep 8) &\necho '%s'\nexec sleep 30" % init)
+        began = time.time()
+        with unittest.mock.patch.object(commands, "REAP_SECS", 0.5):
+            got = asyncio.run(commands.ask(claude, self.tmp.name, {"PATH": os.environ["PATH"]}))
+        self.assertEqual(got, {"slash_commands": [], "skills": []})
+        self.assertLess(time.time() - began, 4, "not the child's 8 s")
 
     def test_no_answer(self):
         env = {"PATH": os.environ["PATH"]}

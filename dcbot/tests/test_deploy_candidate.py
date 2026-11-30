@@ -21,6 +21,31 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 import deploy_candidate  # noqa: E402
 from tests import tmuxguard  # noqa: F401,E402  (no test reaches a real tmux server)
 
+REVIEWS = ["100000000000000001", "100000000000000002"]  # core.review.channels of the test trees
+FAKE_SETTINGS = "def setting(key, default=None):\n    return {'core.review.channels': %r}.get(key, default)\n" % REVIEWS
+# tools/dcctl review-pass as the test tree has it: each message the review channel's own Claude's reply, its words
+# what passes.json holds for that message id ("words") or, by default, every hash prepare() was given
+FAKE_DCCTL = r'''#!/usr/bin/env python3
+import json, os, sys
+here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+with open(os.path.join(here, "..", "..", "passes.json")) as f:
+    given = json.load(f)
+chans = sys.argv[sys.argv.index("--channels") + 1].split(",")
+out = []
+for ref in sys.argv[1:]:
+    if ref == "auto":  # each channel's last messages, as given (newest first, as Discord lists them)
+        out += [dict(m, auto=True) for m in given.get("auto", [])]
+        continue
+    if "/" not in ref:
+        continue
+    cid, _, mid = ref.partition("/")
+    got = {"id": mid, "channel": chans[0] if cid == "-" else cid, "bot": True, "content": given["words"],
+           "ledger": {"intent": "reply", "from": None}}
+    got.update(given.get(mid, {}))
+    out.append(got)
+print(json.dumps(out))
+'''
+
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
            GIT_COMMITTER_EMAIL="t@example.com", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
 
@@ -36,6 +61,10 @@ class Repo(unittest.TestCase):
         self.write("altention/cron.py", "print('old')\n")
         self.write("altention/other.py", "x = 1\n")
         self.write("dcbot/bot/main.py", "pass\n")
+        self.write("altention/config.py", FAKE_SETTINGS)
+        self.write("dcbot/tools/dcctl", FAKE_DCCTL)
+        os.chmod(os.path.join(self.live, "dcbot", "tools", "dcctl"), 0o755)
+        self.passes()
         self.git("init", "-q", "-b", "main")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "first")
@@ -68,7 +97,18 @@ class Repo(unittest.TestCase):
         self.git("commit", "-q", "-m", message, cwd=self.wt)
         return self.git("rev-parse", "HEAD", cwd=self.wt)
 
+    def passes(self, words="", **each):
+        """What the fake review-pass says: `words` for every message, `each` per message id."""
+        with open(os.path.join(self.tmp, "passes.json"), "w") as f:
+            json.dump(dict(each, words=words), f)
+
     def tool(self, *args):
+        """deploy_candidate.py; a prepare that says nothing of the review gets one --pass from the first review
+        channel naming every hash it was given (the check itself: class Review)."""
+        args = list(args)
+        if args[:1] == ["prepare"] and not any(a in ("--pass", "--unreviewed") for a in args):
+            self.passes("通過\nPASS " + " ".join(args[2:]))
+            args[1:1] = ["--pass", "%s/100000000000000011" % REVIEWS[0]]
         r = subprocess.run([sys.executable, os.path.join(self.live, "dcbot", "deploy_candidate.py")] + list(args),
                            cwd=os.path.join(self.live, "dcbot"), env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True)
@@ -106,11 +146,14 @@ class Prepare(Repo):
         self.assertIn("(reviewed %s)" % h[:7], self.git("log", "-1", "--format=%s", s["candidate"]))
         self.assertEqual(self.tool("untouched")[0], 0)
 
-    def test_a_message_that_names_the_reviewed_commit_is_kept_as_written(self):
+    def test_a_message_that_says_reviewed_itself_is_refused(self):
+        """11-30 (manager): only a checked --pass writes "reviewed"; an author's own words saying it are refused."""
         h = self.reviewed({"altention/cron.py": "print('new')\n"})
-        self.assertEqual(self.tool("prepare", "the change (reviewed aaa1111, %s; rehearsed)" % h[:7], h)[0], 0)
-        self.assertEqual(self.git("log", "-1", "--format=%s", self.state()["candidate"]),
-                         "the change (reviewed aaa1111, %s; rehearsed)" % h[:7])
+        for words in ("the change (reviewed aaa1111, %s; rehearsed)" % h[:7], "Reviewed by me", "unreviewed fix"):
+            code, out, err = self.tool("prepare", words, h)
+            self.assertEqual(code, 1, words)
+            self.assertIn("不要自己寫「reviewed」", err)
+        self.assertFalse(os.path.exists(os.path.join(self.keep(), "candidate")))
 
     def test_stacked_commits_go_in_as_one_when_every_one_is_named(self):
         first = self.reviewed({"altention/cron.py": "print('first try')\n"}, message="the first, reviewed too")
@@ -188,6 +231,20 @@ class Prepare(Repo):
         self.assertEqual(self.git("worktree", "list").count("altention-deploy"), 1)
 
 
+class PatchId(Repo):
+    def test_indentation_is_part_of_the_change(self):
+        """--verbatim (#code-review on C-208): --stable took "    c()" and "        c()" as one change."""
+        first = self.git("rev-parse", "HEAD")
+        ids = []
+        for text in ("if x:\n    c()\n", "if x:\n        c()\n"):
+            self.write("altention/cron.py", text, self.wt)
+            self.git("commit", "-q", "-am", "indent", cwd=self.wt)
+            with mock.patch.object(deploy_candidate, "_root", [self.live]):
+                ids.append(deploy_candidate.patch_id(first, self.git("rev-parse", "HEAD", cwd=self.wt), []))
+        self.assertNotEqual(ids[0], ids[1])
+        self.assertTrue(all(ids))
+
+
 class GoldenLines(Repo):
     """C-148 (#code-review, #code-review-2 of d45add2; manager 11-03): the candidate --commit makes carries the golden:
     lines of the reviewed commits, so lint's tools/golden check-commits (HEAD0..candidate) sees them and main keeps
@@ -212,7 +269,8 @@ class GoldenLines(Repo):
         h = self.reviewed({"ops/tests/golden/cli/x.txt": "x\n"}, "lock x\n\ngolden: cli/x — a new case\n")
         self.assertEqual(self.tool("prepare", "Lock x", h)[0], 0)
         message = self.git("log", "-1", "--format=%B", self.state()["candidate"])
-        self.assertEqual(message, "Lock x (reviewed %s)\n\ngolden: cli/x — a new case" % h[:7])
+        self.assertEqual(message, "Lock x (reviewed %s)\n\nReview pass (standard): %s 100000000000000011\n\n"
+                                  "golden: cli/x — a new case" % (h[:7], REVIEWS[0]))
         self.assertEqual(self.checked()[0], 0)
 
     def test_without_one_it_is_refused(self):
@@ -227,19 +285,48 @@ class GoldenLines(Repo):
         b = self.reviewed({"dcbot/tests/golden/discord/ids.txt": "i\n", "ops/tests/golden/cli/x.txt": "x2\n"},
                           "two\n\ngolden: discord/ids, cli/x — second\n")
         c = self.reviewed({"altention/cron.py": "print('c')\n"}, "three, no golden")
-        self.assertEqual(self.tool("prepare", "Batch (reviewed %s, %s, %s)" % (a[:7], b[:7], c[:7]), a, b, c)[0], 0)
+        self.assertEqual(self.tool("prepare", "Batch", a, b, c)[0], 0)
         message = self.git("log", "-1", "--format=%B", self.state()["candidate"])
-        self.assertEqual(message.split("\n")[2:], ["golden: cli/x — first", "golden: discord/ids, cli/x — second"])
+        self.assertEqual(message.split("\n")[4:], ["golden: cli/x — first", "golden: discord/ids, cli/x — second"])
         self.assertEqual(self.checked()[0], 0, "the cases named together are the ones the candidate changes")
         with mock.patch.object(deploy_candidate, "root", lambda: self.live):  # its git, in this repository
             again = deploy_candidate.golden_lines([a, b], "already: golden: cli/x — first")
         self.assertEqual(again,
                          ["golden: discord/ids, cli/x — second"], "a line the message has already is not added twice")
 
+    def landed_then_stacked(self, line_b):
+        """a (golden cli/x) went live as main's own candidate commit (another hash, the same change); the branch
+        took main in by a merge and b goes on it: the way from main still holds a (1c on 1b, L3 11-20)."""
+        a = self.reviewed({"ops/tests/golden/cli/x.txt": "x\n"}, "one\n\ngolden: cli/x — first\n")
+        self.write("ops/tests/golden/cli/x.txt", "x\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "release: merge one (reviewed %s)\n\ngolden: cli/x — first" % a[:7])
+        self.git("merge", "-q", "--no-edit", "main", cwd=self.wt)
+        m = self.git("rev-parse", "HEAD", cwd=self.wt)
+        b = self.reviewed({"dcbot/tests/golden/discord/ids.txt": "i\n"}, "two\n\n%s\n" % line_b)
+        return a, m, b
+
+    def test_a_case_main_has_already_is_not_carried(self):
+        a, m, b = self.landed_then_stacked("golden: discord/ids — second")
+        code, out, err = self.tool("prepare", "Two", a, m, b)
+        self.assertEqual(code, 0, err)
+        message = self.git("log", "-1", "--format=%B", self.state()["candidate"])
+        self.assertEqual(message.split("\n")[4:], ["golden: discord/ids — second"], message)
+        self.assertEqual(self.checked()[0], 0, "only the case the candidate changes is named")
+
+    def test_a_line_naming_both_keeps_the_case_changed(self):
+        a, m, b = self.landed_then_stacked("golden: cli/x, discord/ids — second")
+        self.assertEqual(self.tool("prepare", "Two", a, m, b)[0], 0)
+        message = self.git("log", "-1", "--format=%B", self.state()["candidate"])
+        self.assertEqual(message.split("\n")[4:], ["golden: discord/ids — second"], message)
+        self.assertEqual(self.checked()[0], 0)
+
 
 class Land(Repo):
     def prepared(self):
-        h = self.reviewed({"altention/cron.py": "print('new')\n"})
+        return self.prepared_of(self.reviewed({"altention/cron.py": "print('new')\n"}))
+
+    def prepared_of(self, h):
         self.assertEqual(self.tool("prepare", "m", h)[0], 0)
         return self.state()
 
@@ -253,6 +340,22 @@ class Land(Repo):
         self.assertEqual(self.tool("done")[0], 0)
         self.assertFalse(os.path.exists(self.keep()))
         self.assertNotIn("altention-deploy", self.git("worktree", "list"))
+
+    def test_a_release_tag_left_out_of_main_is_said_after_landing(self):
+        """C-209: the candidate has one parent, so a release branch's tag is not in main's history."""
+        h = self.reviewed({"altention/cron.py": "print('new')\n"})
+        self.git("tag", "v0.7.2", h)
+        self.git("tag", "notarelease", h)
+        s = self.prepared_of(h)
+        self.assertEqual(self.tool("land", s["candidate"], s["head"])[0], 0)
+        code, out, err = self.tool("tags-left", h)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(out.strip().splitlines()), 1, out)
+        self.assertIn("git merge -s ours v0.7.2", out)
+        self.assertIn("merged-back 0.7.2", out)
+        self.git("merge", "-q", "-s", "ours", "--no-edit", "v0.7.2")
+        self.assertEqual(self.tool("tags-left", h)[:2], (0, ""), "joined: nothing to say")
+        self.assertEqual(self.tool("tags-left", "nosuchcommit")[:2], (0, ""), "only said, never refused")
 
     def test_main_moved_meanwhile_asks_for_a_new_candidate_and_changes_nothing(self):
         s = self.prepared()
@@ -447,7 +550,9 @@ class Upstream(Repo):
         h = self.reviewed({"altention/cron.py": "print('new')\n"})
         with open(os.path.join(self.live, ".git", "altention-git.lock"), "a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            p = subprocess.Popen([sys.executable, os.path.join(self.live, "dcbot", "deploy_candidate.py"), "prepare", "m", h],
+            self.passes("PASS " + h)
+            p = subprocess.Popen([sys.executable, os.path.join(self.live, "dcbot", "deploy_candidate.py"), "prepare",
+                                  "--pass", "%s/100000000000000011" % REVIEWS[0], "m", h],
                                  cwd=os.path.join(self.live, "dcbot"), env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 p.wait(timeout=2.5)
@@ -491,8 +596,8 @@ class StepBack(Repo):
         self.assertTrue(sync.STEP_BACK_SUBJECT.match(self.SUBJECT), "the subject the supervisor writes")
         fix = self.reviewed({"dcbot/requirements.txt": "newthing==1.1\n"}, "the fix")
         self.write("dcbot/bot/main.py", "pass  # edited here\n")
-        for args in ((["fix the bot"]), (["--commit", fix, "fix the bot"])):
-            with self.subTest(args=args[0]):
+        for args in ((["--unreviewed", "x", "fix the bot"]), (["--commit", fix, "--unreviewed", "x", "fix the bot"])):
+            with self.subTest(args=args[-1]):
                 r = self.deploy(*args)
                 self.assertEqual(r.returncode, 1, r.stdout)
                 self.assertIn("這台在用舊版等套件，不能推", r.stdout)
@@ -503,7 +608,7 @@ class StepBack(Repo):
                 self.assertEqual(self.git("log", "-1", "--format=%s"), self.SUBJECT, "nothing committed on top")
         self.git("checkout", "-q", "--", "dcbot/bot/main.py")
         self.git("commit", "-q", "--allow-empty", "-m", "a commit on top of it")
-        r = self.deploy("fix the bot")
+        r = self.deploy("--unreviewed", "x", "fix the bot")
         self.assertEqual(r.returncode, 1, "anywhere among what would be pushed\n" + r.stdout)
         self.assertIn("不能推", r.stdout)
         step = self.git("rev-parse", "--short=7", "HEAD^")
@@ -525,8 +630,8 @@ class Help(Repo):
         self.git("push", "-q", "-u", "origin", "main")
         self.write("dcbot/bot/main.py", "pass  # another channel's half-done edit\n")
 
-    def deploy(self, *args):
-        env = dict(ENV, DEPLOY_NO_GUIDE="1", GIT_CEILING_DIRECTORIES=os.path.dirname(self.tmp))
+    def deploy(self, *args, **more):
+        env = dict(ENV, DEPLOY_NO_GUIDE="1", GIT_CEILING_DIRECTORIES=os.path.dirname(self.tmp), **more)
         return subprocess.run(["bash", os.path.join(self.live, "dcbot", "deploy.sh")] + list(args), cwd=self.live, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=120)
 
@@ -549,7 +654,7 @@ class Help(Repo):
     def test_an_option_it_does_not_know_is_refused(self):
         before = self.as_it_was()
         for args, words in ((["--nope", "x"], "✗ 不認得 --nope；什麼都沒做"), (["-m", "x"], "✗ 不認得 -m"),
-                            (["--commit", "--help", "msg"], "--commit 後面要是 commit 的 hash，不是 --help"),
+                            (["--commit", "--help", "msg"], "--commit 後面要是值，不是 --help"),
                             (["--commit", "abc1234", "--nope"], "✗ 不認得 --nope")):
             with self.subTest(args=args):
                 r = self.deploy(*args)
@@ -557,6 +662,188 @@ class Help(Repo):
                 self.assertIn(words, r.stdout)
                 self.assertNotIn("== ", r.stdout)
                 self.assertEqual(self.as_it_was(), before)
+
+
+    def test_a_channel_that_is_not_a_dev_channel_cannot_deploy(self):
+        """Manager 11-30: core.dev_channels set, a deploy run from another channel's Claude is refused before
+        anything, either way of deploying and a revert too; someone at a terminal (no DCBOT_CHANNEL) as before."""
+        self.write("altention/config.py", FAKE_SETTINGS.replace("{", "{'core.dev_channels': ['100000000000000009'], ", 1))
+        h = self.reviewed({"altention/cron.py": "print('new')\n"})
+        before = self.as_it_was()
+        for args in (["--unreviewed", "y", "the message"], ["--commit", h, "--unreviewed", "a revert", "Revert x"],
+                     ["--commit", h, "--pass", "100000000000000011", "m"]):
+            with self.subTest(args=args):
+                r = self.deploy(*args, DCBOT_CHANNEL="100000000000000003")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("不是開發頻道", r.stdout)
+                self.assertNotIn("== ", r.stdout, "no step ran")
+                self.assertEqual(self.as_it_was(), before)
+        env = dict(ENV)
+        for channel, code in (("100000000000000009", 0), ("100000000000000003", 1), (None, 0)):
+            env.pop("DCBOT_CHANNEL", None)
+            env.update({"DCBOT_CHANNEL": channel} if channel else {})
+            r = subprocess.run([sys.executable, os.path.join(self.live, "dcbot", "deploy_candidate.py"), "channel-ok"],
+                               cwd=os.path.join(self.live, "dcbot"), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(r.returncode, code, channel)
+
+    def test_a_wrong_or_broken_setting_refuses_in_one_sentence(self):
+        """#code-review-2 11-30: core.dev_channels written with names is not "none set" (it was let through); a
+        plugins.json that cannot be read says so in a sentence, not a traceback; at a terminal nothing is read."""
+        h = self.reviewed({"altention/cron.py": "print('new')\n"})
+        for config_py, words in (
+                (FAKE_SETTINGS.replace("{", "{'core.dev_channels': ['#bot-dev'], ", 1), "core.dev_channels 寫錯了"),
+                (FAKE_SETTINGS.replace("{", "{'core.dev_channels': ['100000000000000009', 'bot-dev'], ", 1), "不是 bot-dev"),
+                ("class ConfigError(Exception):\n    pass\ndef instance_dir():\n    return '/inst'\n"
+                 "def setting(path, default=None):\n    raise ConfigError('plugins.json: line 3')\n",
+                 "讀不出實例設定 /inst/plugins.json（plugins.json: line 3）")):
+            self.write("altention/config.py", config_py)
+            before = self.as_it_was()
+            with self.subTest(words=words):
+                r = self.deploy("--commit", h, "--unreviewed", "a revert", "Revert x", DCBOT_CHANNEL="100000000000000009")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(words, r.stdout)
+                self.assertNotIn("Traceback", r.stdout)
+                self.assertNotIn("== ", r.stdout)
+                self.assertEqual(self.as_it_was(), before)
+        self.write("altention/config.py",
+                   "def setting(path, default=None):\n    return {'core.review.channels': ['#code-review']}.get(path, default)\n")
+        code, out, err = self.tool("prepare", "--pass", "%s/100000000000000011" % REVIEWS[0], "m", h)
+        self.assertEqual(code, 1)
+        self.assertIn("core.review.channels 寫錯了", err)
+
+    def test_how_it_was_reviewed_is_said_only_with_commit_and_never_by_the_message(self):
+        before = self.as_it_was()
+        for args, code, words in ((["--pass", "100000000000000011", "m"], 2, "只給 --commit 的部署"),
+                                  (["--tier", "strict", "--unreviewed", "x", "m"], 2, "只給 --commit 的部署"),
+                                  (["m"], 2, "一律要寫 --unreviewed"),
+                                  (["--unreviewed", "x", "fix (reviewed abc1234)"], 1, "不要自己寫「reviewed」")):
+            with self.subTest(args=args):
+                r = self.deploy(*args)
+                self.assertEqual(r.returncode, code, r.stdout)
+                self.assertIn(words, r.stdout)
+                self.assertNotIn("== ", r.stdout)
+                self.assertEqual(self.as_it_was(), before)
+
+
+class Review(Repo):
+    """11-30 (manager, after a channel's Claude deployed its own unreviewed work as "(reviewed …)"): --pass is the
+    review channel's own Claude's reply, fetched and checked; --unreviewed says so in the message (and #audit)."""
+    MID, MID2 = "100000000000000011", "100000000000000012"
+
+    def ref(self, n=0, mid=None):
+        return "%s/%s" % (REVIEWS[n], mid or self.MID)
+
+    def candidate_message(self):
+        return self.git("log", "-1", "--format=%B", self.state()["candidate"])
+
+    def refused(self, h, words, *args):
+        code, out, err = self.tool("prepare", *(list(args) + ["m", h]))
+        self.assertEqual(code, 1, err)
+        self.assertIn(words, err)
+        self.assertFalse(os.path.exists(os.path.join(self.keep(), "candidate")), "nothing made")
+        return err
+
+    def test_neither_or_both_is_refused(self):
+        h = self.reviewed({"altention/cron.py": "print('new')\n"})
+        r = subprocess.run([sys.executable, os.path.join(self.live, "dcbot", "deploy_candidate.py"), "prepare", "m", h],
+                           cwd=os.path.join(self.live, "dcbot"), env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--commit 的部署要說怎麼審的", r.stderr)
+        self.refused(h, "不能兩個都給", "--pass", self.ref(), "--unreviewed", "x")
+        self.refused(h, "--tier 只有 strict 或 standard", "--pass", self.ref(), "--tier", "high")
+
+    def test_a_standard_pass_names_every_hash(self):
+        first = self.reviewed({"altention/cron.py": "print('first')\n"})
+        h = self.reviewed({"altention/cron.py": "print('second')\n"})
+        self.passes("審過，沒有必修。\n`PASS %s %s`" % (first[:8], h[:8].upper()))
+        self.assertEqual(self.tool("prepare", "--pass", "https://discord.com/channels/1/%s" % self.ref(), "m", first, h)[0], 0)
+        self.assertEqual(self.candidate_message(), "m (reviewed %s, %s)\n\nReview pass (standard): %s %s"
+                         % (first[:7], h[:7], REVIEWS[0], self.MID))
+        self.tool("done")
+        self.passes("PASS %s\n%s 也看過了，通過" % (h[:8], first[:8]))
+        code, out, err = self.tool("prepare", "--pass", self.ref(), "m2", first, h)
+        self.assertEqual(code, 1)
+        self.assertIn("只有 0 個", err)
+        self.assertIn("那行沒有 %s" % first[:7], err)
+
+    def test_strict_needs_two_review_channels(self):
+        h = self.reviewed({"altention/cron.py": "print('new')\n"})
+        self.passes("PASS " + h[:8])
+        self.refused(h, "嚴格級要 2 個不同審查頻道各自通過，只有 1 個", "--tier", "strict", "--pass", self.ref(0),
+                     "--pass", self.ref(0, self.MID2))
+        self.assertEqual(self.tool("prepare", "--tier", "strict", "--pass", self.ref(0), "--pass", self.ref(1, self.MID2),
+                                   "m", h)[0], 0)
+        self.assertIn("Review pass (strict): %s %s, %s %s" % (REVIEWS[0], self.MID, REVIEWS[1], self.MID2),
+                      self.candidate_message())
+
+    def test_only_the_review_channels_own_claude_counts(self):
+        h = self.reviewed({"altention/cron.py": "print('new')\n"})
+        self.passes("PASS " + h[:8], **{self.MID: {"ledger": {"intent": "post", "from": "channel:100000000000000003"}}})
+        self.refused(h, "不是那個審查頻道的 Claude 自己的回覆", "--pass", self.ref())
+        self.passes("PASS " + h[:8], **{self.MID: {"bot": False, "ledger": None}})
+        self.refused(h, "不是那個審查頻道的 Claude 自己的回覆", "--pass", self.ref())
+        self.passes("PASS " + h[:8], **{self.MID: {"ledger": {"intent": "reply", "from": "channel:100000000000000003"}}})
+        self.refused(h, "不是那個審查頻道的 Claude 自己的回覆", "--pass", self.ref())
+        self.passes("PASS " + h[:8])
+        self.refused(h, "不在審查頻道裡", "--pass", "100000000000000003/" + self.MID)
+
+    def test_a_pass_that_cannot_be_read_is_refused_and_unreviewed_offered(self):
+        h = self.reviewed({"altention/cron.py": "print('new')\n"})
+        self.passes("", **{self.MID: {"error": "URLError: no route"}})
+        err = self.refused(h, "抓不到審查通過的訊息", "--pass", self.MID)
+        self.assertIn("--unreviewed", err)
+        self.refused(h, "--pass 要給審查通過那則訊息的 ID 或連結", "--pass", "abc1234")
+
+    def test_only_the_pass_line_counts(self):
+        """Manager 11-30: a pass has the line "PASS <short hash>[ <short hash>…]"; the hash elsewhere is not read."""
+        h = self.reviewed({"altention/cron.py": "print('new')\n"})
+        for words in ("通過 %s" % h[:8], "%s PASS" % h[:8], "PASS: %s" % h[:8], "還有必修，修好再 PASS %s 吧" % h[:8],
+                      "PASS %s" % h[:6], "PASS %s%s" % (h[:7], "0" if h[7] != "0" else "1")):  # (8th digit wrong)
+            with self.subTest(words=words):
+                self.passes(words)
+                self.refused(h, "沒有「PASS <短 hash>」那一行", "--pass", self.ref())
+        self.passes("看過了。\nPASS 1234567 %s\n" % h[:9])
+        self.assertEqual(self.tool("prepare", "--pass", self.ref(), "m", h)[0], 0)
+
+    def test_auto_finds_each_channels_newest_whole_pass(self):
+        """Manager 11-30 (#code-review's point 1, (a)): --pass auto looks in each review channel for its own Claude's
+        reply with a PASS line naming every hash; cards, other people and partial passes are passed over."""
+        first = self.reviewed({"altention/cron.py": "print('first')\n"})
+        h = self.reviewed({"altention/cron.py": "print('second')\n"})
+        R0, R1 = REVIEWS
+
+        def row(mid, ch, words, **more):
+            return dict({"id": mid, "channel": ch, "bot": True, "content": words,
+                         "ledger": {"intent": "reply", "from": None}}, **more)
+        rows = [row("100000000000000019", R0, "PASS %s %s" % (first[:7], h[:7]),
+                    ledger={"intent": "post", "from": "channel:100000000000000003"}),  # a card saying it: not counted
+                row("100000000000000018", R0, "PASS %s" % h[:7]),                     # not every hash
+                row("100000000000000017", R0, "看過\nPASS %s %s" % (first[:7], h[:7])),  # this one
+                row("100000000000000016", R0, "PASS %s %s" % (first[:7], h[:7])),     # older, also whole
+                row("100000000000000015", R1, "還有必修，不寫 PASS 行")]
+        with open(os.path.join(self.tmp, "passes.json"), "w") as f:
+            json.dump({"words": "", "auto": rows}, f)
+        self.assertEqual(self.tool("prepare", "--pass", "auto", "m", first, h)[0], 0)
+        self.assertIn("Review pass (standard): %s 100000000000000017" % R0, self.candidate_message())
+        self.tool("done")
+        code, out, err = self.tool("prepare", "--tier", "strict", "--pass", "auto", "m2", first, h)
+        self.assertEqual(code, 1)
+        self.assertIn("只有 1 個", err)
+        self.assertIn("頻道 %s 最近 Claude 自己的回覆裡，沒有一則的 PASS 行包含全部" % R1, err)
+        rows.append(row("100000000000000014", R1, "PASS %s %s" % (h[:8], first[:8])))
+        with open(os.path.join(self.tmp, "passes.json"), "w") as f:
+            json.dump({"words": "", "auto": rows}, f)
+        self.assertEqual(self.tool("prepare", "--tier", "strict", "--pass", "auto", "m2", first, h)[0], 0)
+        self.assertIn("Review pass (strict): %s 100000000000000017, %s 100000000000000014" % (R0, R1),
+                      self.candidate_message())
+
+    def test_unreviewed_says_so_and_never_reviewed(self):
+        h = self.reviewed({"altention/cron.py": "print('new')\n"})
+        self.assertEqual(self.tool("prepare", "--unreviewed", "revert of a bad deploy", "Revert x", h)[0], 0)
+        message = self.candidate_message()
+        self.assertEqual(message, "Revert x (deployed without review %s: revert of a bad deploy)" % h[:7])
+        self.assertNotIn("(reviewed", message)
 
 
 class InPlace(unittest.TestCase):

@@ -1,0 +1,19 @@
+{
+ "dcremote.refused": "dcremote：{why}",
+ "dcremote.not_a_transcript": "不是這台 Claude Code 的對話檔，不讀",
+ "dcremote.start_not_number": "起點不是數字",
+ "dcremote.no_folder": "沒有這個資料夾，不列",
+ "dcremote.part_numbers": "起點、第幾項、位置、長度要是不小於零的數字",
+ "dcremote.unreadable": "dcremote {command}：讀不出來（{error_type}: {error}）",
+ "dcremote.attach_not_saved": "dcremote attach：沒有存（{error}）",
+ "dcremote.attachdir_not_made": "dcremote attachdir：沒有建（{error}）",
+ "dcremote.arg_machine": "機器名",
+ "dcremote.arg_id": "識別碼",
+ "dcremote.arg_pid": "行程編號",
+ "dcremote.needs_arg": "{command} 要給{what}",
+ "dcremote.lines_not_number": "行數要是數字：{lines}",
+ "dcremote.no_pane": "那個位置沒有窗格",
+ "dcremote.other_pane": "那個位置現在是窗格 {now}，不是 {pane_id}：請重新 list",
+ "dcremote.stdin_not_object": "stdin 要是 JSON 物件",
+ "dcremote.standby_on": "這邊還開著備援，不能清。要清就先在機器清單拿掉 dcbot-standby 角色。"
+}

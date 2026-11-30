@@ -7,10 +7,9 @@ which a tmux server keeps as a buffer only with `set-clipboard on`. The bot's ow
 owner attached (/attach) is on the owner's server, left as the owner set it (the system never changes the owner's
 tmux; how to turn it on is told only when the owner asks), and then the answer is read off the screen.
 """
-
-SCREEN_NOTE = "從畫面讀的答案：表格可能走樣，長的答案可能只有畫面上看得到的部分。"
+from altention import text as alt_text
 
 
 def screen_note():
     """The line posted under an answer read off the screen instead of copied."""
-    return SCREEN_NOTE
+    return alt_text.t("cc_btw.screen_note")

@@ -31,7 +31,7 @@ import platform
 import time
 
 from . import plugin, plugin_update, secret_store
-from .text import t
+from .text import items, t, tn
 
 CANNOT = 3           # a check's exit status: this machine cannot tell
 CHECK_TIMEOUT = 30   # one check
@@ -148,6 +148,15 @@ def _asked(key, optional, kept):
     return "declined" if a == "no" and optional else "ask"
 
 
+def _said(d, name, which):
+    """The words of entry `which` of plugin.json list `name` ("guide", "needs") in this installation's language
+    (plugin.words(): its "i18n" when it has them, else the field as written): said(field, default)."""
+    def said(field, default):
+        got = plugin.words(d, "%s.%s.%s" % (name, which, field))
+        return default if got is None else got
+    return said
+
+
 def plan(name, folder, d, settings=None, deadline=None):
     deadline = deadline if deadline is not None else time.time() + PLAN_LIMIT
     kept, here = answers(name), os_name()
@@ -157,11 +166,12 @@ def plan(name, folder, d, settings=None, deadline=None):
         if st == "cannot":
             st = _asked("needs:" + n["name"], n.get("optional", False), kept)
         cmd, unset = install_for(n, folder, settings, here)
+        said = _said(d, "needs", n["name"])
         needs.append({"name": n["name"], "state": st, "reason": why if st in ("todo", "unchecked") else "",
-                      "why": n.get("why", ""), "size": n.get("size", ""), "optional": n.get("optional", False),
-                      "for": n.get("for", []), "install": cmd, "sudo": bool(cmd and cmd.startswith("sudo ")),
+                      "why": said("why", ""), "size": said("size", ""), "optional": n.get("optional", False),
+                      "for": said("for", []), "install": cmd, "sudo": bool(cmd and cmd.startswith("sudo ")),
                       "unset": unset,
-                      "hint": n.get("hint", ""), "ask": n.get("ask") or t("steps.ask_need", name=n["name"])})
+                      "hint": said("hint", ""), "ask": said("ask", "") or t("steps.ask_need", name=n["name"])})
     steps = []
     for g in d.get("guide", []):
         if g.get("check") is None:
@@ -170,12 +180,14 @@ def plan(name, folder, d, settings=None, deadline=None):
             st, why = run_check(g["check"], folder, settings, deadline)
         if st == "cannot":
             st = _asked(g["id"], g.get("optional", False), kept)
-        steps.append({"id": g["id"], "title": g["title"], "state": st, "reason": why if st in ("todo", "unchecked") else "",
-                      "why": g.get("why", ""), "url": g.get("url", ""), "do": g.get("do", []),
+        said = _said(d, "guide", g["id"])
+        steps.append({"id": g["id"], "title": said("title", g["title"]), "state": st,
+                      "reason": why if st in ("todo", "unchecked") else "",
+                      "why": said("why", ""), "url": g.get("url", ""), "do": said("do", []),
                       "run": _expanded(g.get("run"), folder, settings),
                       "secret": g.get("secret"), "stored": bool(g.get("secret") and secret_store.length(name, g["secret"]["name"])),
                       "optional": g.get("optional", False),
-                      "ask": g.get("ask") or t("steps.ask_step", title=g["title"]),
+                      "ask": said("ask", "") or t("steps.ask_step", title=said("title", g["title"])),
                       "after": g.get("after") if g.get("after") is not None
                       else [s["id"] for s in steps if not s["optional"]]})
     state = {s["id"]: s["state"] for s in steps}
@@ -241,7 +253,7 @@ def gated(name, d):
         if g["id"] in failing:
             for item in g.get("gate") or []:
                 if item not in released:
-                    out.setdefault(item, g["title"])
+                    out.setdefault(item, plugin.words(d, "guide.%s.title" % g["id"]) or g["title"])
     return out
 
 
@@ -255,8 +267,8 @@ def _need_words(n):
         else t("steps.need_hint", hint=n["hint"]) if n["hint"] else t("steps.need_no_how")
     if n.get("unset"):  # written, but a value it names is not set here: no command, the hint instead
         how = unset_how(n)
-    return "；".join(x for x in (t("steps.need_missing") if n["state"] == "todo" else n["reason"], n["why"], n["size"],
-                                 t("steps.need_optional", what="、".join(n["for"])) if n["optional"] else "", how) if x)
+    return t("text.clause_sep").join(x for x in (t("steps.need_missing") if n["state"] == "todo" else n["reason"], n["why"], n["size"],
+                                 t("steps.need_optional", what=items(n["for"])) if n["optional"] else "", how) if x)
 
 
 def _step_words(s):
@@ -275,20 +287,19 @@ def _secret_words(plugin_name, s):
 
 def lines(p):
     out = [t("steps.head", plugin=p["plugin"], level=p["level"], words=t("steps.level%d" % p["level"])),
-           t("steps.setup", items="、".join(p["setup"]) or t("steps.none"))]
+           t("steps.setup", items=items(p["setup"]) or t("steps.none"))]
     if p.get("lazy"):
-        out.append(t("steps.setup_lazy", items="、".join(p["lazy"])))
+        out.append(t("steps.setup_lazy", items=items(p["lazy"])))
     if p["needs"]:
         out.append(t("steps.needs"))
-    out += ["  %s %s：%s" % (MARK[n["state"]], n["name"], _need_words(n)) for n in p["needs"]]
+    out += [t("steps.need_line", mark=MARK[n["state"]], name=n["name"], words=_need_words(n)) for n in p["needs"]]
     if p["guide"]:
         out.append(t("steps.guide"))
-    out += ["  %d. %s %s（%s）：%s%s%s" % (i, MARK[s["state"]], s["title"], s["id"], _step_words(s),
-                                          _secret_words(p["plugin"], s), t("steps.next_mark") if s["id"] == p["next"] else "")
+    out += [t("steps.step_line", i=i, mark=MARK[s["state"]], title=s["title"], id=s["id"], words=_step_words(s), secret=_secret_words(p["plugin"], s), next=t("steps.next_mark") if s["id"] == p["next"] else "")
             for i, s in enumerate(p["guide"], 1)]
     step = next((s for s in p["guide"] if s["id"] == p["next"]), None)
     if p["left"]:
-        out.append(t("steps.left_next", n=p["left"], title=step["title"], id=step["id"]) if step else t("steps.left", n=p["left"]))
+        out.append(tn("steps.left_next", p["left"], title=step["title"], id=step["id"]) if step else tn("steps.left", p["left"]))
     else:
-        out.append(t("steps.done_offers", n=p["offers"]) if p["offers"] else t("steps.done"))
+        out.append(tn("steps.done_offers", p["offers"]) if p["offers"] else t("steps.done"))
     return out

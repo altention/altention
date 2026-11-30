@@ -1,0 +1,6 @@
+{
+ "common.git_unreadable": "Cannot read git: {error}",
+ "common.exit_code": "exit code {returncode:d}",
+ "common.start_cron": "keep the cron service running (systemctl enable --now cron, or cronie; without systemd, as on WSL: sudo service cron start)",
+ "common.install_cron": "install cron first (Debian/Ubuntu: sudo apt install cron; Fedora: sudo dnf install cronie; Arch: sudo pacman -S cronie), then {start}"
+}

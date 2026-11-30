@@ -7,6 +7,9 @@
   altention tmux send <識別碼> --keys C-c Enter Up … [--reason "…"]
                                              type into that pane (C-92 b-1): checked first, written to #audit,
                                              checked again, then typed (dcbot/bot/tmuxsend.py says what is refused)
+  altention tmux send <識別碼> --keys C-u --why "…"
+                                             clear a Claude Code pane's input box even with someone's text in it
+                                             (still only its ordinary box): what it clears is written to #audit first
 
 The identifier: tmux://<機器>[/<socket>]/<session>:<window>.<pane>#%<窗格編號> (dcbot/bot/tmuxref.py says it in full).
 `list` prints them; `read` refuses when the pane at that place is not the one #% names (the windows were moved, or the
@@ -30,6 +33,7 @@ ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ENGINE)
 sys.path.insert(0, os.path.join(ENGINE, "dcbot"))
 from altention import config  # noqa: E402
+from altention import text as alt_text  # noqa: E402
 from bot import tmuxref  # noqa: E402
 
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
@@ -82,11 +86,11 @@ def dcremote(machine, *args, input=None, timeout=TIMEOUT):
             r = subprocess.run(cmd, input=input or "", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                universal_newlines=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            return UNREACHABLE, "", "dcremote 沒有回應"
+            return UNREACHABLE, "", alt_text.t("tmux.dcremote_silent")
         return r.returncode, r.stdout, r.stderr
     m = (config.machines() or {}).get(machine)
     if m is None:
-        return 2, "", "機器清單裡沒有 %s" % machine
+        return 2, "", alt_text.t("tmux.not_listed", machine=machine)
     command = "%spython3 %s/dcbot/tools/dcremote %s" % (PATH_FIX, config.engine_on(m), " ".join(config.shell_quote(a) for a in args))
     said = []
     for alias in config.ssh_aliases(m) or [machine]:
@@ -94,12 +98,13 @@ def dcremote(machine, *args, input=None, timeout=TIMEOUT):
             r = subprocess.run(ssh_command() + [alias, command], input=input or "", stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, universal_newlines=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            said.append("%s：逾時" % alias)
+            said.append(alt_text.t("tmux.timed_out", alias=alias))
             continue
         if r.returncode != 255:
             return r.returncode, r.stdout, r.stderr
-        said.append("%s：%s" % (alias, (r.stderr.strip().splitlines() or ["連不上"])[-1]))
-    return UNREACHABLE, "", "；".join(said)
+        last = (r.stderr.strip().splitlines() or [alt_text.t("tmux.unreachable")])[-1]
+        said.append(alt_text.t("tmux.alias_said", alias=alias, said=last))
+    return UNREACHABLE, "", alt_text.t("tmux.said_sep").join(said)
 
 
 def shown(text):
@@ -114,12 +119,13 @@ def show(p):
     if p.get("claude"):
         tags.append("Claude Code")
     if p.get("others"):
-        tags.append("前景是 %s" % "、".join(p["others"]))
+        tags.append(alt_text.t("tmux.foreground", who=alt_text.items(p["others"])))
     elif p.get("others") is None:
-        tags.append("前景是誰看不出來")
+        tags.append(alt_text.t("tmux.foreground_unknown"))
     if p.get("channel"):
-        tags.append("頻道 %s" % p["channel"])
-    return "%s  %s  %s%s" % (p["id"], p.get("command") or "?", p.get("cwd") or "", "（%s）" % "，".join(tags) if tags else "")
+        tags.append(alt_text.t("tmux.channel_tag", channel=p["channel"]))
+    return "%s  %s  %s%s" % (p["id"], p.get("command") or "?", p.get("cwd") or "",
+                             alt_text.t("tmux.tags", tags=alt_text.t("tmux.tags_sep").join(tags)) if tags else "")
 
 
 SEND_TIMEOUT = 90  # the other machine waits up to 30 s on #audit, and looks twice
@@ -128,22 +134,32 @@ SEND_TIMEOUT = 90  # the other machine waits up to 30 s on #audit, and looks twi
 def caller():
     """Who sends, for #audit: the Discord channel of the Claude running this (DCBOT_CHANNEL), else machine:folder."""
     ch = os.environ.get("DCBOT_CHANNEL", "")
-    return "頻道 <#%s>" % ch if ch.isdigit() else "%s:%s" % (here(), os.getcwd())
+    return alt_text.t("tmux.caller_channel", ch=ch) if ch.isdigit() else "%s:%s" % (here(), os.getcwd())
 
 
 def send(args):
     """altention tmux send <id> "text" [--enter] [--reason …] | --keys K… [--reason …]: exit as the design says."""
     def fail(why, code=2):
-        print("altention tmux send：%s" % why, file=sys.stderr)
+        print(alt_text.t("tmux.send_failed", why=why), file=sys.stderr)
         return code
     args = list(args)
     reason = ""
     if "--reason" in args:
         i = args.index("--reason")
         if i + 1 >= len(args):
-            return fail("--reason 要給一句理由")
+            return fail(alt_text.t("tmux.reason_empty"))
         reason = args[i + 1]
         del args[i:i + 2]
+    why = None
+    if "--why" in args:  # clearing the box (manager 11-21): --keys C-u alone, a reason required
+        i = args.index("--why")
+        if i + 1 >= len(args) or not args[i + 1].strip():
+            return fail(alt_text.t("tmux.keys.why_empty"))
+        why = args[i + 1]
+        del args[i:i + 2]
+        if reason:
+            return fail(alt_text.t("tmux.keys.why_and_reason"))
+        reason = why
     enter = "--enter" in args
     if enter:
         args.remove("--enter")
@@ -152,27 +168,37 @@ def send(args):
         i = args.index("--keys")
         keys, args = args[i + 1:], args[:i]
         if not keys:
-            return fail("--keys 要給按鍵")
+            return fail(alt_text.t("tmux.keys_empty"))
         if enter:
-            return fail("--keys 時要按 Enter 請寫在按鍵裡")
+            return fail(alt_text.t("tmux.keys_enter"))
+    if why is not None and keys != ["C-u"]:
+        return fail(alt_text.t("tmux.keys.why_only_cu"))
     if len(args) != (1 if keys else 2):
-        return fail("用法：altention tmux send <識別碼> \"文字\" [--enter]，或 send <識別碼> --keys 鍵…")
+        return fail(alt_text.t("tmux.send_usage"))
     try:
         ref = tmuxref.parse(args[0])
     except tmuxref.BadId as e:
         return fail(str(e))
     asked = dict({"keys": keys} if keys else {"text": args[1]}, enter=enter, caller=caller(), reason=reason)
+    if why is not None:
+        asked["clear"] = True
     code, out, err = dcremote(ref["machine"], "tmux-send", args[0], input=json.dumps(asked, ensure_ascii=False),
                               timeout=SEND_TIMEOUT)
     if code == UNREACHABLE:
-        return fail("連不上 %s（%s）" % (ref["machine"], err.strip()), UNREACHABLE)
+        return fail(alt_text.t("tmux.unreachable_machine", machine=ref["machine"], why=err.strip()), UNREACHABLE)
     try:
         said = json.loads(out)
     except ValueError:
-        return fail("%s 的回答讀不懂（那台的引擎太舊，還沒有 tmux-send？）：%s" % (ref["machine"], (err or out).strip()[-300:]), 1)
+        return fail(alt_text.t("tmux.send_unreadable", machine=ref["machine"], said=(err or out).strip()[-300:]), 1)
     if "error" in said:
         return fail(said["error"], said.get("code", code or 1))
-    print("送出了（窗格 %s）" % said.get("pane", "?"))
+    if why is not None:
+        if "cleared" not in said:  # an engine there from before: it pressed C-u only on a box with nobody's text
+            print(alt_text.t("tmux.keys.cleared_old", pane=said.get("pane", "?"), machine=ref["machine"]))
+            return 0
+        print(alt_text.t("tmux.keys.cleared", pane=said.get("pane", "?"), n=said["cleared"]))
+        return 0
+    print(alt_text.t("tmux.sent", pane=said.get("pane", "?")))
     return 0
 
 
@@ -184,17 +210,17 @@ def main(argv=None):
     if argv[0] == "list":
         rest = [a for a in argv[1:] if a != "--json"]
         if len(rest) > 1:
-            print("altention tmux list：最多一台機器", file=sys.stderr)
+            print(alt_text.t("tmux.list_one"), file=sys.stderr)
             return 2
         machine = rest[0] if rest else here()
         code, out, err = dcremote(machine, "tmux-list", machine)
         if code == UNREACHABLE:
-            print("altention tmux list：連不上 %s（%s）" % (machine, err.strip()), file=sys.stderr)
+            print(alt_text.t("tmux.list_unreachable", machine=machine, why=err.strip()), file=sys.stderr)
             return UNREACHABLE
         try:
             panes = json.loads(out)
         except ValueError:
-            print("altention tmux list：%s 的回答讀不懂（那台的引擎太舊？）：%s" % (machine, (err or out).strip()[-300:]), file=sys.stderr)
+            print(alt_text.t("tmux.list_unreadable", machine=machine, said=(err or out).strip()[-300:]), file=sys.stderr)
             return 1
         if "--json" in argv:
             print(json.dumps(panes, ensure_ascii=False))
@@ -202,36 +228,36 @@ def main(argv=None):
             for p in panes:
                 print(show(p))
             if not panes:
-                print("%s 沒有 tmux 窗格" % machine)
+                print(alt_text.t("tmux.no_panes", machine=machine))
         return 0
     if argv[0] == "read" and len(argv) in (2, 3):
         try:
             ref = tmuxref.parse(argv[1])
         except tmuxref.BadId as e:
-            print("altention tmux read：%s" % e, file=sys.stderr)
+            print(alt_text.t("tmux.read_failed", why=e), file=sys.stderr)
             return 2
         lines = argv[2] if len(argv) == 3 else str(tmuxref.LINES)
         if not lines.isdigit():
-            print("altention tmux read：行數要是數字", file=sys.stderr)
+            print(alt_text.t("tmux.read_lines"), file=sys.stderr)
             return 2
         code, out, err = dcremote(ref["machine"], "tmux-read", argv[1], lines)
         if code == UNREACHABLE:
-            print("altention tmux read：連不上 %s（%s）" % (ref["machine"], err.strip()), file=sys.stderr)
+            print(alt_text.t("tmux.read_unreachable", machine=ref["machine"], why=err.strip()), file=sys.stderr)
             return UNREACHABLE
         try:
             got = json.loads(out)
         except ValueError:
-            print("altention tmux read：%s 的回答讀不懂（那台的引擎太舊？）：%s" % (ref["machine"], (err or out).strip()[-300:]),
+            print(alt_text.t("tmux.read_unreadable", machine=ref["machine"], said=(err or out).strip()[-300:]),
                   file=sys.stderr)
             return 1
         if "error" in got:
-            print("altention tmux read：%s" % got["error"], file=sys.stderr)
+            print(alt_text.t("tmux.read_failed", why=got["error"]), file=sys.stderr)
             return int(got.get("code") or 3)
         sys.stdout.write(shown(got["text"]))
         return 0
     if argv[0] == "send":
         return send(argv[1:])
-    print("altention tmux：不認得 %s（-h 看說明）" % " ".join(argv), file=sys.stderr)
+    print(alt_text.t("tmux.unknown", args=" ".join(argv)), file=sys.stderr)
     return 2
 
 

@@ -91,7 +91,7 @@ class Paused(ThroughDcctl, test_pauses.Base):
                 break
             time.sleep(0.05)
         told, = self.given_to(1)
-        self.assertTrue(told.startswith("（機器人通知）#st-0 暫停到"), told)
+        self.assertTrue(told.startswith("(Bot notice) #st-0 暫停到"), told)
 
 
 class TalkLimitFull(ThroughDcctl, unittest.TestCase):

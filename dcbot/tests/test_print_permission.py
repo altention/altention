@@ -53,7 +53,7 @@ class Turn(unittest.TestCase):
         for settings in ({}, {"dcbot.default_permission": ""}):
             sent, ran = self.turn({"cwd": "/tmp"}, settings)
             ran.assert_not_called()
-            self.assertEqual(sent, [tmux_bridge.UNSET])
+            self.assertEqual(sent, [tmux_bridge.unset_words()])
 
     def test_the_installations_mode_and_the_channels_own_first(self):
         for st, settings, want in (({"cwd": "/tmp"}, {"dcbot.default_permission": "manual"}, "manual"),

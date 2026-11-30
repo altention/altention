@@ -1,0 +1,6 @@
+{
+ "common.git_unreadable": "gitを読めません：{error}",
+ "common.exit_code": "終了コード{returncode:d}",
+ "common.start_cron": "cronサービスを起動してください（systemctl enable --now cron、またはcronie。WSLなどsystemdがない場合：sudo service cron start）",
+ "common.install_cron": "先にcronを入れて（Debian/Ubuntu：sudo apt install cron、Fedora：sudo dnf install cronie、Arch：sudo pacman -S cronie）、{start}"
+}

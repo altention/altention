@@ -17,7 +17,7 @@ import asyncio
 import time
 import traceback
 
-from . import deliver, messages, remote
+from . import deliver, messages, remote, toclaude
 
 MOST_HELD = 50  # posts kept for a paused channel; one more is refused, its sender told
 LATE = 120  # seconds past the time before the ▶️ card says how late it is
@@ -92,7 +92,7 @@ class Pauses(object):
         """One held item handed to the channel's Claude, with where and when it came from (resume() and wake())."""
         key = str(ch.id)
         sender_ch = self.bot.get_channel(h["from_ch"]) if h.get("from_ch") else None
-        line = messages.pause("held_line", at=clock(h.get("at") or time.time()), sender=h.get("sender"))
+        line = toclaude.HELD_AT % (h.get("sender"), clock(h.get("at") or time.time()))
         self.giving[key] = h
         try:
             await self.posts.give(ch, h.get("sender") or "?", sender_ch, h.get("text") or "", {"now": h.get("now")},
@@ -187,7 +187,7 @@ class Pauses(object):
         if sender_ch is not None:
             from .posts import listens
             if listens(self.bot.channels_state.get(str(sender_ch.id)) or {}):
-                self.posts.later(self.posts.tell(sender_ch, "（機器人通知）" + said))
+                self.posts.later(self.posts.tell(sender_ch, toclaude.NOTICE + said))
 
     def chores(self, now=None):
         """Each minute: a pause whose time has come, or a resumed one with posts still to hand over, is (re)started in
@@ -264,7 +264,7 @@ class Pauses(object):
             if not p.get("told"):
                 if listens(st):
                     try:
-                        await self.bot.tmux.submit(Origin(ch), said + (messages.pause("resent_mark") if again else ""))
+                        await self.bot.tmux.submit(Origin(ch), said + (toclaude.RESENT if again else ""))
                     except Exception as e:
                         traceback.print_exc()
                         if not p.get("failed_said"):

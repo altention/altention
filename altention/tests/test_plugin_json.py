@@ -81,5 +81,37 @@ class PluginJson(unittest.TestCase):
             self.assertIsNone(re.search(r"\d{17,20}|git@|https?://|/mnt/|/Users/", text), name)
 
 
+class PluginTables(unittest.TestCase):
+    """A plugin's own tables of words (<plugin>/locale/<language>.json, C-117 1c): every language the engine
+    speaks has one, with the same keys and the same fields to fill, so no installation's language falls back."""
+    PREFIXES = {"usage": ("usage.", "spend.")}  # usage/spend.py keeps its own spend.* keys
+
+    def fields(self, words):
+        import string
+        return {f for _, f, _, _ in string.Formatter().parse(words) if f}
+
+    def test_same_keys_and_fields_in_every_language(self):
+        from altention import text
+        seen = 0
+        for name in sorted(files()):
+            loc = os.path.join(folder(name), "locale")
+            if name == "core" or not os.path.isdir(loc):  # core: altention/locale
+                continue
+            tables = {}
+            for lang in text.LANGUAGES:
+                with open(os.path.join(loc, lang + ".json"), encoding="utf-8") as f:
+                    tables[lang] = json.load(f)
+            base = tables[text.DEFAULT]
+            self.assertTrue(base, name)
+            for lang, table in tables.items():
+                self.assertEqual(set(table), set(base), (name, lang))
+                for key, words in table.items():
+                    self.assertTrue(isinstance(words, str) and words, (name, lang, key))
+                    self.assertEqual(self.fields(words), self.fields(base[key]), (name, lang, key))
+                    self.assertTrue(key.startswith(self.PREFIXES.get(name, (name + ".",))), (name, key))
+            seen += 1
+        self.assertGreaterEqual(seen, 5, "chatlog, progress, planner, status and usage have their tables")
+
+
 if __name__ == "__main__":
     unittest.main()

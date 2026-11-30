@@ -1,0 +1,6 @@
+{
+ "pause.time_unreadable": "時刻「{text}」が読めません：HH:MM、YYYY-MM-DD HH:MM、または 30m、2h、1d の形で書いてください",
+ "pause.no_such_time": "時刻「{text}」が読めません：その時刻は存在しません",
+ "pause.past": "{until} はもう過ぎています",
+ "pause.too_far": "一時停止は最長 7 日です（{until} は先すぎます）"
+}

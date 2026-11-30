@@ -1,0 +1,14 @@
+{
+ "activity.file_label": "{label}：{name}",
+ "activity.open_button": "{title}を開く",
+ "activity.page_shape": "--activityは<プラグイン>/<ページ>の形で書いてください",
+ "activity.unreadable_not_posted": "プラグインの設定を読めません。投稿していません",
+ "activity.no_page": "オンになっているプラグイン{plugin}に、Activityページ{page}の宣言がありません",
+ "activity.expired": "このボタンはもう使えません。Claudeにもう一度投稿してもらってください。",
+ "activity.unreadable_now": "いまプラグインの設定を読めないため、開きませんでした。少ししてからもう一度押してください。",
+ "activity.page_gone": "このページはもうありません（プラグインがオフになったか、このページがなくなりました）。",
+ "activity.owner_only": "このページを開けるのはオーナーだけです。",
+ "activity.not_here": "このページはここでは開けません。",
+ "activity.intent_failed": "開くページを書き込めませんでした（{error}）。開いていません。",
+ "activity.not_set_up": "Activityの設定がまだ終わっていないため開けません。#setupでClaudeに「{plugin}のインストールを最後までやって」と伝えてください。"
+}

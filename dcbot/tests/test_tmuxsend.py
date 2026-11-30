@@ -298,6 +298,103 @@ class TheInputBox(Server):
         self.assertIn("顏色", check(plain, None), "the colours not read: not known, not sent")
 
 
+class Clearing(TheInputBox):
+    """Manager 11-21 (c): --keys C-u --why clears Claude Code's ordinary box even with someone's text in it; what it
+    held is written to #audit first, in full."""
+
+    def clear(self, **kw):
+        kw.setdefault("keys", ["C-u"])
+        kw.setdefault("reason", "上一則留在輸入框")
+        kw.setdefault("box_read", cc_screen.input_text)
+        return self.send(clear=True, **kw)
+
+    def test_someones_text_cleared_after_audit_has_it(self):
+        pressed = []
+        real = tmuxsend.type_into
+        for name in ("2.1.288/colour-120x50/idle-typed", "2.1.288/nocolor-120x50/idle-typed",
+                     "2.1.288/colour-120x50/busy-queued-typed"):
+            plain, _ = collected(name)
+            typed = cc_screen.input_text(plain)
+            self.assertTrue(typed, name)
+            del self.lines[:]
+            with self.showing(name), mock.patch.object(tmuxsend, "type_into", lambda *a: (pressed.append(a[2]), real(*a))):
+                got = self.clear()
+            self.assertEqual(got, {"sent": True, "pane": self.pane, "cleared": len(typed)}, name)
+            line, = self.lines
+            self.assertIn(typed, line, "the text can be found again")
+            self.assertIn("理由：上一則留在輸入框", line)
+            self.assertIn("頻道 <#42>", line)
+            self.assertTrue(line.startswith("🧹"), line)
+        self.assertEqual(pressed, [["C-u"]] * 3, "C-u and nothing else")
+        with self.showing("2.1.288/colour-120x50/idle-typed"):
+            got = self.send(keys=["C-u"])
+        self.assertEqual(got["code"], 4, "without --why: refused as before")
+        self.assertIn("--why", got["error"], "the refusal says how")
+
+    def test_a_long_box_or_a_key_in_it(self):
+        line = tmuxsend.clear_line("tmux://lap/w:0.0#%1", "a" * 2000, "me", "r")
+        self.assertIn("…（共 2000 字）", line)
+        self.assertNotIn(KEY, tmuxsend.clear_line("tmux://lap/w:0.0#%1", "x " + KEY, "me", "r"))
+        self.assertIn("輸入框是空的", tmuxsend.clear_line("tmux://lap/w:0.0#%1", "", "me", "r"))
+
+    def test_still_only_the_ordinary_box(self):
+        for name, said in (("2.1.288/colour-120x50/permission", "不是一般輸入框"),):
+            with self.showing(name):
+                got = self.clear()
+            self.assertEqual(got["code"], 4, name)
+            self.assertIn(said, got["error"])
+        got = self.clear(is_claude=lambda c, p: False)
+        self.assertEqual(got["code"], 4)
+        self.assertIn("Claude Code 的窗格", got["error"])
+        self.assertEqual(self.lines, [], "refused before #audit")
+
+    def test_no_box_read_is_not_an_empty_box(self):
+        """#code-review on a2a2bcd2 (low): input_text None (no input box) while pane_state says box: refused, not
+        written down as empty and cleared."""
+        pressed = []
+        with self.showing("2.1.288/colour-120x50/idle-typed"), mock.patch.object(tmuxsend, "type_into", lambda *a: pressed.append(a)):
+            got = self.clear(box_read=lambda view: None)
+        self.assertEqual(got["code"], 4)
+        self.assertIn("讀不到 Claude Code 的輸入框", got["error"])
+        self.assertEqual((self.lines, pressed), ([], []))
+        with self.showing("2.1.288/colour-120x50/idle-after-turns"), mock.patch.object(tmuxsend, "type_into", lambda *a: pressed.append(a)):
+            self.assertTrue(self.clear(box_read=lambda view: "")["sent"], "an empty box is cleared (nothing lost)")
+        self.assertIn("輸入框是空的", self.lines[-1])
+
+    def test_wrong_ways(self):
+        for kw in (dict(keys=["C-u", "Enter"]), dict(keys=["C-w"]), dict(keys=[], text="x"), dict(enter=True),
+                   dict(reason=""), dict(reason="  ")):
+            with self.showing("2.1.288/colour-120x50/idle-typed"):
+                got = self.clear(**kw)
+            self.assertEqual(got["code"], 2, kw)
+        with self.showing("2.1.288/colour-120x50/idle-typed"):
+            self.assertEqual(self.clear(box_read=None)["code"], 4)
+        self.assertEqual(self.lines, [])
+
+    def test_the_box_changing_between_the_looks_clears_nothing(self):
+        pressed, shown, real = [], [collected("2.1.288/colour-120x50/idle-typed")[0],
+                                    collected("2.1.288/colour-120x50/idle-after-turns")[0]], tmuxref.tmux
+
+        def tmux(path, *args):  # (clearing reads the plain screen only: one per look)
+            if args and args[0] == "capture-pane":
+                return 0, shown.pop(0) if len(shown) > 1 else shown[0], ""
+            return real(path, *args)
+        with mock.patch.object(tmuxref, "tmux", tmux), mock.patch.object(tmuxsend, "type_into", lambda *a: pressed.append(a)):
+            got = self.clear()
+        self.assertEqual(got["code"], 4)
+        self.assertEqual(pressed, [])
+        self.assertIn("上一則沒有清", self.lines[-1])
+
+    def test_audit_not_taken_clears_nothing(self):
+        pressed = []
+        with self.showing("2.1.288/colour-120x50/idle-typed"), mock.patch.object(tmuxsend, "type_into", lambda *a: pressed.append(a)):
+            self.assertEqual(self.clear(audit=lambda line: False)["code"], 5)
+            later = []
+            self.assertEqual(self.clear(audit=lambda line: None, audit_later=later.append)["code"], 5)
+        self.assertEqual(pressed, [])
+        self.assertIn("沒有清", later[0])
+
+
 class Audit(Server):
     def test_no_answer_in_time_says_it_was_not_sent(self):
         said = []
@@ -341,6 +438,12 @@ class ThroughDcremote(Server):
                             (json.dumps({"text": "a\nb"}), 4), (json.dumps({"keys": ["Nope"]}), 2)):
             r = self.dcremote(self.id, stdin)
             self.assertEqual((r.returncode, json.loads(r.stdout)["code"]), (code, code), stdin)
+        for asked in ({"keys": ["C-u"], "clear": True}, {"keys": ["C-u", "x"], "clear": True, "reason": "r"}):  # (c)
+            r = self.dcremote(self.id, json.dumps(asked))
+            self.assertEqual(r.returncode, 2, asked)
+        r = self.dcremote(self.id, json.dumps({"keys": ["C-u"], "clear": True, "reason": "r"}))
+        self.assertEqual(r.returncode, 4, "a shell pane is not cleared this way")
+        self.assertIn("Claude Code 的窗格", json.loads(r.stdout)["error"])
         r = self.dcremote(self.id.split("#")[0] + "#%9999", json.dumps({"text": "x"}))
         self.assertEqual(r.returncode, 3)
         self.assertNothingTyped()
@@ -358,7 +461,11 @@ class Cli(unittest.TestCase):
 
     def test_wrong_arguments(self):
         for args in ((), ("tmux://lap/w:0.0#%1",), ("nope", "x"), ("tmux://lap/w:0.0#%1", "--keys"),
-                     ("tmux://lap/w:0.0#%1", "x", "--reason"), ("tmux://lap/w:0.0#%1", "--enter", "--keys", "Enter")):
+                     ("tmux://lap/w:0.0#%1", "x", "--reason"), ("tmux://lap/w:0.0#%1", "--enter", "--keys", "Enter"),
+                     ("tmux://lap/w:0.0#%1", "--keys", "C-u", "--why"), ("tmux://lap/w:0.0#%1", "--keys", "C-u", "--why", " "),
+                     ("tmux://lap/w:0.0#%1", "--keys", "C-w", "--why", "r"), ("tmux://lap/w:0.0#%1", "x", "--why", "r"),
+                     ("tmux://lap/w:0.0#%1", "--keys", "C-u", "Enter", "--why", "r"),
+                     ("tmux://lap/w:0.0#%1", "--why", "r", "--reason", "s", "--keys", "C-u")):
             self.assertEqual(self.run_(*args).returncode, 2, args)
 
 

@@ -25,6 +25,7 @@ from altention.connectors.claude_code import transcript
 
 from . import config, deliver, events, masking
 from .util import split_message
+from altention import text as alt_text
 
 FLUSH_SECS = 4        # a thread gets at most one progress message this often
 KEEP_SECS = 24 * 3600  # forget rooms and agents that never reported an end
@@ -41,21 +42,21 @@ def tools_text(tools):
 
 def agent_status(sub, done=False, now=None, failed=None):
     """`failed`: why its request failed (words), when it ended that way."""
-    head = "🤖 **子代理**%s · %s" % ("（%s）" % sub["type"] if sub.get("type") else "", sub["label"])
+    head = alt_text.t("agents.agent_head", type_part=alt_text.t("agents.agent_type", type=sub["type"]) if sub.get("type") else "", label=sub["label"])
     if not done:
-        return head + "\n⏳ 執行中，過程在討論串裡"
-    bits = ["%.0f 秒" % ((now or time.time()) - sub["t0"])] + ([tools_text(sub["tools"])] if sub.get("tools") else [])
-    return head + ("\n❌ 失敗（%s） · " % failed if failed else "\n✅ 完成 · ") + " · ".join(bits)
+        return head + alt_text.t("agents.running")
+    bits = [alt_text.t("agents.secs", secs=(now or time.time()) - sub["t0"])] + ([tools_text(sub["tools"])] if sub.get("tools") else [])
+    return head + (alt_text.t("agents.failed_line", failed=failed) if failed else alt_text.t("agents.done_line")) + " · ".join(bits)
 
 
 def workflow_status(room, done=False, now=None):
     head = "🧩 **Workflow** · %s" % room["title"]
-    count = "%d／%d 個代理完成" % (room.get("done", 0) - room.get("failed", 0), room.get("started", 0))
+    count = alt_text.t("agents.count", done=room.get("done", 0) - room.get("failed", 0), started=room.get("started", 0))
     if room.get("failed"):
-        count += "、%d 個失敗" % room["failed"]
+        count += alt_text.t("agents.count_failed", failed=room["failed"])
     if not done:
-        return "%s\n⏳ 執行中，%s，過程在討論串裡" % (head, count)
-    return "%s\n✅ 完成 · %s · %.0f 秒" % (head, count, (now or time.time()) - room["t0"])
+        return alt_text.t("agents.workflow_running", head=head, count=count)
+    return alt_text.t("agents.workflow_done", head=head, count=count, secs=(now or time.time()) - room["t0"])
 
 
 OWN = (cc_hooks.AGENT_START, cc_hooks.AGENT_STOP, cc_hooks.AGENT_PROGRESS, cc_hooks.AGENT_LAUNCHED, cc_hooks.WORKFLOW_START)
@@ -113,7 +114,7 @@ class Agents(object):
 
     def workflow_title(self, st, run):
         w = st.get("workflows", {}).get(run) or {}
-        return cut("%s%s" % (w.get("name") or run, "：" + w["summary"] if w.get("summary") else ""), 150)
+        return cut("%s%s" % (w.get("name") or run, alt_text.t("agents.title_sep") + w["summary"] if w.get("summary") else ""), 150)
 
     async def start(self, ch, st, ev):
         aid, path = ev["agent_id"], ev.get("transcript_path") or ""
@@ -153,7 +154,7 @@ class Agents(object):
             self.add(ch, sub["room"], "▶️ **%s**%s" % (cut(label, 80), "\n" + events.quote(cut(prompt, 600), 600)
                                                        if prompt and cut(prompt, 80) != cut(label, 80) else ""))
         elif prompt:
-            self.add(ch, sub["room"], "**任務**\n" + events.quote(prompt, 1500))
+            self.add(ch, sub["room"], alt_text.t("agents.task") + events.quote(prompt, 1500))
         self.host.save()
 
     def progress(self, ch, st, ev):
@@ -190,7 +191,7 @@ class Agents(object):
         label = st["subs"][aid]["label"] if known else ev.get("agent_type") or aid
         if known:
             await self.stop(ch, st, dict(ev, agent_id=aid), failed=(what, detail))
-        await self.host.audit("#%s：子代理 %s → 失敗（%s）" % (getattr(ch, "name", "DM"), cut(label, 60), what))
+        await self.host.audit(alt_text.t("agents.audit_failed", channel=getattr(ch, "name", "DM"), label=cut(label, 60), what=what))
 
     async def stop(self, ch, st, ev, failed=None):
         """`failed`: (why, what the API said) when the subagent ended by a failed request, not by a result."""
@@ -202,16 +203,15 @@ class Agents(object):
             result = "⚠️ %s%s" % (failed[0], "\n" + events.quote(failed[1], 1500) if failed[1] else "")
         self.said(aid, ev)  # whatever is left in the transcript is the result itself, not progress
         self.pos.pop(aid, None)
-        took = "%.0f 秒" % (time.time() - sub["t0"]) + (" · " + tools_text(sub["tools"]) if sub["tools"] else "")
+        took = alt_text.t("agents.secs", secs=time.time() - sub["t0"]) + (" · " + tools_text(sub["tools"]) if sub["tools"] else "")
         if room.get("kind") == "workflow":
             room["done"] = room.get("done", 0) + 1
             if failed:
                 room["failed"] = room.get("failed", 0) + 1
-            self.add(ch, sub["room"], "%s **%s**（%s）\n%s" % ("❌" if failed else "✅", cut(sub["label"], 80), took,
-                                                             result if failed else cut_block(result, 1500) or "（沒有文字結果）"))
+            self.add(ch, sub["room"], alt_text.t("agents.workflow_result", mark="❌" if failed else "✅", label=cut(sub["label"], 80), took=took, result=result if failed else cut_block(result, 1500) or alt_text.t("agents.no_result")))
             await self.restatus(ch, room, workflow_status(room))
         else:
-            self.add(ch, sub["room"], "**%s**（%s）\n%s" % ("失敗" if failed else "結果", took, result or "（沒有文字結果）"))
+            self.add(ch, sub["room"], alt_text.t("agents.agent_result", outcome=alt_text.t("agents.failed_word") if failed else alt_text.t("agents.result_word"), took=took, result=result or alt_text.t("agents.no_result")))
             await self.flush(ch, sub["room"], room, everything=True)
             await self.restatus(ch, room, agent_status(sub, done=True, failed=failed and failed[0]))
             await self.close(ch, st, sub["room"])
@@ -325,4 +325,4 @@ class Agents(object):
 def cut_block(text, n):
     """Like cut(), but keeps line breaks: for text shown as a block."""
     text = (text or "").strip()
-    return text if len(text) <= n else text[:n].rstrip() + " …（略）"
+    return text if len(text) <= n else text[:n].rstrip() + alt_text.t("agents.cut_mark")

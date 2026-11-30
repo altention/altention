@@ -54,6 +54,7 @@
   "dc_kind",
   "dc_peer",
   "dc_text",
+  "dc_turn_info",
   "dc_turn_start",
   "dc_turn_sure",
   "dc_why",

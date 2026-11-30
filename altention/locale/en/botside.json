@@ -1,0 +1,14 @@
+{
+ "botside.config_unreadable": "the settings cannot be read ({e})",
+ "botside.last_bot": "{prog}: {problem}; using the bot found last time ({name})\n",
+ "botside.no_last_bot": "{problem}, and there is no bot found last time to use",
+ "botside.unreachable_tried": "cannot reach {name} (tried {tried})",
+ "botside.unreachable_no_alias": "cannot reach {name} (the machine list has no ssh alias for it)",
+ "botside.minutes": "{n:d} minutes",
+ "botside.seconds": "{timeout:d} seconds",
+ "botside.timed_out": "the command to {name} had not ended after {took} (via {alias}) and was stopped; it may have been done already and was not sent again",
+ "botside.line_dropped": "the line to {name} dropped (via {alias}); the command may have been done already and was not sent again",
+ "botside.dcctl_error": "dcctl: {e}",
+ "botside.handed_twice": "dcctl: this command was handed over from another machine, but this machine thinks the bot is on {name}; it was not handed over again (the two machines' lists need to agree)",
+ "botside.usage": "usage: botside.py --reach (for doctor: whether this machine's dcctl can hand commands to the bot's machine, as JSON)"
+}

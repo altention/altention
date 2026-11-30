@@ -1,0 +1,5 @@
+{
+ "dchook.clipped": "…（途中で切りました：元は{n}文字で、最初の{max_text}文字だけ転送しました。全文は会話の記録にあります）",
+ "dchook.hooks_removed": "dchookのグローバルフックを削除しました：{path}",
+ "dchook.hooks_installed": "dchookのグローバルフックをインストールしました：{path}"
+}

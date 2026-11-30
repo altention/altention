@@ -1,0 +1,13 @@
+{
+ "catchup.not_done": "-# ⏸️ 離線時收到的 {command} 沒有執行，要的話再送一次。",
+ "catchup.not_done_many.one": "-# ⏸️ 離線時收到的 {n:d} 則沒有執行，要的話再送一次：{listed}",
+ "catchup.not_done_many.other": "-# ⏸️ 離線時收到的 {n:d} 則沒有執行，要的話再送一次：{listed}",
+ "catchup.stale.one": "-# ⚠️ 機器人離線期間你在這裡發的 {n:d} 則訊息超過 {minutes:d} 分鐘了，沒有送給 Claude，需要的話請重發：{links}",
+ "catchup.stale.other": "-# ⚠️ 機器人離線期間你在這裡發的 {n:d} 則訊息超過 {minutes:d} 分鐘了，沒有送給 Claude，需要的話請重發：{links}",
+ "catchup.replaying.one": "-# 🔁 補送機器人重啟期間你發的 {n:d} 則訊息",
+ "catchup.replaying.other": "-# 🔁 補送機器人重啟期間你發的 {n:d} 則訊息",
+ "catchup.audit_not_run.one": "，其中 {n:d} 則指令沒有執行（{commands}）",
+ "catchup.audit_not_run.other": "，其中 {n:d} 則指令沒有執行（{commands}）",
+ "catchup.audit.one": "重啟後補收了 {n:d} 則離線期間的訊息{not_run}",
+ "catchup.audit.other": "重啟後補收了 {n:d} 則離線期間的訊息{not_run}"
+}

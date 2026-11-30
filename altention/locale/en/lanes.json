@@ -1,0 +1,4 @@
+{
+ "lanes.timeout_new": "[lane] #{cid}: {what} got no answer in {lane_secs:d} seconds, not sent again (kept as usual if it arrives later)",
+ "lanes.timeout": "[lane] #{cid}: {what} got no answer in {lane_secs:d} seconds (try {attempt:d})"
+}

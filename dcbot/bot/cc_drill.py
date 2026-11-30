@@ -28,9 +28,17 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from altention import text as alt_text
 
 
 KEY = "sk-ant-api03-drilldrilldrilldrilldrilldrilldrilldrilldrill-AAAAAAAAAAAAAAAAAAAA"
+LANGUAGE = None  # the installation's language, read before the world points HOME at its scratch one (World)
+
+
+def say(key, **fields):
+    """The drill's words in the installation's language: alt_text.t() would read the scratch HOME's settings (none,
+    so zh-TW) while the world stands."""
+    return alt_text.fill(alt_text.lookup(key, LANGUAGE) or key, fields)
 
 
 # ------------------------------------------------------------------ the fake API
@@ -53,10 +61,7 @@ class Api(BaseHTTPRequestHandler):
             self.send_header("content-type", "application/json")
             self.end_headers()
             return self.wfile.write(b'{"input_tokens": 10}')
-        said = json.dumps(req.get("messages") or [], ensure_ascii=False)
-        text = "ok"
-        if "記住的字是什麼" in said and "記住這個字：" in said:
-            text = said.split("記住這個字：", 1)[1][:7]
+        text = remembered(req.get("messages")) or "ok"
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
@@ -72,6 +77,19 @@ class Api(BaseHTTPRequestHandler):
         ev("content_block_stop", {"type": "content_block_stop", "index": 0})
         ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}})
         ev("message_stop", {"type": "message_stop"})
+
+
+def remembered(messages):
+    """The word the probe asked it to remember, when the last thing said is the probe's question about it (step 4):
+    the word in an earlier message of the user's and not in the last one. Read by the word's form
+    (cc_probe.WORD), not by the questions' words, which are in the installation's language."""
+    from .cc_probe import WORD
+    said = [json.dumps(m.get("content"), ensure_ascii=False) for m in messages or ()
+            if isinstance(m, dict) and m.get("role") == "user"]
+    if len(said) < 2 or WORD.search(said[-1]):
+        return None
+    found = WORD.findall(" ".join(said[:-1]))
+    return found[-1] if found else None
 
 
 # ------------------------------------------------------------------ the broken versions
@@ -185,7 +203,7 @@ def summary(results, screen_ok, print_ok, version):
     failed = [i for i, ok in enumerate(results) if not ok]
     return {"ok": bool(results) and not failed, "started": screen_ok is not None, "screen": bool(screen_ok),
             "print": bool(print_ok), "version": version, "failed": failed,
-            "why": ("沒接住的步驟：%s" % "、".join(str(i) for i in failed)) if failed else None}
+            "why": (say("cc_drill.failed_steps", steps=say("cc_drill.list_sep").join(str(i) for i in failed))) if failed else None}
 
 
 
@@ -211,6 +229,8 @@ class World(object):
         self.env = {"HOME": self.home, "ANTHROPIC_API_KEY": KEY, "ANTHROPIC_BASE_URL": "http://127.0.0.1:%d" % port,
                     "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1", "TMUX_TMPDIR": os.path.join(self.root, "t"),
                     "DCBOT_CC_HEALTH": os.path.join(self.state, "cc_health.json")}
+        global LANGUAGE
+        LANGUAGE = alt_text.lang()  # (before HOME changes: the steps and the --json "why" say the bot's language)
         self.saved = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         from . import cc_health, cc_probe, config, tmux_bridge, tmuxio
@@ -313,7 +333,7 @@ class Drill(object):
 
     def step(self, n, name, ok, saw):
         self.results.append(ok)
-        print("%2d %s：%s — %s" % (n, name, "接住了" if ok else "沒接住", saw), flush=True)
+        print(say("cc_drill.step_line", n=n, name=name, result=say("cc_drill.caught") if ok else say("cc_drill.missed"), saw=saw), flush=True)
 
     async def settle(self):
         for _ in range(600):
@@ -350,21 +370,21 @@ class Drill(object):
         self.screen_ok = got.get("ok") is True
         printed = await self.probe.print_check(h.binary())
         self.print_ok = printed.get("ok") is True
-        self.step(0, "這台的 Claude Code 本身：畫面、簡易模式", self.screen_ok and self.print_ok,
-                  json.dumps({"probe": {k: got.get(k) for k in ("ok", "step", "why")}, "print": printed}, ensure_ascii=False))
+        self.step(0, say("cc_drill.step_itself"), self.screen_ok and self.print_ok,
+                  json.dumps({"probe": {k: got.get(k) for k in ("ok", "step", "kind", "why")}, "print": printed}, ensure_ascii=False))
         # 1. the screen not known: probe fails twice, no kept version -> simple mode, said once
         self.world.fresh()
         w = self.watch()
         self.use("9.9.1", "screen")
         await self.fails(w, "tmux", 1)
-        self.step(1, "畫面認不得 → 簡易模式", h.effective("tmux", {"tmux": "x"}) == "print" and len(self.bridge.said) == 1,
+        self.step(1, say("cc_drill.step_screen"), h.effective("tmux", {"tmux": "x"}) == "print" and len(self.bridge.said) == 1,
                   "broken=%s said=%d" % (list(h.broken()), len(self.bridge.said)))
         # 2. stream-json broken: print channels -> text, tmux channels untouched
         self.world.fresh()
         w = self.watch()
         self.use("9.9.2", "json")
         await self.fails(w, "json", 3)
-        self.step(2, "stream-json 壞了 → 純文字", h.effective("print", {}) == "text" and h.effective("tmux", {"tmux": "x"}) == "tmux",
+        self.step(2, say("cc_drill.step_json"), h.effective("print", {}) == "text" and h.effective("tmux", {"tmux": "x"}) == "tmux",
                   "broken=%s" % list(h.broken()))
         # 3. claude that does not start: back to the kept version; then a good new one lets the pin go
         self.world.fresh()
@@ -378,7 +398,7 @@ class Drill(object):
         w.version_seen = (0, None)
         await w.tick()
         await self.settle()
-        self.step(3, "起不來 → 退回留下的版本，新版好了再放開", why is None and pinned == "9.9.0" and h.pin() is None and self.bridge.reopened == ["9.9.0"],
+        self.step(3, say("cc_drill.step_start"), why is None and pinned == "9.9.0" and h.pin() is None and self.bridge.reopened == ["9.9.0"],
                   "keep=%s pinned=%s now=%s reopened=%s" % (why, pinned, (h.pin() or {}).get("version"), self.bridge.reopened))
         # 4. a restart: failures in the first minutes wait, one probe after them (healthy: nothing)
         self.world.fresh()
@@ -388,7 +408,7 @@ class Drill(object):
         got = await w.failed("tmux", 1, why="x")
         w.started = 1
         await w.after_grace()
-        self.step(4, "剛啟動時的失敗先記著，之後探測一次", got == "held" and not h.broken(), "first=%s broken=%s" % (got, list(h.broken())))
+        self.step(4, say("cc_drill.step_grace"), got == "held" and not h.broken(), "first=%s broken=%s" % (got, list(h.broken())))
         # 5. a machine too busy: not counted
         self.world.fresh()
         w = self.watch()
@@ -398,7 +418,7 @@ class Drill(object):
             got = await w.failed("tmux", 1, why="x")
         finally:
             h.busy_machine = was
-        self.step(5, "機器太忙的失敗不算", got == "not_the_version" and not h.entry().get("versions"), "got=%s" % got)
+        self.step(5, say("cc_drill.step_busy"), got == "not_the_version" and not h.entry().get("versions"), "got=%s" % got)
         # 6. --resume broken in channels: suspected, the probe's step 4 fails -> the kept version
         self.world.fresh()
         w = self.watch()
@@ -408,7 +428,7 @@ class Drill(object):
         h.note_ok("9.9.6", 9)
         await self.fails(w, "resume", 2, channels=(1, 2))
         probe = h.entry().get("versions", {}).get("9.9.6", {}).get("probe") or {}
-        self.step(6, "多個頻道接不回 → 探測第 4 步失敗 → 退回", (h.pin() or {}).get("version") == "9.9.0" and probe.get("step") == 4,
+        self.step(6, say("cc_drill.step_resume"), (h.pin() or {}).get("version") == "9.9.0" and probe.get("step") == 4,
                   "probe=%s pinned=%s" % (probe, (h.pin() or {}).get("version")))
         # 7. the kept copy damaged: no pin, simple mode, said as it is
         self.world.fresh()
@@ -419,7 +439,7 @@ class Drill(object):
             f.write(b"\0")
         self.use("9.9.7", "screen")
         await self.fails(w, "tmux", 1)
-        self.step(7, "留下的那份壞了 → 不退回、改簡易模式", h.pin() is None and "tmux" in h.broken(), "pin=%s broken=%s" % (h.pin(), list(h.broken())))
+        self.step(7, say("cc_drill.step_kept_broken"), h.pin() is None and "tmux" in h.broken(), "pin=%s broken=%s" % (h.pin(), list(h.broken())))
         # 8. the login screen: none of the version's
         self.world.fresh()
         w = self.watch()
@@ -427,7 +447,7 @@ class Drill(object):
         got = await w.failed("tmux", 1, text="Invalid API key · Please run /login")
         h.note_ok("9.9.8", 9)
         await self.fails(w, "start", 2, why="Invalid API key · Please run /login")
-        self.step(8, "登入失效不算版本壞了", got == "not_the_version" and not h.broken() and h.pin() is None,
+        self.step(8, say("cc_drill.step_login"), got == "not_the_version" and not h.broken() and h.pin() is None,
                   "got=%s broken=%s" % (got, list(h.broken())))
         # 9. a new version's first failure is probed at once
         self.world.fresh()
@@ -435,7 +455,7 @@ class Drill(object):
         self.use("9.9.9", "screen")
         got = await w.failed("tmux", 1)
         await self.settle()
-        self.step(9, "新版第一次失敗就探測", got == "suspect" and "tmux" in h.broken(), "got=%s" % got)
+        self.step(9, say("cc_drill.step_new"), got == "suspect" and "tmux" in h.broken(), "got=%s" % got)
         # 10. an older version on a copy of the real ~/.claude.json (no login): keys it drops, a settings error
         self.step10()
         # 11. a folder handed in the settings, as a channel's attachments folder, asks nothing about trusting it
@@ -443,12 +463,12 @@ class Drill(object):
 
     def step11(self):
         ok, saw = step11_view(self)
-        self.step(11, "設定裡給的資料夾不問信不信任（頻道的附件資料夾就是這樣給的）", ok is True, saw)
+        self.step(11, say("cc_drill.step_add_dir"), ok is True, saw)
 
     def step10(self):
         older = older_version(self.world.real)
         if not older:
-            return self.step(10, "舊版會不會改壞 ~/.claude.json", True, "沒有別的版本可以量，跳過")
+            return self.step(10, say("cc_drill.step_older"), True, say("cc_drill.no_older"))
         real_json = os.path.join(self.world.saved.get("HOME") or os.path.expanduser("~"), ".claude.json")
         home = os.path.join(self.world.root, "h10")
         os.makedirs(home)
@@ -456,7 +476,7 @@ class Drill(object):
             with open(real_json) as f:
                 before = json.load(f)
         except (OSError, ValueError) as e:
-            return self.step(10, "舊版會不會改壞 ~/.claude.json", True, "讀不到 ~/.claude.json（%s），跳過" % e)
+            return self.step(10, say("cc_drill.step_older"), True, say("cc_drill.no_claude_json", e=e))
         before.pop("oauthAccount", None)  # (who the owner is: not needed, not copied)
         before.pop("mcpServers", None)  # (the owner's MCP servers would be started by it: #code-review-2)
         before["customApiKeyResponses"] = {"approved": [KEY[-20:]], "rejected": []}  # (else it stops at the key
@@ -478,8 +498,8 @@ class Drill(object):
             after = {}
         lost = sorted(set(before) - set(after))
         error = "settings" in view.lower() and "error" in view.lower()
-        self.step(10, "舊版會不會改壞 ~/.claude.json（%s）" % os.path.basename(older), not lost and not error,
-                  "少了的鍵：%s%s" % ("、".join(lost) or "沒有", "；畫面有設定錯誤" if error else ""))
+        self.step(10, say("cc_drill.step_older_named", older=os.path.basename(older)), not lost and not error,
+                  say("cc_drill.lost_keys", lost=say("cc_drill.list_sep").join(lost) or say("cc_drill.none"), error=say("cc_drill.settings_error") if error else ""))
 
 
 def step11_view(drill):
@@ -526,9 +546,8 @@ def step11_view(drill):
         subprocess.run(["tmux", "-L", sock, "kill-server"], env=env, stderr=subprocess.DEVNULL, timeout=10)
     rows = [r.strip() for r in view.split("\n") if r.strip()]
     if verdict:
-        return verdict, "輸入框直接出來"
-    return verdict, "%s：%s" % ("跳出對話框" if verdict is False else "30 秒內沒有輸入框，畫面是",
-                               " / ".join(rows[-6:])[:300] or "（空的）")
+        return verdict, say("cc_drill.box_at_once")
+    return verdict, say("cc_drill.what_screen", what=say("cc_drill.dialog_came") if verdict is False else say("cc_drill.no_box"), screen=" / ".join(rows[-6:])[:300] or say("cc_drill.empty"))
 
 
 def real_mode():
@@ -585,12 +604,12 @@ def main(argv):
         return real_mode()
     real = real_claude()
     if not real or not shutil.which("tmux"):
-        print("沒有 Claude Code 或 tmux，演練不了")
+        print(say("cc_drill.cannot_run"))
         return 2
     if leftover() == "running":  # (the last one still runs: neither cleaned nor a second one beside it)
         if "--json" in argv:
             print(json.dumps({"busy": True}))
-        print("上一次的演練還在跑，這次不跑")
+        print(say("cc_drill.still_running"))
         print("done")
         return 3
     world = World(real)

@@ -1,0 +1,6 @@
+{
+ "config.pointer_unreadable": "Cannot read {pointer}: {error}",
+ "config.no_instance": "The settings folder does not exist: {path} (named by {named_by})",
+ "config.broken": "{path} is there but cannot be read (not a JSON object); no other settings are used instead",
+ "config.newer_format": "altention: {path} is format {format}, newer than the {known} this engine knows; read anyway, new fields are ignored"
+}

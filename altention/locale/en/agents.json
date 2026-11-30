@@ -1,0 +1,21 @@
+{
+ "agents.agent_head": "🤖 **Subagent**{type_part} · {label}",
+ "agents.running": "\n⏳ Running; progress is in the thread",
+ "agents.secs": "{secs:.0f} s",
+ "agents.failed_line": "\n❌ Failed ({failed}) · ",
+ "agents.done_line": "\n✅ Done · ",
+ "agents.count": "{done:d}/{started:d} agents done",
+ "agents.count_failed": ", {failed:d} failed",
+ "agents.workflow_running": "{head}\n⏳ Running, {count}; progress is in the thread",
+ "agents.workflow_done": "{head}\n✅ Done · {count} · {secs:.0f} s",
+ "agents.title_sep": ": ",
+ "agents.task": "**Task**\n",
+ "agents.audit_failed": "#{channel}: subagent {label} → failed ({what})",
+ "agents.workflow_result": "{mark} **{label}** ({took})\n{result}",
+ "agents.agent_result": "**{outcome}** ({took})\n{result}",
+ "agents.cut_mark": " … (cut)",
+ "agents.agent_type": " ({type})",
+ "agents.no_result": "(no text result)",
+ "agents.failed_word": "Failed",
+ "agents.result_word": "Result"
+}

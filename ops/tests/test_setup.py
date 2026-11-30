@@ -93,9 +93,11 @@ class Rig(unittest.TestCase):
 
 class Order(Rig):
     def test_the_questions_in_order_and_each_answer_moves_on(self):
-        self.assertEqual(self.status()["next"], "install", "C-57 S2: new or back from the backups, first")
-        self.assertEqual(self.status()["left"][:6],
-                         ["install", "core.timezone", "dcbot.default_permission", "dcbot.talk_limit", "core.update", "plugins"])
+        self.assertEqual(self.status()["next"], "core.language", "v0.8.0 C-117 4e: the language first")
+        self.assertEqual(self.status()["left"][:7], ["core.language", "install", "core.timezone", "dcbot.default_permission",
+                                                     "dcbot.talk_limit", "core.update", "plugins"])
+        self.answer("core.language", "zh-TW")
+        self.assertEqual(self.status()["next"], "install")
         self.answer("install", "new")
         self.assertEqual(self.status()["next"], "core.timezone")
         self.basics()
@@ -106,6 +108,55 @@ class Order(Rig):
         asked = json.loads(out)
         self.assertEqual([q["key"] for q in asked], ["planner.times", "usage.plan", "progress.every", "healthchecks", "backup"])
         self.assertTrue(all(len(q["options"]) == len(q["values"]) for q in asked))
+
+    def test_the_language_as_altention_language_set_writes_it(self):
+        """v0.8.0 C-117 4e: #setup's first question, written by language.set_language (committed, the global
+        notes made again); each option in its own language, the current one first; then the install question."""
+        code, out = self.run_("questions", "--json")
+        q = json.loads(out)[0]
+        self.assertEqual((q["key"], q["values"]), ("core.language", ["zh-TW", "en", "ja"]))
+        self.assertEqual([o["label"] for o in q["options"]][1:], ["English", "日本語"])
+        self.assertTrue(q["options"][0]["label"].startswith("繁體中文"))
+        self.assertIn("日本語", q["options"][2]["description"])
+        self.answer("core.language", "fr", code=1)
+        with mock.patch("altention.language.refresh_boards", lambda say: self.fail("no boards before done")):
+            out = self.answer("core.language", "en")
+        self.assertEqual(self.settings()["core"]["language"], "en")
+        self.assertEqual(self.status()["answered"], {"core.language": "en"})
+        self.assertIn("language: core.language set to en", git(self.inst, "log", "--format=%s"))
+        self.assertEqual(git(self.inst, "status", "--porcelain").strip(), "")
+        with open(os.path.join(self.home, ".claude", "CLAUDE.md"), encoding="utf-8") as f:
+            self.assertIn("Reply in English", f.read())
+        code, out = self.run_("questions", "--json")
+        self.assertEqual(json.loads(out)[0]["key"], "install", "then new or restored")
+        code, out = self.run_("questions", "--json")
+        self.assertEqual(json.loads(out)[0]["header"], "Install", "the next question in the language chosen")
+
+    def test_the_fake_language_is_not_offered_as_language_set_refuses_it(self):
+        """support-2's v0.8.0 run (12-01): with ALTENTION_FAKE_LANGUAGE=1 and the installation saying xx, the question
+        listed xx first and then refused it, and #setup never got past it. Offered: only what `language set` takes,
+        the first answered at once."""
+        path = os.path.join(self.inst, "plugins.json")
+        with open(path, encoding="utf-8") as f:
+            settings = json.load(f)
+        settings.setdefault("core", {})["language"] = "xx"
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(settings, f)
+        with mock.patch.dict(os.environ, {"ALTENTION_FAKE_LANGUAGE": "1"}):
+            q = json.loads(self.run_("questions", "--json")[1])[0]
+            self.assertEqual((q["key"], q["values"]), ("core.language", ["zh-TW", "en", "ja"]))
+            self.answer("core.language", "xx", code=1)
+            with mock.patch("altention.language.refresh_boards", lambda say: None):
+                self.answer("core.language", q["values"][0])
+            self.assertEqual(self.settings()["core"]["language"], "zh-TW")
+            self.assertEqual(json.loads(self.run_("questions", "--json")[1])[0]["key"], "install", "past the language")
+
+    def test_a_restore_is_not_asked_the_language_nor_a_setup_begun_before_it(self):
+        self.answer("install", "restore")
+        self.assertNotIn("core.language", self.status()["left"])
+        self.write({"format": 1, "core": {"timezone": "UTC"}, "dcbot": {"default_permission": "auto"},
+                    "setup": {"done": False, "answered": {"install": "new", "core.timezone": "UTC"}}})
+        self.assertNotIn("core.language", self.status()["left"], "begun before 4e: not asked halfway")
 
     def test_answers_go_in_nested_read_back_and_committed(self):
         self.basics()
@@ -233,6 +284,19 @@ class Parts(Rig):
         self.answer("progress.every", "30m")
         self.assertEqual(self.settings()["plugins"]["progress"], {"schedules": {"run": {"when": {"every": "30m"}}}})
         self.answer("progress.every", "5m", code=1)
+
+    def test_the_progress_schedule_read_back_by_lists_machine_lines(self):
+        """C-117 2b: plugins.py list --codes; a problem is its ALT-PROBLEM line, whatever language the words are in."""
+        from types import SimpleNamespace
+        for out, fails in (("x\nALT-PROBLEM progress/run: bad time\n", True), ("問題 in a sentence\n", False)):
+            with mock.patch.object(setup, "script", return_value=SimpleNamespace(stdout=out)) as run:
+                if fails:
+                    with self.assertRaises(setup.Failed) as e:
+                        setup.check_read_back("progress.every", "30m")
+                    self.assertIn("progress/run: bad time", str(e.exception))
+                else:
+                    setup.check_read_back("progress.every", "30m")
+            self.assertEqual(run.call_args[0][0][-2:], ["list", "--codes"])
 
     def test_backup_now_or_later(self):
         self.basics()
@@ -402,7 +466,7 @@ class Boards(Rig):
 
     def test_a_board_posted_is_posted_whatever_it_printed(self):
         with open(os.path.join(setup.ENGINE, "dcbot", "tools", "dcctl"), encoding="utf-8") as f:
-            self.assertIn('print(moved or "已送出到 #%s"', f.read(), "the line dcctl post prints for each board")
+            self.assertIn('print(moved or alt_text.t("dcctl.sent_to"', f.read(), "the line dcctl post prints for each board")
         a, b = self.collect('print("已送出到 #105")\nprint("2026-10-20 usage：讀不到用量額度：Not logged in", file=sys.stderr)', 0)
         out = io.StringIO()
         with a, b:
@@ -522,7 +586,7 @@ class UpdateUnfinished(Rig):
         update_go.write_progress({"card": None, "tag": "v1.2.3", "done": ["update", "install"], "at": 1})
         with mock.patch.object(update_go.plugin_update, "enabled", lambda settings=None: [{"name": "demo"}]):
             self.assertEqual(self.status()["update_unfinished"]["left"], ["換插件", "補齊頻道和設定", "系統檢查"])
-        with mock.patch.object(update_go.config, "settings", mock.Mock(side_effect=ValueError("壞了"))):
+        with mock.patch.object(update_go.config, "settings", mock.Mock(side_effect=update_go.config.ConfigError("壞了"))):
             self.assertEqual(update_go.steps_left(update_go.read_progress()), ["換插件", "補齊頻道和設定", "系統檢查"])
         os.remove(update_go.progress_path())
 
@@ -589,6 +653,10 @@ class TheUpdateSkill(unittest.TestCase):
         from altention import update_go
         with open(update_go.__file__, encoding="utf-8") as f:
             src = f.read()
+        table = os.path.join(os.path.dirname(update_go.__file__), "locale", "zh-TW", "update_go.json")
+        if os.path.exists(table):  # i18n stage 3: its words are in the zh-TW table now ({version}, not %s)
+            with open(table, encoding="utf-8") as f:
+                src += f.read()
         said = ["已經把你改過的檔…保留下來了", "這些檔還沒合好", "這一段合好了；下一段還有要合的檔", "合好的版本沒通過檢查",
                 "沒有 <vX.Y.Z> 的合併副本", "這份副本不能用了", "什麼都還沒換", "沒有換", "這次先不換", "都沒動",
                 "已經回到更新前的版本", "這台設成有新版就自己更新", "更新之後這台的引擎又有變動",
@@ -596,7 +664,7 @@ class TheUpdateSkill(unittest.TestCase):
                 "上次換到 vX.Y.Z 之後被中斷了，接著把剩下的做完", "已經把擋住新版的檔改名了", "沒有擋住 <vX.Y.Z> 的同名檔"]
         for words in said:
             self.assertIn("「%s」" % words, self.text, words)
-            for piece in words.replace("<vX.Y.Z>", "%s").replace("vX.Y.Z", "%s").split("…"):
+            for piece in words.replace("<vX.Y.Z>", "…").replace("vX.Y.Z", "…").split("…"):
                 self.assertIn(piece, src, words)
 
     def test_the_plugin_step_reads_what_update_plugin_prints(self):
@@ -607,7 +675,12 @@ class TheUpdateSkill(unittest.TestCase):
             src = f.read()
         with open(plugin_update.__file__, encoding="utf-8") as f:
             src += f.read()
-        part = self.text[self.text.index("## 7. Plugins"):self.text.index("## Afterwards")]
+        for area in ("update_go", "plugin_update"):  # i18n stage 3: their words are in the zh-TW table now
+            table = os.path.join(os.path.dirname(plugin_update.__file__), "locale", "zh-TW", area + ".json")
+            if os.path.exists(table):
+                with open(table, encoding="utf-8") as f:
+                    src += f.read()
+        part =self.text[self.text.index("## 7. Plugins"):self.text.index("## Afterwards")]
         for words in ("已經換到 <vX.Y.Z>", "別台會在下一輪自己跟上", "實例還沒推出去", "已經是 <vX.Y.Z> 了，不用換",
                       "自己的測試沒過，這次不換", "這次沒換到", "沒換到", "放回", "這要在機器人那台跑",
                       "它會看到你的對話內容"):  # a hook or a rewrite of replies (manager 2026-10-21)
@@ -728,6 +801,7 @@ class ReconcileRig(Rig):
         if args[0] == "channels":
             return subprocess.CompletedProcess(args, 0, "".join("%-22s %-28s %s\n" % (i, "#" + n, c) for i, n, c in self.chans))
         if args[0] == "create":
+            self.created = getattr(self, "created", []) + [args[1:]]
             self.chans.append((str(200 + len(self.chans)), args[1], ""))
             return subprocess.CompletedProcess(args, 0, "建立 #%s\n" % args[1])
         self.posted.append((args, inp))
@@ -781,19 +855,20 @@ class PermissionWritten(ReconcileRig):
                                  "這次更新把它寫明了，行為不變。建議到 #setup 改成 auto。"), self.said)
         subjects = subprocess.run(["git", "-C", self.inst, "log", "--format=%s"], stdout=subprocess.PIPE,
                                   universal_newlines=True).stdout
-        self.assertIn("把原本沒寫明的權限模式 bypassPermissions 寫進設定（行為不變）", subjects, "the commit says it too")
+        self.assertIn("setup: write the permission mode bypassPermissions, never written before", subjects,
+                      "the commit says it too, in English (3h: commit messages are not said in the installation's language)")
 
     def test_the_question_says_why_and_offers_the_three_modes_as_buttons(self):
         self.run_("reconcile")
         q = setup.question_for("dcbot.default_permission")
-        self.assertTrue(q["question"].startswith(setup.WRITTEN_SAY), q["question"])
+        self.assertTrue(q["question"].startswith(setup.text.t("setup.permission_written_say")), q["question"])
         self.assertEqual(q["values"], ["auto", "manual", "bypassPermissions"])
         self.assertEqual(len(q["options"]), 3, "one button each")
         self.answer("dcbot.default_permission", "auto")
         d = self.settings()
         self.assertEqual(d["dcbot"]["default_permission"], "auto", "changed in one go")
         self.assertNotIn("permission_written", d["setup"])
-        self.assertFalse(setup.question_for("dcbot.default_permission")["question"].startswith(setup.WRITTEN_SAY))
+        self.assertFalse(setup.question_for("dcbot.default_permission")["question"].startswith(setup.text.t("setup.permission_written_say")))
 
     def test_written_once_only(self):
         self.run_("reconcile")
@@ -848,7 +923,7 @@ class PermissionWritten(ReconcileRig):
             self.assertNotIn("default_permission", after.get("dcbot", {}), state)
             self.assertFalse([t for _, t in self.said[n:] if "bypassPermissions" in t], state)
             q = setup.question_for("dcbot.default_permission")
-            self.assertFalse(q["question"].startswith(setup.WRITTEN_SAY), "not said to be what it runs with: it has none")
+            self.assertFalse(q["question"].startswith(setup.text.t("setup.permission_written_say")), "not said to be what it runs with: it has none")
             self.assertNotIn("把原本沒寫明的權限模式", subprocess.run(["git", "-C", self.inst, "log", "-1", "--format=%s"],
                              stdout=subprocess.PIPE, universal_newlines=True).stdout, state)
 
@@ -873,11 +948,13 @@ class Reconcile(ReconcileRig):
     def test_an_older_installation_is_filled_in_and_asked(self):
         code, out = self.run_("reconcile")
         self.assertEqual(code, 0, out)
-        self.assertIn(("update", setup.UPDATE_HELLO), self.said, "#update made, and says what it is first")
+        self.assertIn(("update", setup.text.t("setup.update_hello")), self.said, "#update made, and says what it is first")
+        made = [a for a in self.created if a[0] == "update"]
+        self.assertEqual(made, [("update", "--topic", setup.text.t("layout.update_topic"))], "the bot's own topic words")
         self.assertEqual([w for w, _ in self.said if w not in ("update", "@audit")], [], "every line a notice, none a Claude's card")
         self.assertEqual(self.moved, [("audit", "系統")])
         said = [t for _, t in self.said]
-        self.assertLess(said.index(setup.UPDATE_HELLO), [i for i, t in enumerate(said) if t.startswith("📦")][0])
+        self.assertLess(said.index(setup.text.t("setup.update_hello")), [i for i, t in enumerate(said) if t.startswith("📦")][0])
         self.assertEqual(self.guided, 1)
         self.assertEqual(self.settings()["setup"], {"done": True, "since": "reconcile", "permission_written": "bypassPermissions",
                                                     "ask": ["dcbot.default_permission", "plugins.planner", "usage.plan"]})
@@ -1215,8 +1292,8 @@ class OpenedBoards(ReconcileRig):
         d = self.settings()
         self.assertNotIn("plugins", d, "both on again here (the empty lists taken away)")
         self.assertEqual(d["setup"]["answered"]["dashboard"], "opened")
-        self.assertIn(("@audit", setup.OPENED_SAY), self.said)
-        self.assertIn("關掉看板", setup.OPENED_SAY, "says how to turn them off again")
+        self.assertIn(("@audit", setup.text.t("setup.boards_opened")), self.said)
+        self.assertIn("關掉看板", setup.text.t("setup.boards_opened"), "says how to turn them off again")
         self.assertEqual(self.boards, [True], "#dashboard made and the boards posted")
         self.assertIn("引擎沒換過", self.run_("reconcile", "--if-changed")[1])
         log = subprocess.run(["git", "-C", self.inst, "log", "--format=%s"], stdout=subprocess.PIPE,
@@ -1228,7 +1305,7 @@ class OpenedBoards(ReconcileRig):
         self.run_("reconcile")
         self.assertEqual(self.settings()["plugins"], d["plugins"], "an answer marked opened is never acted on again")
         self.assertNotIn("open-dashboard", self.plan())
-        self.assertFalse([t for _, t in self.said[n:] if t == setup.OPENED_SAY])
+        self.assertFalse([t for _, t in self.said[n:] if t == setup.text.t("setup.boards_opened")])
 
     def test_turned_on_but_not_made_is_made_at_the_next_start(self):
         """#code-review of a2f3d98: the answer marked opened and #dashboard not made: the next start makes it."""
@@ -1260,7 +1337,7 @@ class OpenedBoards(ReconcileRig):
             self.assertNotIn("open-dashboard", self.plan(), answer)
             self.run_("reconcile")
             self.assertEqual(self.settings()["plugins"], {"usage": {"disabled_on": ["box"]}, "status": {"disabled_on": ["box"]}})
-            self.assertFalse([t for _, t in self.said if t == setup.OPENED_SAY], answer)
+            self.assertFalse([t for _, t in self.said if t == setup.text.t("setup.boards_opened")], answer)
 
     def test_a_new_installation_in_setup_is_left(self):
         self.off({"usage": ["box"], "status": ["box"]}, done=False)
@@ -1300,7 +1377,7 @@ class BoardGone(Rig):
         self.now += 1800
         self.assertEqual(self.run_("board-gone", "105")[0], 0)
         self.assertEqual(self.made, [True], "not again within the hour")
-        self.assertEqual(self.said[-1], setup.REMADE_WAIT % "dashboard")
+        self.assertEqual(self.said[-1], setup.text.t("setup.board_remade_wait", name="dashboard"))
         self.now += 1801
         self.run_("board-gone", "105")
         self.assertEqual(self.made, [True, True], "an hour on: made again")
@@ -1309,7 +1386,7 @@ class BoardGone(Rig):
         self.fail = "建不出 #dashboard：x"
         code, out = self.run_("board-gone", "105")
         self.assertNotEqual(code, 0, out)
-        self.assertEqual(self.said, [setup.REMADE_FAILED % ("dashboard", "建不出 #dashboard：x")])
+        self.assertEqual(self.said, [setup.text.t("setup.board_remade_failed", name="dashboard", e="建不出 #dashboard：x")])
         self.now += 60
         self.run_("board-gone", "105")
         self.assertEqual(self.made, [True], "not tried again")
@@ -2050,7 +2127,12 @@ class Offers(ReconcileRig):
         self.assertIn("offer.rig-two", ask)
         self.assertNotIn("offer.rig-cal", ask, "an asked offer only when something asks for it")
         self.assertIn("問 可選的插件 rig-pdf（要不要開，到 #setup 問）", out)
+        self.assertNotIn("ALT-RECONCILE", out, "only with --codes")
         n = len(ask)
+        code, coded = self.run_("reconcile", "--dry-run", "--codes")
+        lines = coded.splitlines()
+        self.assertEqual(lines.count("ALT-RECONCILE ask"), len([x for x in lines if x.startswith("問 ")]), coded)
+        self.assertGreater(lines.count("ALT-RECONCILE ask"), 0)
         self.run_("reconcile")
         self.assertEqual(len(self.settings()["setup"]["ask"]), n, "not answered yet: not added a second time")
         self.answer("offer.rig-pdf", "no")
@@ -2090,8 +2172,8 @@ class Offers(ReconcileRig):
             code, out = self.run_("reconcile")
         self.assertEqual(code, 0, out)
         self.assertEqual(seen, [setup.WRITTEN_MODE], "written when the list was looked at")
-        self.assertEqual(out.count(setup.WRITTEN_AUDIT), 2, "the plan's line and the write's, as before: written once")
-        self.assertEqual(len([c for c in self.said if c == ("@audit", setup.WRITTEN_AUDIT)]), 1, self.said)
+        self.assertEqual(out.count(setup.text.t("setup.permission_written_audit")), 2, "the plan's line and the write's, as before: written once")
+        self.assertEqual(len([c for c in self.said if c == ("@audit", setup.text.t("setup.permission_written_audit"))]), 1, self.said)
         self.assertIn("offer.rig-pdf", self.settings()["setup"]["ask"])
 
     def test_dry_run_looks_at_nothing(self):
@@ -2162,6 +2244,36 @@ class Usage(Rig):
     def test_usage(self):
         for argv in ([], ["answer", "x"], ["status", "x"], ["backup-set", "logs"], ["done", "--json"]):
             self.assertEqual(self.run_(*argv)[0], 2, argv)
+
+
+class ByCodeNotWords(Rig):
+    """3h (#code-review's Low): the dashboard step looks for the status boards by id, their titles from the status
+    plugin's own words in the installation's language; a refused rename loses the instance code before each line."""
+
+    def language(self, lang):
+        d = self.settings()
+        d["core"]["language"] = lang
+        self.write(d)
+
+    def test_board_titles_are_the_status_plugins_in_the_installations_language(self):
+        here = setup.ENGINE
+        for lang in ("zh-TW", "en", "ja"):
+            self.language(lang)
+            with open(os.path.join(here, "status", "locale", lang + ".json"), encoding="utf-8") as f:
+                words = json.load(f)
+            want = [words["status.board_" + b] for b in setup.BOARDS]
+            self.assertEqual(setup.board_titles(), want, lang)
+            self.assertFalse(set(want) & set(setup.BOARDS), "titles, not the ids")
+
+    def test_a_refused_rename_drops_the_code_in_any_language(self):
+        import instance
+        for said in ("instance：name x is taken by host-b", "instance: name x is taken by host-b"):
+            out = io.StringIO()
+            with mock.patch.object(instance, "names", return_value=[]), \
+                    mock.patch.object(instance, "take_name", side_effect=lambda name, only_in_settings=False, said=said: print(said) or 1):
+                self.assertFalse(setup.take_name("box", out))
+            self.assertIn("name x is taken by host-b", out.getvalue())
+            self.assertNotIn("instance", out.getvalue().replace("name x", ""), out.getvalue())
 
 
 if __name__ == "__main__":

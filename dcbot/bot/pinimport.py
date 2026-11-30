@@ -16,6 +16,7 @@ import traceback
 import discord
 
 from . import ledger, senders, sentids
+from altention import text as alt_text
 
 GAP = 1.0  # seconds between two channels' pins asked of Discord
 
@@ -67,8 +68,8 @@ async def run(channels, me, audit, sleep=None):
     with open(mark_path(), "w") as f:
         f.write("%d\n" % time.time())
     n = sum(got.values())
-    await audit("[ledger] 先前釘選的 dcctl 訊息匯入完成：%d 則%s（之後 dcctl edit 照 ledger 判斷）"
-                % (n, "（%s）" % "、".join("<#%s> %d 則" % (c, k) for c, k in sorted(got.items())) if got else ""))
+    await audit(alt_text.t("pinimport.imported", n=n, by_channel=alt_text.t("pinimport.by_channel", channels=alt_text.items(
+        alt_text.t("pinimport.channel_count", channel=c, n=k) for c, k in sorted(got.items()))) if got else ""))
     return got
 
 

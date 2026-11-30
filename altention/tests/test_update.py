@@ -360,6 +360,17 @@ class Skips(Rig):
                 self.assertEqual(update.main([]), 0, "cron's round: next round, as before")
         self.assertEqual(self.head(), old)
 
+    def test_the_lock_exit_goes_by_its_code_whatever_its_words(self):
+        """i18n 2b: the exit LOCKED is decided by the reason's code, never by its words (they may be any language)."""
+        self.publish("tool.py", "X = 9\n")
+        with open(os.path.join(self.engine, ".git", update.LOCK_NAME), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.notify, redirect_stdout(io.StringIO()) as out, \
+                    mock.patch.object(update, "notes_language", return_value="en"):
+                self.assertEqual(update.main(["--release"]), update.LOCKED)
+        self.assertIn(update._lookup("update.lock_busy", "en"), out.getvalue(), "the words in the installation's language, for people")
+        self.assertNotIn(update._lookup("update.lock_busy", "zh-TW"), out.getvalue())
+
     def test_a_rebase_underway_skips(self):
         self.publish("tool.py", "X = 10\n")
         old = self.head()
@@ -411,8 +422,8 @@ class Alerts(Rig):
         lines = self.alerts().splitlines()
         self.assertEqual(len(lines), 3)
         self.assertIn("別的事", lines[0])
-        self.assertTrue(lines[1].endswith("一 119（共 120 次）"), lines[1])
-        self.assertTrue(lines[2].endswith("二 119（共 120 次）"), lines[2])
+        self.assertTrue(lines[1].endswith("一 119 ×120"), lines[1])
+        self.assertTrue(lines[2].endswith("二 119 ×120"), lines[2])
 
     def test_one_kind_repeating_takes_one_line_counted(self):
         """Manager 2026-10-07: the same source and kind as the last line replaces it (time, text, count), so one
@@ -424,11 +435,17 @@ class Alerts(Rig):
         lines = self.alerts().splitlines()
         self.assertEqual(len(lines), 2)
         self.assertIn("別的事", lines[0])
-        self.assertTrue(lines[1].endswith("讀不出 29（共 30 次）"), lines[1])
+        self.assertTrue(lines[1].endswith("讀不出 29 ×30"), lines[1])
         rows = []
         for mod in (update, __import__("altention.sync", fromlist=["x"])):
             rows = mod.add_alert(rows, "t", "a", "k", "x")
-        self.assertEqual(rows, ["t\ta\tk\tx（共 2 次）\n"], "the same rule in sync.py")
+        self.assertEqual(rows, ["t\ta\tk\tx ×2\n"], "the same rule in sync.py")
+        from altention import cron_sync, cron_update
+        sync_mod = __import__("altention.sync", fromlist=["x"])
+        for mod in (update, sync_mod, cron_sync, cron_update):  # i18n 2b-d: the four copies, a row of before counted on
+            self.assertEqual(mod.add_alert(["t\ta\tk\tx（共 4 次）\n"], "u", "a", "k", "y"), ["u\ta\tk\ty ×5\n"], mod.__name__)
+            self.assertEqual(mod.add_alert(["t\ta\tk\tthe same ×7\n"], "u", "a", "k", "again"), ["u\ta\tk\tagain ×8\n"])
+            self.assertEqual(mod.add_alert(["t\ta\tk\tsize ×big\n"], "u", "a", "k", "z"), ["u\ta\tk\tz ×2\n"], "not a count")
 
     def test_a_told_record_that_cannot_be_written_tells_every_time(self):
         os.makedirs(self.state, exist_ok=True)
@@ -456,6 +473,9 @@ class EitherKeepsFixesComing(Rig):
             self.assertEqual(update.main([]), 0)
         self.assertEqual(self.head(), new)
         self.assertIn("sync-stale", self.alerts(), "and it says the sync stopped")
+        said = [l for l in self.alerts().splitlines() if "sync-stale" in l]
+        self.assertTrue(said and "{" not in said[-1] and " 180 " in said[-1], "its minutes filled in, a whole number "
+                        "(L3 11-23: a float left {minutes:d} unfilled on the doctor's notice)")
 
     def test_update_down_sync_pulls_and_says_so(self):
         calls = []
@@ -512,6 +532,68 @@ class EitherKeepsFixesComing(Rig):
         self.assertEqual(calls, [True])
         self.assertEqual(self.alerts(), "", "no update.py yet: nothing to say")
         self.assertIsNotNone(update.last_ok("sync"), "the sync marks its own")
+
+
+class TextCopy(unittest.TestCase):
+    """update.py reads its words by a copy of text.py's lookup() and fill() (it imports nothing of the engine;
+    manager 11-23): the same tables read through both say the same, also falling back and failing to fill."""
+
+    def setUp(self):
+        from altention import text
+        self.text = text
+        for patcher in (mock.patch.dict(text._tables, clear=True), mock.patch.dict(update._tables, clear=True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def both(self, key, language):
+        return update._lookup(key, language), self.text.lookup(key, language)
+
+    def test_said_in_the_installations_language_and_never_raises(self):
+        key = next(k for k, v in self.text.table("en", "update").items() if "{" not in v)
+        with mock.patch.object(update, "notes_language", return_value="en"):
+            self.assertEqual(update.alt_text.t(key), self.text.table("en", "update")[key])
+        with mock.patch.object(update, "notes_language", side_effect=RuntimeError("broken")):
+            self.assertEqual(update.alt_text.t(key), self.text.table("zh-TW", "update")[key])
+        inner = []
+        with mock.patch.object(update, "notes_language",
+                               side_effect=lambda: inner.append(update.alt_text.t(key)) or "en") as asked:
+            self.assertEqual(update.alt_text.t(key), self.text.table("en", "update")[key])
+        self.assertEqual((asked.call_count, inner), (1, [self.text.table("zh-TW", "update")[key]]),
+                         "words said while the language is read (instance_core's own): zh-TW, the language read once, "
+                         "no recursion (#code-review on 35af8545: one swallowed RecursionError hid it)")
+        self.assertEqual(update.alt_text.t("update.no_such_key", n=1), "update.no_such_key")
+
+
+class WordsOfTheRound(unittest.TestCase):
+    """#code-review-2 on 35af8545: a round's words come from the tables as they were when it began, not from the
+    new version's files the move put on the disk under the old code."""
+
+    def test_read_before_the_move(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+
+        def write(lang, words):
+            os.makedirs(os.path.join(root, lang), exist_ok=True)
+            with open(os.path.join(root, lang, "update.json"), "w", encoding="utf-8") as f:
+                json.dump(words, f, ensure_ascii=False)
+        write("zh-TW", {"update.x": "舊的 {n}"})
+        write("en", {"update.x": "old {n}"})
+        said = []
+
+        def moved(force_release=False):  # the move: the new version's tables, the key renamed
+            write("en", {"update.y": "new {m}"})
+            write("zh-TW", {"update.y": "新的 {m}"})
+            said.append(update.alt_text.t("update.x", n=1))
+            return 0
+        with mock.patch.dict(update._tables, {("en", "update"): {"update.x": "a round before"}}, clear=True), \
+                mock.patch.object(update, "_locale_dir", return_value=root), \
+                mock.patch.object(update, "notes_language", return_value="en"), \
+                mock.patch.object(update, "one_round", moved), mock.patch.object(update, "install_pending", return_value=None), \
+                redirect_stdout(io.StringIO()):
+            update.main([])
+            self.assertEqual(said, ["old 1"], "the tables of when the round began (and not the round before's)")
+            update._tables.clear()
+            self.assertEqual(update.alt_text.t("update.x", n=1), "update.x", "read after the move: what it guards against")
 
 
 class Imports(unittest.TestCase):
@@ -1864,7 +1946,7 @@ class Deps(Rig):
         p.wait()
         self.assertEqual(self.head(), new)
         self.assertFalse(os.path.exists(self.flag))
-        self.assertEqual((self.pending()["head"], self.pending()["why"]), (new, update.INSTALLING), "the record is there")
+        self.assertEqual((self.pending()["head"], self.pending()["why"]), (new, update.installing()), "the record is there")
         rec = self.pending()
         rec["next"] = time.time() - 1  # the round after: past PIP_TIMEOUT (15 minutes later)
         with open(os.path.join(update.state_dir(), update.DEPS_PENDING), "w") as f:
@@ -1890,7 +1972,7 @@ class Deps(Rig):
             code, out = self.main()
         self.assertEqual(self.head(), newer[0])
         self.assertFalse(os.path.exists(self.flag), "not for a HEAD it did not install for")
-        self.assertEqual((self.pending()["head"], self.pending()["why"]), (newer[0], update.INSTALLING))
+        self.assertEqual((self.pending()["head"], self.pending()["why"]), (newer[0], update.installing()))
         self.assertIn("引擎又前進了", out)
         code, out = self.main()
         self.assertIsNone(self.pending())

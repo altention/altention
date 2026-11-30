@@ -13,10 +13,12 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import discord
 
 from bot import ask, config
+from altention import text as alt_text
 from tests import tmuxguard  # noqa: F401,E402  (no test reaches a real tmux server)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -71,7 +73,9 @@ class Click(object):
         self.response = FakeResponse()
 
 
-class Ask(unittest.TestCase):
+class Base(unittest.TestCase):
+    """An Asker over a scratch state folder, its #audit lines kept."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.saved = (ask.ASKS, ask.ANSWERS, config.OWNER_ID)
@@ -94,6 +98,8 @@ class Ask(unittest.TestCase):
         except OSError:
             return None
 
+
+class Ask(Base):
     def test_text_and_ids(self):
         text = ask.question_text(Q2, 1, 2)
         self.assertIn("**Many**（2/2）", text)
@@ -304,6 +310,48 @@ class Ask(unittest.TestCase):
     def test_hook_denies_with_the_reason_when_cancelled(self):
         out = self.run_hook({"reason": "stopped"})
         self.assertEqual((out["permissionDecision"], out["permissionDecisionReason"]), ("deny", "stopped"))
+
+
+class InAnotherLanguage(Base):
+    """The cards, buttons and #audit lines in the installation's language (i18n stage 3, the rest)."""
+    speak = "en"
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(alt_text, "lang", lambda: self.speak)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_question_card(self):
+        text = ask.question_text(Q2, 1, 2)
+        self.assertTrue(text.startswith("❓ **Many** (2/2) Which ones? (pick any)\n"), text)
+        self.assertIn("- **A**: first", ask.question_text(Q1, 0, 1))
+        self.assertEqual(ask.answered_text(Q1, "A"), "✅ **Pick** Which one?\n→ A")
+        self.assertEqual(ask.answered_text({}, ask.cancelled_here(), "⌛"),
+                         "⌛ **Question** \n→ (cancelled in the terminal, not answered)")
+        labels = [b.label for b in ask.view_for("1-1", 0, Q1).children]
+        self.assertEqual(labels, ["A", "B", "Other…"])
+        self.assertEqual(ask.view_for("1-1", 1, Q2).children[0].placeholder, "Pick, then click outside the menu to send")
+        self.assertEqual(ask.not_taken_line(), "\n-# This click was not sent: the question was answered already, "
+                                               "or it was closed (see #audit)")
+
+    def test_plan_and_audit(self):
+        async def go():
+            await self.asker.post_plan(self.ch, {"ask_id": "9-1", "plan": ""})
+            self.assertEqual(self.ch.sent[0].content, "📋 **Claude's plan**\n(Claude sent no plan text)")
+            self.assertEqual(self.ch.sent[-1].content, "📋 **Plan** Claude has written a plan. Go ahead with it?")
+            self.assertEqual([b.label for b in self.ch.sent[-1].view.children], ["Approve and start", "Change it…"])
+            yes = Click(self.ch, "ask:9-1:0:y")
+            await self.asker.on_interaction(yes)
+            self.assertEqual(yes.response.edited, "✅ **Plan approved**: Claude is starting on it.")
+            self.assertEqual(self.audits[-1], "#c approved Claude's plan")
+        asyncio.run(go())
+
+    def test_answers_joined_in_the_language(self):
+        self.speak = "ja"
+        self.assertEqual(alt_text.t("ask.audit_answered", channel="c", answers=alt_text.t("text.clause_sep").join(
+            alt_text.t("ask.pair", question=q, answer=a) for q, a in (("P", "A"), ("M", "X")))),
+            "#c が Claude の質問に回答しました：P → A。M → X")
 
 
 if __name__ == "__main__":

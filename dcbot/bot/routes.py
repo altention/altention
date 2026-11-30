@@ -13,6 +13,7 @@ import time
 
 import discord
 
+from altention import text as alt_text
 from .routecore import bind_key, channel_of, entry, load, project_name, routed_channel, save, unbind  # noqa: F401  (the table itself: routecore.py)
 
 
@@ -99,22 +100,41 @@ def topic(host, pane):
     """The channel topic of an attached pane. A channel put away by !detach is taken out again for the
     pane it was made for, and this is how it is recognised (so its path stays shortened as it always was, also for
     another machine's pane: a topic written before must still match)."""
-    return "%s 上的 Claude Code：tmux %s:%s，%s" % (host, pane["session"], pane["window"], short_cwd(pane["cwd"]))
+    return "%s%s:%s%s" % (alt_text.t("routes.topic_head", host=host), pane["session"], pane["window"],
+                          alt_text.t("routes.topic_tail", cwd=short_cwd(pane["cwd"])))
+
+
+def topics(host, pane):
+    """topic() in every language: one written while the installation had another language is the same pane's."""
+    out = []
+    for language in alt_text.LANGUAGES:
+        head = alt_text.lookup("routes.topic_head", language)
+        if head:
+            tail = alt_text.lookup("routes.topic_tail", language) or ""
+            out.append("%s%s:%s%s" % (alt_text.fill(head, {"host": host}), pane["session"], pane["window"],
+                                      alt_text.fill(tail, {"cwd": short_cwd(pane["cwd"])})))
+    return out
 
 
 def topic_of_attach(text, host, cwd):
     """Is `text` a topic topic() wrote for an attached pane of `host` working in `cwd` (any session and window)? One
     the owner wrote is not."""
-    head, tail = "%s 上的 Claude Code：tmux " % host, "，%s" % short_cwd(cwd)
-    return bool(text) and text.startswith(head) and text.endswith(tail) and ":" in text[len(head):len(text) - len(tail)]
+    if not text:
+        return False
+    for language in alt_text.LANGUAGES:  # (one written while the installation had another language is ours too)
+        head = alt_text.fill(alt_text.lookup("routes.topic_head", language) or "", {"host": host})
+        tail = alt_text.fill(alt_text.lookup("routes.topic_tail", language) or "", {"cwd": short_cwd(cwd)})
+        if head and text.startswith(head) and text.endswith(tail) and ":" in text[len(head):len(text) - len(tail)]:
+            return True
+    return False
 
 
 def archived_channel(channels, host, pane, project):
     """Among the archive's channels, the one this pane had before (same name, same topic), if any. Its topic is
     read without the note /archive puts in front (「📦 原分類：…」, bot/archive.py); of two, the one archived last."""
     from .archive import noted, topic_without  # (archive.py imports this module)
-    name, want = channel_name(pane, project), topic(host, pane)
-    same = [c for c in channels if c.name == name and topic_without(c.topic) == want]
+    name, want = channel_name(pane, project), topics(host, pane)
+    same = [c for c in channels if c.name == name and topic_without(c.topic) in want]
     return max(same, key=lambda c: (noted(c.topic) or (None, None))[1] or 0, default=None)
 
 
@@ -164,9 +184,9 @@ def button_ref(custom_id, now=None):
 def buttons(panes, table, now=None):
     """A button per pane that is not attached yet, and one per project that has several. None if nothing to offer."""
     free = [p for p in panes if not routed_to(p, table)]
-    picks = [("📁 整個專案 %s（%d 個）" % (name, len(ps)), PROJECT + name)
+    picks = [(alt_text.t("routes.whole_project", name=name, n=len(ps)), PROJECT + name)
              for name, ps in by_project(panes, table).items() if len(ps) > 1]
-    picks += [("%s（%s）" % (window(p), os.path.basename(p["cwd"].rstrip("/"))), key(p)) for p in free]
+    picks += [(alt_text.t("routes.pane_button", window=window(p), folder=os.path.basename(p["cwd"].rstrip("/"))), key(p)) for p in free]
     stamp = "%s%d:" % (BUTTON, now or time.time())
     picks = [(text, ref) for text, ref in picks if len(stamp + ref) <= 100][:25]  # Discord's limits
     if not picks:
@@ -189,13 +209,10 @@ def pick(panes, ref):
 def listing(panes, table):
     """The !attach list. `table`: load(), to show which panes already have a channel."""
     if not panes:
-        return ("這台機器的 tmux 裡沒有正在跑的 Claude Code。\n"
-                "先在 tmux 裡開一個（例如 `tmux new -s 名稱`，再執行 `claude`），它就會出現在這裡。")
+        return (alt_text.t("routes.none"))
     rows = []
     for i, p in enumerate(panes, 1):
         to = routed_to(p, table)
-        rows.append("`%d` tmux `%s` · `%s` · 專案 %s%s" % (i, window(p), short_cwd(p["cwd"], p.get("host")), project_of(p),
-                                                       "　→ 已接到 <#%s>" % to if to else ""))
-    return ("**tmux 裡的 Claude Code**（別台機器的會標出機器名稱）\n%s\n"
-            "點下面的按鈕接上：機器人會在該專案的分類下開好頻道。按鈕 15 分鐘後失效。\n"
-            "-# 也可以打字：`!attach <編號>`、`!attach project:<專案名>`、`!attach all`" % "\n".join(rows))
+        attached = alt_text.t("routes.attached_to", to=to) if to else ""
+        rows.append(alt_text.t("routes.row", i=i, window=window(p), folder=short_cwd(p["cwd"], p.get("host")), project=project_of(p), attached=attached))
+    return (alt_text.t("routes.listing", rows="\n".join(rows)))

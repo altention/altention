@@ -10,6 +10,7 @@
   altention dc read <頻道> [則數]             read a channel                  (altention/dc/read.py)
   altention dc notify "…"                    push a notification             (altention/dc/notify.py)
   altention tmux list [機器] | read <識別碼>   tmux panes by tmux:// id        (altention/tmux.py)
+  altention language [set <code>]            this installation's language    (altention/language.py)
 
 The tools under it (ops/*.py) can also be run directly. In scripts, cron lines and instructions for
 Claude, write the full path or `altention`, not `alt` (alt is only linked where nothing else has that name).
@@ -32,6 +33,15 @@ def target(argv):
     if argv[:1] == ["dc"] and argv[1:2] and argv[1] in DC:
         return os.path.join(ENGINE, DC[argv[1]]), argv[2:]
     return None
+
+
+def words(key, **fields):
+    """A sentence of the engine's tables, in the installation's language (imported here: the rest of this file
+    only hands over to other tools)."""
+    if ENGINE not in sys.path:
+        sys.path.insert(0, ENGINE)
+    from altention import text
+    return text.t(key, **fields)
 
 
 def link(bindir=None, which=shutil.which, say=print):
@@ -57,13 +67,13 @@ called altention, is left. alt is
                 if os.path.exists(path) and not os.path.isfile(os.path.join(engine, "altention", "config.py")):
                     # an engine's (this one by an old name, or another checkout) is rewritten; anything else that is
                     # there is someone's own program, whatever it is called (#code-review-2 2026-10-16)
-                    say("略過 %s：%s 是別的程式的連結（→ %s），請用 altention" % (name, path, points))
+                    say(words("links.foreign", name=name, path=path, points=points))
                     continue
             elif os.path.lexists(path):
-                say("略過 %s：%s 已存在而且不是連結，請手動處理" % (name, path))
+                say(words("links.not_link", name=name, path=path))
                 continue
             elif name == "alt" and which("alt"):
-                say("略過 alt：這台已經有別的 alt（%s），請用 altention" % which("alt"))
+                say(words("links.alt_taken", path=which("alt")))
                 continue
             os.makedirs(bindir, exist_ok=True)
             tmp = path + ".altention-tmp"
@@ -74,7 +84,7 @@ called altention, is left. alt is
             say("✓ %s → %s" % (path, src))
             ok = ok or name == "altention"
         except OSError as e:  # a convenience must not stop the rest of an install
-            say("略過 %s：建不起來（%s），其他照常" % (name, e))
+            say(words("links.failed", name=name, e=e))
     return ok
 
 
@@ -88,6 +98,20 @@ def main(argv):
             return 1
         link()
         return 0
+    if argv[:1] == ["language"]:  # (v0.8.0 C-117: 1b prints it; stage 4a sets it)
+        sys.path.insert(0, ENGINE)
+        from altention import text
+        if argv[1:] in (["-h"], ["--help"]):
+            print(text.t("language.usage", known=", ".join(text.LANGUAGES)))
+            return 0
+        if not argv[1:]:
+            print(text.lang())
+            return 0
+        if len(argv) == 3 and argv[1] == "set":
+            from altention import language
+            return language.set_language(argv[2])
+        print(text.t("language.usage", known=", ".join(text.LANGUAGES)), file=sys.stderr)
+        return 2
     found = target(argv)
     if found is None:
         sys.stdout.write(__doc__)

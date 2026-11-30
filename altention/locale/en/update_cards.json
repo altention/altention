@@ -1,0 +1,23 @@
+{
+ "update_cards.empty": "(empty)",
+ "update_cards.cut": "\n… (too long, the rest was cut)",
+ "update_cards.log_pressed": "{when} \"Update\" pressed: {version} (card {card_id})\n",
+ "update_cards.posted_here": "(#{channel} does not exist, so it is posted here)",
+ "update_cards.bad_id": "Card id not usable: {card_id!r}; not posted",
+ "update_cards.unknown_buttons": "Card {card_id} has {n:d} button(s) the bot does not know (wrong action or fields); not shown",
+ "update_cards.no_channel": "Card {card_id}: no channel to post it in",
+ "update_cards.owner_only": "Only the owner can use this.",
+ "update_cards.button_replaced": "This button has been replaced; see the card as it is now.",
+ "update_cards.press_failed": "❌ Something went wrong when \"{label}\" was pressed ({error}); it was not finished.",
+ "update_cards.audit_pressed": "#{channel} card {card_id}: \"{label}\" pressed",
+ "update_cards.starting": "⏳ Starting the update… (progress will show on this card)",
+ "update_cards.not_started": "❌ The update did not start: {error}. You can tell Claude \"update the engine\".",
+ "update_cards.later": "Later. When you want to update, just tell Claude \"update the engine\".",
+ "update_cards.no_details": "(no more details)",
+ "update_cards.details_in_file": "What to do (the full text is in the attached file):\n",
+ "update_cards.ask_too_long": "❌ The text for Claude is too long ({n:d} characters); not sent.",
+ "update_cards.handed": "Handed to the Claude in <#{channel_id:d}>; go there and work through it together.",
+ "update_cards.give_file": "Give the attached file to the Claude of any channel (for example, say \"read this file and follow the update skill\"); it will walk you through it.",
+ "update_cards.setup_no_claude": "The #{channel} channel has no Claude to hand this to yet: the text for Claude is in the attached file below.",
+ "update_cards.setup_missing": "There is no #{channel} channel yet: the text for Claude is in the attached file below."
+}

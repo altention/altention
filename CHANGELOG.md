@@ -14,6 +14,111 @@ Each version has these sections:
   move, a step to run, something to check afterwards), or `None`. A planned `/update` command (not in this version
   yet) will read it, tell you what it says before doing anything, and never carry it out on its own.
 
+## v0.8.0 — 2026-12-01
+
+### For people
+
+- **English, Traditional Chinese or Japanese, chosen per installation.** A new installation guesses from the machine's
+  language and #setup asks it first; later, tell Claude in #chat "switch the language to English" (it runs
+  `altention language set en|ja|zh-TW`), no reinstall. What the bot says, its buttons and / menu, the boards, the
+  categories, notifications, doctor, install and #setup, update cards, the plugins' descriptions and the channel topics
+  the engine wrote (not ones you changed) all follow, and each channel's Claude replies in that language from its next
+  message. Messages already posted stay as they were. With several machines, update every one to v0.8.0 and let the
+  bot run the new version for a while before you switch.
+- **The grey line under a reply also names the model and how hard it reasoned.** For example
+  "12 s · context 11% · opus · medium". What cannot be read is left out; with a standby, the machine and the turn's
+  id still come last.
+- **A message another channel's Claude sends that has to wait now tells the sender why.** When it cannot be typed
+  in yet (a dialog is open, or text is already in the input box), the sending channel and its Claude get a note
+  saying why it is held and that it will be sent by itself, and another once it is. The line under a message sent
+  late says what cleared the way (for example "the text that was in the input box was cleared"), no longer always
+  that a dialog closed.
+- **A channel attached to your own tmux pane can change conversation too.** /resume and `!resume <id>` used to be
+  refused there. A card asks first; once the turn is done, Claude is closed from an empty input box and started
+  again in the same pane the way you started it, with `--resume <id>` (and `--permission-mode default` when your
+  start line names no mode). If the new one does not come up, the old conversation is taken up again: never two
+  Claudes on one conversation. It is not done, and the card says why, when Claude is not at an empty input box,
+  there is no shell under it, a `claude daemon`, background work or subagents run, or that conversation is in
+  another channel. When Claude was started through your own wrapper or with login variables, it is started the same
+  way again; `core.claude_command` in your settings names the command outright.
+- **Claude can look after other channels for you.** Ask any channel's Claude to detach, archive, bring back or stop
+  another channel, or to change the model a channel uses from its next conversation (for example Sonnet to save
+  usage). The channel says in one line who did it and why; #audit has it too. A channel brought back from the
+  archive now opens under its tmux session's new name when that session was renamed, and a channel whose
+  conversation was taken up elsewhere says where.
+- **Fixes.** A bot restart no longer hangs on a program that keeps its output open. After the standby takes over, it
+  no longer says the old bot machine's channels are gone, and its first check no longer fails; an #update card
+  changed after a takeover is edited in place, not posted again. /move to another machine or folder carries a large
+  conversation record without loading it whole (up to 2 GB, with room checked first); a half copy is removed. The
+  recap, history and `!resume` show what was said, not the bot's wrapping.
+- **Known limits.** #guide and the guides (usage.md, GUIDE) are still in Chinese. Going back to v0.7.x after switching:
+  v0.7.x does not know the renamed bot category and makes another one; switch back to zh-TW first
+  (`altention language set zh-TW`), or delete the extra category afterwards. A machine still on v0.7.3 reads lines
+  written in English by an updated machine as not there, so its doctor shows an older line until it is updated.
+
+### For people (zh-TW)
+
+- **可以選英文、繁中或日文。**新安裝照機器的語言猜、#setup 第一題就問；之後在 #chat 跟 Claude 說「把語言換成英文」就換，不用重裝，機器人的字、選單、看板、分類、doctor 和 Claude 的回覆都跟著換；多台時每台都先更新到 v0.8.0、跑一陣子再換。
+- **回覆下方的小字多寫這一輪用的模型和推理強度。**例如「12 秒 · context 11% · opus · medium」，讀不到的就不寫。
+- **別的頻道的 Claude 傳來的訊息要等時，傳的那邊會知道原因。**開著對話框、輸入框裡有字時，傳來的頻道會收到一則說明原因、會自動補送，補送後再收到一則。
+- **你接上的終端機窗格也能換對話。**/resume、!resume 以前會被拒；現在先問，等這一輪做完，在同一個窗格照你原本的開法接上那個對話，沒接上就接回原本的。
+- **Claude 可以幫你管別的頻道。**請任何一個頻道的 Claude 卸下、封存、接回、停止別的頻道，或換某個頻道下一個對話用的模型（例如改用 Sonnet 省用量）；那個頻道和 #audit 都會寫是誰、為什麼。
+- **修正和已知限制。**機器人重啟不會再卡住，備援接手後不會再誤報頻道不見；#guide 和說明文件還是中文，切換語言後要退回 v0.7.x 請先換回繁中。
+
+### For agents
+
+1. A plugin can speak the installation's language (interface `text` v1). `altention language` prints it (`zh-TW`,
+   `en` or `ja`). A Python plugin reads its words with `from altention import text`, `T = text.for_plugin("<plugin>")`
+   and `T.t()`, `T.tn()`, `T.items()`, from `<plugin folder>/locale/<language>.json` (flat `{key: words}`). A key
+   missing there falls back to en, then to the plugin's own language, then to the key itself: ship at least the
+   locale of the plugin's own language. Both read the setting when called, so a change of language shows at once.
+   A plugin using either declares `"text": 1` in `uses`.
+2. plugin.json takes `language` (the language its words are written in; zh-TW when not written) and `i18n`
+   (`{"<language>": {"<field>": "words"}}`, a field named as `title`, `guide.<id>.title`, `secrets.<name>.label` and
+   so on; see plugin-json.md). An older engine ignores both. check-plugin and `plugins.py list` check them; a missing
+   `language`, or a language this engine does not know, is only a reminder.
+3. Codes to read instead of words, which will follow the installation's language: `dcctl send` and
+   `altention dc post --wait` exit 5 when the channel is not found and 6 when Discord refuses the message, the last
+   line on stderr then being `ALT-DISCORD <HTTP status>`; 0 and 4 are as before, other errors 1 (--wait with an
+   older bot still gives 4). Errors from `dcremote files` carry a `"code"`: `file.not_found`, `folder.not_found`,
+   `file.too_big`. The interfaces `dcctl`, `dc.post` and `dcremote.files` are v2, still offering v1. Match these
+   codes, not the sentences.
+4. The Stop event may carry `dc_turn_info` {`model`, `model_id`, `reasoning`}, any key missing. An adapter that
+   writes Claude Code's hooks for another tool can put it in its Stop payload; it is shown as given (spaces folded,
+   at most 40 characters). The footer shows the model and the reasoning after the context share.
+5. `altention tmux send <target> --keys C-u --why "…"` clears the input box of a Claude Code pane in its ordinary
+   input box, even when someone's text is in it (C-u alone; not with a dialog, ! mode or the agents list on screen).
+   The text it clears is written to #audit first, masked; if the box changed between the two looks, nothing is
+   pressed. That text may be the owner's half-typed line: clear it only when it may go.
+6. When a message sent with `altention dc post` is held, the sending channel and its Claude get a bot notice
+   starting ⏳ saying why, and one starting ✅ once it is handed in. Nothing to do but wait; do not send it again.
+7. `altention dc post <channel> --detach | --archive | --unarchive back|new|restore | --stop --why "…"` detaches,
+   archives, brings back (the old conversation, a new one, or a channel without a conversation) or stops another
+   channel, through the same code as the owner's commands and buttons; one at a time, and not your own channel for
+   --archive or --stop. Where the owner would be asked by a button (the channel is busy, its conversation is
+   followed by another channel) it is refused with the reason; `--force` takes the button's way, for --archive and
+   --unarchive back only. The channel and #audit name you and your reason.
+8. `--resume <id> --why "…"` now works on a channel attached to the owner's pane too (no card to press; the card and
+   #audit name you), refusing as /resume does there.
+9. What each Claude is told is now written in English, with one line saying which language to reply in: the
+   engine's global notes, the secretary's template, the frames around messages handed to Claude, and the skills
+   council, report, tour and update (their trigger phrases in all three languages). Old frames are still read back.
+   The global notes' first line (the marker sync looks for) is unchanged in this version.
+10. Before switching an installation's language: every machine on v0.8.0, and the bot has counted the new version
+    good and redrawn the boards once (they move to ids then). Switched earlier, a board is posted again beside the
+    old one, which stays and can be deleted. `altention language` prints the setting; `core.language` holds it; a
+    language this engine does not know is taken as zh-TW and doctor says so.
+11. More codes to read instead of words: cron log lines start `ALT-CRON`, and apply, alerts, the update skip, the
+    catalog, home-git and forwarded messages carry codes; `setup.py reconcile --codes`. Boards and bot categories
+    are kept by id (`altention dc post <channel> --board <id> --title <title>`), so a title in another language is
+    still the same board. Match codes and ids, not sentences.
+12. `altention dc post <channel> --model <sonnet|opus|haiku|id|default> --why "…"` sets the model a channel's Claude
+    uses from its next new conversation (`--reset` to start one now).
+13. `core.claude_command` (instance plugins.json, one command, or `{"<machine>": "…", "*": "…"}`) is how a Claude in
+    the owner's tmux is started for /move and /resume; without it a wrapper script or login variables are followed.
+14. /move between machines streams the record (`ALT-ERROR` on stderr when the sender refuses): at most 2 GB, the
+    target needs twice the size plus 1 GB free, the copy is timed by size, and a half copy is removed.
+
 ## v0.7.3 — 2026-11-21
 
 ### For people

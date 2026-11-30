@@ -80,6 +80,20 @@ class Dcremote(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
+    def test_a_command_it_does_not_have_ends_with_the_machine_line(self):
+        """C-117 2a: what a bot reads is exit 1 and ALT-UNKNOWN-COMMAND <command>, not the words."""
+        from bot import remote
+        r = subprocess.run(["/usr/bin/python3", self.tool, "no-such-command"], env=self.env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True, timeout=30)
+        self.assertEqual((r.returncode, r.stderr.splitlines()[-1]), (1, "ALT-UNKNOWN-COMMAND no-such-command"))
+        said = r.stderr.splitlines()
+        self.assertTrue(remote.unknown_command(r.returncode, said))
+        self.assertTrue(remote.unknown_command(r.returncode, said, "no-such-command"))
+        self.assertFalse(remote.unknown_command(r.returncode, said, "attach"))
+        self.assertFalse(remote.unknown_command(2, said), "only exit 1")
+        self.assertTrue(remote.unknown_command(1, ["dcremote：不認得 attach"], "attach"), "an older dcremote's words")
+        self.assertFalse(remote.unknown_command(1, ["Traceback", "ImportError: x"]))
+
     def test_the_real_tool_starts_with_the_system_python_from_anywhere(self):
         """As the bot starts it over SSH on another machine: the system Python, some other working directory,
         nothing of this environment. An import it cannot find there (the connectors lie in the engine, beside

@@ -153,7 +153,7 @@ class Held(Rig):
         rows = [r for r in alerts() if r[2] == "instance-held"]
         self.assertEqual(len(rows), 1, "one row, counted")
         self.assertIn("2 個 commit", rows[0][3])
-        self.assertIn("共 2 次", rows[0][3])
+        self.assertTrue(rows[0][3].endswith(" ×2"), rows[0][3])
         fix = self.push_from_elsewhere("machines.json", GOOD["machines.json"].replace("box", "box"), "fixes the list")
         st = sync.run()
         self.assertNotIn("held", st["instance"])

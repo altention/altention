@@ -1,0 +1,6 @@
+{
+ "rawpost.reserved_start": "{tool}：送信していません：先頭の「{frame}」はボット専用の書式で、読み返すと別のチャンネルからのメッセージ、通知、ボード、ターミナル入力と見なされます。別の書き出しにしてください",
+ "rawpost.relay_card_author": "{tool}：送信していません：embed の author が「📨 From …」で、これはボットが別のチャンネルのメッセージを転送するカードの書式です",
+ "rawpost.said": "flags {flags}、トップレベルのコンポーネント {parts:d}個",
+ "rawpost.no_flags": "なし"
+}

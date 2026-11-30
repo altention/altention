@@ -1,0 +1,23 @@
+{
+ "update_cards.empty": "（内容なし）",
+ "update_cards.cut": "\n…（長すぎるため、残りは省略しました）",
+ "update_cards.log_pressed": "{when} 「更新」が押されました：{version}（カード{card_id}）\n",
+ "update_cards.posted_here": "（#{channel}がないため、ここに投稿しました）",
+ "update_cards.bad_id": "カードのidが使えません：{card_id!r}。投稿していません",
+ "update_cards.unknown_buttons": "カード{card_id}にボットが知らないボタンが{n:d}個あります（actionかフィールドが違います）。表示していません",
+ "update_cards.no_channel": "カード{card_id}：投稿できるチャンネルが見つかりません",
+ "update_cards.owner_only": "オーナーだけが使えます。",
+ "update_cards.button_replaced": "このボタンはもう差し替えられています。カードの今の内容を見てください。",
+ "update_cards.press_failed": "❌ 「{label}」を押したときにエラーが起きました（{error}）。最後まで終わっていません。",
+ "update_cards.audit_pressed": "#{channel} カード{card_id}：「{label}」が押されました",
+ "update_cards.starting": "⏳ 更新を始めます…（進み具合はこのカードに書きます）",
+ "update_cards.not_started": "❌ 更新が始まりませんでした：{error}。Claudeに「エンジンを更新して」と伝えることもできます。",
+ "update_cards.later": "あとで。更新したくなったら、Claudeに「エンジンを更新して」と伝えるだけです。",
+ "update_cards.no_details": "（これ以上の説明はありません）",
+ "update_cards.details_in_file": "やること（全文は添付ファイルにあります）：\n",
+ "update_cards.ask_too_long": "❌ Claudeに渡す内容が長すぎます（{n:d}文字）。送っていません。",
+ "update_cards.handed": "<#{channel_id:d}>のClaudeに渡しました。そちらで一緒に進めてください。",
+ "update_cards.give_file": "添付ファイルをどれかのチャンネルのClaudeに渡してください（たとえば「このファイルを読んで、update skillに従って進めて」と伝えてください）。案内してくれます。",
+ "update_cards.setup_no_claude": "#{channel}チャンネルにはまだ渡せるClaudeがいません。Claudeに渡す内容は下の添付ファイルにあります。",
+ "update_cards.setup_missing": "#{channel}チャンネルがまだありません。Claudeに渡す内容は下の添付ファイルにあります。"
+}

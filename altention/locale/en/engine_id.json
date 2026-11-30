@@ -1,0 +1,20 @@
+{
+ "engine_id.cannot_tell": "{reason}, so it cannot be told whether this copy is this machine's engine",
+ "engine_id.link_nowhere": "{place} points somewhere that cannot be read",
+ "engine_id.unreadable": "{path} cannot be read",
+ "engine_id.list_broken": "the machine list cannot be read ({error})",
+ "engine_id.elsewhere": "this machine's engine is at {where} (from: {source}); this copy is {here}",
+ "engine_id.list_names_missing": "the machine list says this machine's engine is at {place}, but it cannot be read there",
+ "engine_id.worktree": "{here} is a git worktree (of {main}), not this machine's engine",
+ "engine_id.another_checkout": "another checkout",
+ "engine_id.source_pointer": "the pointer file {pointer}; when moving the engine, change it or delete it",
+ "engine_id.source_list": "this machine's engine in the machine list",
+ "engine_id.source_default": "the default place",
+ "engine_id.source_command": "~/.local/bin/altention points there",
+ "engine_id.refuse_other": "This is not this machine's engine: {why}. {what} was not done; run it in {where}",
+ "engine_id.refuse_unknown": "{why}. {what} was not done",
+ "engine_id.warning": "⚠ This is not this machine's engine ({why}): what follows is this checkout's result",
+ "engine_id.official_at": "the engine is at {where}",
+ "engine_id.not_here_run_there": "This is not this machine's engine: {why}; run it in {where}",
+ "engine_id.not_here": "This is not this machine's engine: {why}"
+}

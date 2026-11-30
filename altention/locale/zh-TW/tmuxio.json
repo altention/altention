@@ -1,0 +1,10 @@
+{
+ "tmuxio.no_window_id": "{command} 結束碼 {code}，沒有給新視窗的編號",
+ "tmuxio.said_sep": "；",
+ "tmuxio.pane": "窗格 {pane_id}",
+ "tmuxio.pane_not_found": "窗格還沒找到",
+ "tmuxio.label_host_socket": "{host} 上的 tmux {flag} {socket}（{pane}）",
+ "tmuxio.label_host_bot": "{host} 上機器人的 tmux（{pane}）",
+ "tmuxio.label_socket": "tmux {flag} {socket}（{pane}）",
+ "tmuxio.label_bot": "機器人的 tmux（{pane}）"
+}

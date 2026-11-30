@@ -12,8 +12,9 @@ import json
 import os
 import traceback
 
-from . import deliver, sessions
+from . import deliver, remote, sessions
 from .util import split_message
+from altention import text as alt_text
 
 KEEP = 50     # conversations remembered as shown, per channel
 
@@ -31,9 +32,6 @@ def seen(st, session_id, held=None):
     return session_id in (st.get("shown") or []) or session_id in held
 
 
-AGAIN = "📜 **接回對話 `%s`**（這個頻道之前貼過它的紀錄，或就是在這裡進行的），目前的最後幾輪：\n\n%s"
-
-
 async def show(bot, ch, st, session_id, path, force=False, held=None):
     """Post the history of `session_id` (transcript `path`) into `ch`. `force`: even if shown before. `held`: see
     seen()."""
@@ -44,7 +42,7 @@ async def show(bot, ch, st, session_id, path, force=False, held=None):
         return False
     if seen(st, session_id, held) and not force:
         recap = sessions.recap_text(sessions.recap(path))
-        for part in split_message(AGAIN % (session_id[:8], recap)):
+        for part in split_message(alt_text.t("history.again", session=session_id[:8], recap=recap)):
             await deliver.deliver(ch, part, silent=True, intent="status")
         return True
     mark(st, session_id)
@@ -76,7 +74,6 @@ async def show_remote(bot, ch, st, host, session_id, path, force=False, held=Non
         return False
 
 
-UNKNOWN_COMMAND = "不認得"  # how a dcremote of before `history` refuses it (its exit code 1, and this word in what it says)
 
 
 def still_on(bot, ch, st, session_id):
@@ -88,17 +85,17 @@ def still_on(bot, ch, st, session_id):
 
 def failed(code, said):
     """Why another machine's dcremote gave nothing, in the owner's words, or None when it answered (exit code 0):
-    it does not answer; it is of before the command asked for (exit code 1 and "不認得" in what it wrote); it did
+    it does not answer; it is of before the command asked for (remote.unknown_command()); it did
     not run at all (any other exit code 1); it refused or could not read (with the code and the end of what it
     wrote)."""
-    detail = "（結束碼 %d%s）" % (code, "：" + said[-1] if said else "")
+    detail = alt_text.t("history.exit_code", code=code, v1=alt_text.t("history.detail_sep") + said[-1] if said else "")
     if code == 255:
-        return "現在連不上"
-    if code == 1 and any(UNKNOWN_COMMAND in line for line in said):
-        return "那台的程式還沒更新到能讀它"
+        return alt_text.t("history.unreachable")
+    if remote.unknown_command(code, said):
+        return alt_text.t("history.too_old")
     if code == 1:  # not "no such command": the tool itself did not run (a traceback: something missing over there)
-        return "那台的 dcremote 跑不起來" + detail
-    return "那台不給讀或讀不出來" + detail if code != 0 else None
+        return alt_text.t("history.dcremote_failed") + detail
+    return alt_text.t("history.refused") + detail if code != 0 else None
 
 
 async def _show_remote(bot, ch, st, host, session_id, path, force, remote, held=None):
@@ -109,17 +106,17 @@ async def _show_remote(bot, ch, st, host, session_id, path, force, remote, held=
         try:
             got = json.loads(out)
         except ValueError:
-            got, why = None, "那台回來的內容讀不出來"
+            got, why = None, alt_text.t("history.unreadable")
         if why is None and got is not None and not (isinstance(got, dict) and isinstance(got.get("turns"), list)
                                                    and all(isinstance(t, list) and len(t) == 4 for t in got["turns"])):
-            why = "那台回來的內容讀不出來"
+            why = alt_text.t("history.unreadable")
     if not still_on(bot, ch, st, session_id):
         # Up to REMOTE_SECS went by: the channel was detached, put away, or its pane took up another conversation.
         # The history of one it is no longer on is not posted into it, nor a word about not getting it.
         print("history: the history of %s (on %s) came after its channel %s had moved on; not posted" % (session_id[:8], host, ch.id), flush=True)
         return False
     if why:
-        await deliver.deliver(ch, "📜 接回的對話 `%s` 的紀錄在 %s 上，%s，所以沒有貼出來。" % (session_id[:8], host, why), silent=True,
+        await deliver.deliver(ch, alt_text.t("history.remote_not_posted", v1=session_id[:8], host=host, why=why), silent=True,
                               intent="status")
         return False
     messages = sessions.backfilled(got) if got else []
@@ -127,7 +124,8 @@ async def _show_remote(bot, ch, st, host, session_id, path, force, remote, held=
         return False  # the file is gone, or nothing was said in it yet: as show()
     if seen(st, session_id, held) and not force:
         pairs = [(sessions.worded(kind, text), reply) for kind, text, reply, _stamp in got["turns"][-SEEN_AGAIN:]]
-        for part in split_message(AGAIN % (session_id[:8], sessions.recap_text(pairs))):
+        for part in split_message(alt_text.t("history.again", session=session_id[:8],
+                                                         recap=sessions.recap_text(pairs))):
             await deliver.deliver(ch, part, silent=True, intent="status")
         return True
     mark(st, session_id)
@@ -160,7 +158,7 @@ async def far_sessions(host, cwd, ref=""):
     try:
         got = json.loads(out)
     except ValueError:
-        return None, "那台回來的內容讀不出來"
+        return None, alt_text.t("history.unreadable")
     if ref:
-        return (got, None) if got is None or a_session(got) else (None, "那台回來的內容讀不出來")
-    return (got, None) if isinstance(got, list) and all(a_session(s) for s in got) else (None, "那台回來的內容讀不出來")
+        return (got, None) if got is None or a_session(got) else (None, alt_text.t("history.unreadable"))
+    return (got, None) if isinstance(got, list) and all(a_session(s) for s in got) else (None, alt_text.t("history.unreadable"))

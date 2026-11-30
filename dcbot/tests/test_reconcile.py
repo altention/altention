@@ -914,6 +914,28 @@ class Remote(Base):
         self.assertEqual([p["session"] for p in got[self.botsock]["panes"]], ["dc-b-0002"])
 
 
+    def test_the_bot_server_dcremote_leaves_out_is_not_known_never_gone(self):
+        """The standby after the takeover of 11-20: the panes of the old bot machine's own bot server (left out by its
+        dcremote: tmuxio.configure(skip=...)) were said gone, 19 channels whose panes were all there. Its look now
+        says that server is not looked at; the channels there are not known. The answer is the real script's."""
+        old = os.path.join(self.folder, "dcbot")  # (envfile.BOT_SERVER: the name without a settings file)
+        self.server(old, "dc-x-0005")
+        pane, pid = self.pane_of(old, "dc-x-0005")
+        env = dict(os.environ, TMUX_TMPDIR=self.base, DCBOT_ENV=os.path.join(self.base, "no-settings"))
+        r = subprocess.run([sys.executable, os.path.join(HERE, "tools", "dcremote"), "look"], env=env,
+                           stdout=subprocess.PIPE, universal_newlines=True, timeout=30)
+        got = json.loads(r.stdout)
+        self.assertIn("error", got[old], "said, not left out")
+        self.assertNotIn("panes", got[old])
+        self.bot.channels_state = {"5": {"pane": {"host": "nv", "socket": old, "id": pane, "pid": pid},
+                                         "cwd": "/w", "where": {"seen": {"state": "here", "known": "here", "at": 1}}}}
+        self.bot.chans = {5: Chan(5, "e")}
+        with mock.patch.object(reconcile.remote, "dcremote", mock.AsyncMock(return_value=(0, r.stdout))):
+            self.look()
+        seen = self.seen("5")
+        self.assertEqual((seen["state"], seen["known"]), ("unknown", "here"))
+        self.assertEqual((self.bot.chans[5].sent, self.bot.audits), ([], []), "nothing said gone")
+
     def test_dcremote_routes_and_unbind_key_as_the_script(self):
         """C-201 2a: on a throwaway copy of the engine (its route table under the copy's dcbot/state)."""
         engine = os.path.dirname(HERE)

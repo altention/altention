@@ -66,11 +66,11 @@ class Forward(unittest.TestCase):
         marks.fixed(self)
         head = util.FORWARDED.format(mark="m0")
         self.assertEqual(util.forward_context("使用者（在 #st-0）", "line a\nline b", "2026-10-13 15:28:13", 5, "https://x/5"),
-                         head + "\n[2026-10-13 15:28:13] 使用者（在 #st-0） (id 5)\n連結：https://x/5\n"
-                                "<<<原文 m0 開始>>>\n> line a\n> line b\n<<<原文 m0 結束>>>\n")
-        self.assertEqual(util.forward_context(None, ""), head + "\n別的頻道的訊息\n<<<原文 m0 開始>>>\n> （沒有文字）\n<<<原文 m0 結束>>>\n")
-        long = util.forward_context("x", "字" * 7000, notes=["（貼圖：a）"])
-        self.assertIn("\n（原訊息共 7000 字，這裡是前 6000 字；全文用上面的連結看）\n（貼圖：a）\n", long)
+                         head + "\n[2026-10-13 15:28:13] 使用者（在 #st-0） (id 5)\nLink: https://x/5\n"
+                                "<<<quote m0 begin>>>\n> line a\n> line b\n<<<quote m0 end>>>\n")
+        self.assertEqual(util.forward_context(None, ""), head + "\na message from another channel\n<<<quote m0 begin>>>\n> (no text)\n<<<quote m0 end>>>\n")
+        long = util.forward_context("x", "字" * 7000, notes=["(sticker: a)"])
+        self.assertIn("\n(the original has 7000 characters; these are the first 6000; read it all through the link above)\n(sticker: a)\n", long)
         self.assertEqual(long.count("字" * 6000 + "…"), 1)
 
     def test_forward_then_comment_is_one_prompt(self):

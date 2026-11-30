@@ -1,0 +1,16 @@
+{
+ "rules.no_everyone": "{tool}：沒有送出：不能 @everyone 或 @here",
+ "rules.mention_shape": "{tool}：沒有送出：--mention 只能寫 owner、user:ID 或 role:ID",
+ "rules.owner_only": "{tool}：沒有送出：這個安裝只允許 @ 使用者本人（--mention owner）；要 @ 其他人或身分組，實例的 dcbot.json_mentions 要設成 \"any\"",
+ "rules.everyone_in_words": "{tool}：{result}：內容裡有 @everyone 或 @here（不會響，但看起來像在叫所有人），請拿掉",
+ "rules.custom_id_prefix": "{tool}：沒有送出：按鈕和選單的 custom_id 要以 user: 開頭（{ids} 不是；連結按鈕不用）",
+ "rules.not_in_ledger": "{tool}：沒有改：機器人的紀錄（ledger）裡沒有這則，只能改用 dcctl send／send-json 發的訊息",
+ "rules.is_card": "{tool}：沒有改：這則是機器人的卡片（提問、計畫、權限選單、更新或設定），按鈕和內容都由機器人管",
+ "rules.is_board": "{tool}：沒有改：這則是看板，看板要用 --board 更新",
+ "rules.not_tool_post": "{tool}：沒有改：這則不是用工具發的訊息（是機器人或 Claude 的回覆、通知或狀態）",
+ "rules.relay_card": "{tool}：沒有改：這則是「📨 來自」轉傳卡片，改了就沒有來源；請重新發一則",
+ "rules.not_yours": "{tool}：沒有改：這則是 {sender} 發的，只能改自己發的",
+ "rules.not_changed": "沒有改",
+ "rules.not_sent": "沒有送出",
+ "rules.the_bot": "機器人"
+}

@@ -1,0 +1,8 @@
+{
+ "startup_ask.dialog": "🔔 **Claude Code needs your decision before it starts**\n```\n{text}\nThis folder's CLAUDE.md refers to files outside the folder. Choose Yes and Claude reads those files into the conversation (not through the file-reading tool, so the secret guard cannot block them); choose Yes only if you trust those files. With No the conversation starts too, without reading them. Until you decide, this channel's Claude waits here.{note}",
+ "startup_ask.question": "🔔 Question before Claude Code starts: {note}",
+ "startup_ask.owner_only": "Only the owner can use this.",
+ "startup_ask.gone": "🔔 The question before Claude Code starts is no longer on the screen (answered in the terminal, or Claude has ended); nothing was sent.",
+ "startup_ask.chosen": "🔔 Question before Claude Code starts: {title}\n✅ Chose \"{option}\"",
+ "startup_ask.audit_chosen": "#{channel} question before Claude Code started \"{title}\": chose \"{option}\""
+}

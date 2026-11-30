@@ -1,0 +1,15 @@
+{
+ "home_pull.said": "home-pull：{text}",
+ "home_pull.unknown_args": "home-pull：不認得 {args}（只有 --quiet、--take-refused；-h 看說明），什麼都沒做",
+ "home_pull.not_repo": "home-pull：{repo} 不是 git repo",
+ "home_pull.mode_unreadable": "home-pull：讀不到引擎更新的模式（{problem}），照上次的 {mode}",
+ "home_pull.notify_mode": "core.update 是 notify：不自動更新引擎（有新的發佈版本時 doctor 會說；要現在更新到最新的發佈版本：home-pull --take-refused）",
+ "home_pull.fetch_failed": "fetch 失敗，沒有更新",
+ "home_pull.no_release": "還沒有任何發佈版本（tag vX.Y.Z），不用更新",
+ "home_pull.held_back_end": "沒有更新；要強制用 --take-refused",
+ "home_pull.links_error": "home-pull：改連結時出錯：{e}",
+ "home_pull.bot_restarts": "home-pull：機器人會自己重啟套用新版",
+ "home_pull.skill_links_error": "home-pull：補 skill 連結時出錯：{error}",
+ "home_pull.busy": "home-pull：{e}（別的同步或部署還在跑），這次先不更新",
+ "home_pull.updated_to": "已更新到 {head}"
+}

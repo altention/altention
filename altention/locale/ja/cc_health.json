@@ -1,0 +1,9 @@
+{
+ "cc_health.memory_free": "使用可能なメモリ{gb:.1f}GB",
+ "cc_health.killed_9": "シグナル9で終了しました（メモリ不足？）",
+ "cc_health.screen_says": "画面に「{words}」と表示されています",
+ "cc_health.disk_unreadable": "ディスクの空き容量を読めません（{error}）",
+ "cc_health.disk_low": "ディスクの空きが1GB未満です",
+ "cc_health.copy_differs": "コピーが元のファイルと一致しません",
+ "cc_health.copy_failed": "コピーに失敗しました（{error}）"
+}

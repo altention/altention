@@ -44,7 +44,18 @@ TAKEN_OUT = ("tool_input", "tool_response")  # too large to pass on: what is nee
 def clip(text):
     """Text cut to MAX_TEXT characters, saying so: a reply cut short without a word reads as if it were whole."""
     text = str(text or "")
-    return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "\n…（已截斷：原文 %d 字，只轉了前 %d 字；完整內容在對話紀錄裡）" % (len(text), MAX_TEXT)
+    return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "\n" + words().t("dchook.clipped", n=len(text), max_text=MAX_TEXT)
+
+
+def words():
+    """bot/wordscore.py (the locale tables in the installation's language, standard library only), imported only
+    when a word is needed: most calls of this hook say nothing and should not pay for it."""
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    from bot import wordscore
+    return wordscore
+
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -357,7 +368,7 @@ def install(remove=False, only_if_present=False):
         json.dump(s, f, indent=2, ensure_ascii=False)
         f.write("\n")
     os.replace(tmp, path)
-    print("%s dchook 的全域 hooks：%s" % ("已移除" if remove else "已安裝", path))
+    print(words().t("dchook.hooks_removed" if remove else "dchook.hooks_installed", path=path))
 ASK_WAIT = 12 * 3600 - 300  # a little less than the hook timeout the bot sets (tmux_bridge.ASK_SECS)
 ASK_LINE_SECS = 60  # how long a question's tool call may take to show in the conversation's file (C-167): Claude Code
 # calls the hook as soon as the question's block has streamed and writes the line only once the whole reply has (0.1 s

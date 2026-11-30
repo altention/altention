@@ -47,8 +47,33 @@ import tempfile
 import time
 
 import plancore
+from altention import text as alt_text
 
 MARK = "# altention:"
+WHY = "ALT-WHY"  # plugins.py apply --codes: "ALT-WHY <words>" for a reason it wrote nothing (or not all)
+CHANGE = "ALT-CHANGE"  # plugins.py apply --codes: "ALT-CHANGE <code> <item>" after each change line (C-117 2b)
+
+
+class Act(str):
+    """A change line as said, with what it is for a program: its code (add, remove, mark, retime, set, add-hook,
+    remove-hook, make-file) and its item (<plugin>/<name>, a setting, a plugin). None for lines that change nothing
+    the installer counts (kept, replaced, left as it was)."""
+
+    def __new__(cls, words, code=None, item=None):
+        made = str.__new__(cls, words)
+        made.code, made.item = code, item
+        return made
+
+
+def item_of(line):
+    """The item our marker at the end of `line` names (<plugin>/<name>, or the plugin alone), or "?"."""
+    m = plancore.NEW_MARK.search(line or "")
+    return ("%s/%s" % m.groups() if m.group(2) else m.group(1)) if m else "?"
+
+
+def codes(actions):
+    """The ALT-CHANGE lines for the actions that change something."""
+    return ["%s %s %s" % (CHANGE, a.code, a.item) for a in actions if getattr(a, "code", None)]
 BACKUP_KEEP = 20
 
 
@@ -95,7 +120,7 @@ class home_lock(object):
             except OSError:
                 if time.time() > until:
                     self.f.close()
-                    raise Refused("settings.json 的鎖 60 秒內拿不到（共用這個家目錄的別台正在 apply？），這次沒寫")
+                    raise Refused(alt_text.t("applycore.settings_lock"))
                 time.sleep(1)
 
     def __exit__(self, *exc):
@@ -126,12 +151,12 @@ class one_at_a_time(object):
             os.makedirs(state_root(), mode=0o700, exist_ok=True)
             self.f = open(os.path.join(state_root(), "apply.lock"), "w")
         except OSError as e:  # read-only, disk full: said, not a traceback
-            raise Refused("狀態資料夾 %s 寫不進去（%s），什麼都沒寫" % (state_root(), e))
+            raise Refused(alt_text.t("applycore.state_unwritable", folder=state_root(), e=e))
         try:
             fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             self.f.close()
-            raise Refused("另一個 apply 正在跑，這次沒做")
+            raise Refused(alt_text.t("applycore.another_apply"))
         clean_leftovers()
         return self
 
@@ -211,52 +236,52 @@ def new_crontab(lines, result, rows, allow_time=(), recorded=None):
         if status == "replaced":
             new = ("%s  %s%s" % (w["text"], MARK, plancore.marker(w))).encode("utf-8")
             out.append(new)
-            actions.append("換掉（%s/%s 的設定改了，同一項只留新的一行）\n     前：%s\n     後：%s" % (w["plugin"], w["name"], t, new.decode("utf-8")))
+            actions.append(alt_text.t("applycore.replaced", plugin=w["plugin"], name=w["name"], before=t, after=new.decode("utf-8")))
         elif status == "same":
             new = mark_line(raw, w["plugin"], plancore.marker(w))
             out.append(new)
             if new != raw:
-                actions.append("標記：%s/%s\n     前：%s\n     後：%s" % (w["plugin"], w["name"], t, new.decode("utf-8")))
+                actions.append(Act(alt_text.t("applycore.marked", plugin=w["plugin"], name=w["name"], before=t, after=new.decode("utf-8")),
+                                   "mark", "%s/%s" % (w["plugin"], w["name"])))
             else:
                 kept.append(raw)
         elif status == "turned off":  # plancore.compare: the instance turned this item off (C-37)
             removed += 1
-            actions.append("拿掉（實例設定關掉了 %s/%s）：%s" % (w["plugin"], w["name"], t.strip()))
+            actions.append(Act(alt_text.t("applycore.removed_off", plugin=w["plugin"], name=w["name"], line=t.strip()), "remove", "%s/%s" % (w["plugin"], w["name"])))
         elif status == "time differs":
             auto = auto_time(w, t, recorded)
             if auto or "%s/%s" % (w["plugin"], w["name"]) in allow_time:
                 new = mark_line(retime(raw, w["key"][0]), w["plugin"], plancore.marker(w))
                 out.append(new)
-                actions.append("改時間%s：%s/%s\n     前：%s\n     後：%s" % (
-                    "（實例設定改的）" if w.get("override") else "（實例的設定拿掉了，回到插件的時間）" if auto else "",
-                    w["plugin"], w["name"], t, new.decode("utf-8")))
+                actions.append(Act(alt_text.t("applycore.retimed", why=alt_text.t("applycore.retime_override") if w.get("override") else alt_text.t("applycore.retime_back") if auto else "", plugin=w["plugin"], name=w["name"], before=t, after=new.decode("utf-8")), "retime", "%s/%s" % (w["plugin"], w["name"])))
             else:
                 out.append(raw)
                 kept.append(raw)
-                actions.append("沒改（時間不同，要改請加 --allow-time %s/%s）" % (w["plugin"], w["name"]))
+                actions.append(alt_text.t("applycore.time_differs", plugin=w["plugin"], name=w["name"]))
         elif status == "gone":  # plancore.compare: would be replaced, but its old folder is gone and nobody named it
             out.append(raw)
             kept.append(raw)
-            actions.append("留著（像是引擎搬家前的行，但那個資料夾已經不在；確定是引擎的舊資料夾就加 --moved-from <資料夾> 再跑）：%s" % t.strip())
+            actions.append(alt_text.t("applycore.kept_moved", line=t.strip()))
         elif status == "moved":  # plancore.compare: a line of the engine's old folder, its plugin's new lines written here
             removed += 1
-            actions.append("拿掉（引擎搬家前的舊路徑，%s 的新行已經寫上）：%s" % (plancore.marked(t), t.strip()))
+            actions.append(Act(alt_text.t("applycore.removed_moved", item=plancore.marked(t), line=t.strip()), "remove", item_of(t)))
         elif status == "elsewhere":  # plancore.elsewhere: the item's own "on" plainly leaves this machine out
             removed += 1
-            actions.append("拿掉（%s/%s 不在這台跑）：%s" % (w["plugin"], w["name"], t.strip()))
+            actions.append(Act(alt_text.t("applycore.removed_elsewhere", plugin=w["plugin"], name=w["name"], line=t.strip()), "remove", "%s/%s" % (w["plugin"], w["name"])))
         else:  # extra: only a line with our new marker gets here
             name = plancore.marked(t)
             if name in off:
                 removed += 1
-                actions.append("拿掉（帶 %s 的標記，%s 在這台是 off）：%s" % (name, name, t.strip()))
+                actions.append(Act(alt_text.t("applycore.removed_marked_off", name=name, line=t.strip()), "remove", item_of(t)))
             else:
                 out.append(raw)
                 kept.append(raw)
-                actions.append("留著（帶我們的標記但沒有插件要，%s 不是明確 off）：%s" % (name, t.strip()))
+                actions.append(alt_text.t("applycore.kept_unwanted", name=name, line=t.strip()))
     for status, w, txt, note in result:
         if status == "missing" and w["kind"] == "cron":
             out.append(("%s  %s%s" % (w["text"], MARK, plancore.marker(w))).encode("utf-8"))
-            actions.append("加上：%s/%s\n     後：%s  %s%s" % (w["plugin"], w["name"], w["text"], MARK, plancore.marker(w)))
+            actions.append(Act(alt_text.t("applycore.added", plugin=w["plugin"], name=w["name"], text=w["text"], mark=MARK, marker=plancore.marker(w)),
+                               "add", "%s/%s" % (w["plugin"], w["name"])))
     return out, actions, removed, kept
 
 
@@ -291,11 +316,12 @@ def new_settings(settings, result):
                         h["timeout"] = timeout
                     else:
                         h.pop("timeout", None)
-                    actions.append("換掉 hook（引擎搬家前的舊路徑）：%s/%s\n     前：%s\n     後：%s" % (w["plugin"], w["name"], txt, w["text"]))
+                    actions.append(alt_text.t("applycore.hook_replaced", plugin=w["plugin"], name=w["name"], before=txt, after=w["text"]))
                 else:  # a second copy of the item at an old engine folder: it would run twice
                     added.append(("drop", event, matcher, txt))
                     g["hooks"].remove(h)
-                    actions.append("拿掉 hook（引擎搬家前的舊路徑，同一項已經有一個）：%s/%s：%s" % (w["plugin"], w["name"], txt))
+                    actions.append(Act(alt_text.t("applycore.hook_removed_moved", plugin=w["plugin"], name=w["name"], txt=txt),
+                                       "remove-hook", "%s/%s" % (w["plugin"], w["name"])))
                 break
             tidy(new)
         elif status == "missing" and w["kind"] == "hook":
@@ -306,7 +332,7 @@ def new_settings(settings, result):
             group = {"matcher": matcher, "hooks": [entry]} if matcher else {"hooks": [entry]}
             new.setdefault("hooks", {}).setdefault(event, []).append(group)
             added.append(w["text"])
-            actions.append("加上 hook：%s/%s" % (w["plugin"], w["name"]))
+            actions.append(Act(alt_text.t("applycore.hook_added", plugin=w["plugin"], name=w["name"]), "add-hook", "%s/%s" % (w["plugin"], w["name"])))
         elif status in ("hook twin", "hook off") and w is not None:  # C-61 E5: an external plugin's own hook
             event, matcher, _, timeout = w["key"]
             groups = new.get("hooks", {}).get(event, [])
@@ -323,14 +349,12 @@ def new_settings(settings, result):
                         del new["hooks"][event]
                         if not new["hooks"]:
                             del new["hooks"]
-                actions.append("拿掉 hook（%s）：%s/%s：%s" % (
-                    "同一個已經裝了，這是多的" if status == "hook twin" else "%s 在這台沒在跑（刻意關掉、放在別台或還是草稿）" % w["plugin"],
-                    w["plugin"], w["name"], txt))
+                actions.append(Act(alt_text.t("applycore.hook_removed", why=alt_text.t("applycore.hook_twin") if status == "hook twin" else alt_text.t("applycore.hook_plugin_off", plugin=w["plugin"]), plugin=w["plugin"], name=w["name"], txt=txt), "remove-hook", "%s/%s" % (w["plugin"], w["name"])))
                 break
         elif status == "gone" and w is not None and w["kind"] == "hook":
-            actions.append("留著（像是引擎搬家前的 hook，但那個資料夾已經不在；確定是引擎的舊資料夾就加 --moved-from <資料夾> 再跑）：%s" % txt)
+            actions.append(alt_text.t("applycore.hook_kept_moved", txt=txt))
         elif status == "unclaimed" and w is None and any(txt == h.get("command") for _, _, h in hook_list(settings)):
-            actions.append("留著（沒有插件要的 hook；hook 沒有標記，apply 不拿掉 hook）：%s" % txt)
+            actions.append(alt_text.t("applycore.hook_kept_unwanted", txt=txt))
     return new, actions, added
 
 
@@ -351,7 +375,7 @@ def raise_settings(settings, short):
     for name, key, least, now in short:
         new[key] = least
         raised.append(key)
-        actions.append("設定 %s：%s → %d（%s）" % (key, "沒有" if now is None else now, least, name))
+        actions.append(Act(alt_text.t("applycore.setting_raised", setting=key, now=alt_text.t("applycore.setting_none") if now is None else now, least=least, name=name), "set", key))
     return new, actions, raised
 
 
@@ -577,7 +601,7 @@ def make_backup(crontab_raw, settings_raw, stamp=None):
             except FileExistsError:
                 continue
         else:
-            raise Refused("備份資料夾的名字用完了")
+            raise Refused(alt_text.t("applycore.backup_names_used"))
         os.chmod(folder, 0o700)
         if crontab_raw == b"":  # no crontab (or an empty one): said so, restore gives back an empty one
             private_write(os.path.join(folder, "crontab.absent"), b"")
@@ -589,9 +613,9 @@ def make_backup(crontab_raw, settings_raw, stamp=None):
             private_write(path, data)
             with open(path, "rb") as f:
                 if f.read() != data:
-                    raise Refused("備份讀回來不一樣：%s" % path)
+                    raise Refused(alt_text.t("applycore.backup_differs", path=path))
     except OSError as e:
-        raise Refused("備份寫不進去（%s），什麼都沒寫" % e)
+        raise Refused(alt_text.t("applycore.backup_unwritable", e=e))
     prune()
     return folder
 
@@ -611,9 +635,9 @@ def install_crontab(raw, run=subprocess.run):
     try:
         r = run(["crontab", "-"], input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
         if r.returncode != 0:
-            raise Refused("crontab 寫不進去：%s" % ((r.stderr or b"").decode("utf-8", "replace").strip() or r.returncode))
+            raise Refused(alt_text.t("applycore.crontab_unwritable", said=(r.stderr or b"").decode("utf-8", "replace").strip() or r.returncode))
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise Refused("crontab 寫不進去：%s" % e)
+        raise Refused(alt_text.t("applycore.crontab_unwritable_error", e=e))
 
 
 def untouched(lines, kept):
@@ -627,19 +651,19 @@ def write_crontab(raw_before, after, removed, kept, backup, run=subprocess.run):
     first: a crontab changed since it was read is not written over. True if written."""
     before = plancore.raw_lines(raw_before)
     if not untouched(after, kept):
-        raise Refused("新的 crontab 動到了不打算改的行，沒寫")
+        raise Refused(alt_text.t("applycore.crontab_touches_others"))
     if len(before) - len(after) > removed:
-        raise Refused("新的 crontab 少了 %d 行，但只打算拿掉 %d 行，沒寫" % (len(before) - len(after), removed))
+        raise Refused(alt_text.t("applycore.crontab_loses_lines", lost=len(before) - len(after), removed=removed))
     if before == after:
         return False
     try:
         now = plancore.read_crontab_raw(run)
     except plancore.Unknown as e:
-        raise Refused("寫之前再讀 crontab 讀不到（%s），沒寫" % e)
+        raise Refused(alt_text.t("applycore.crontab_reread_failed", e=e))
     if now != raw_before:
-        raise Refused("crontab 在讀了之後被改過，這次沒寫，再跑一次")
+        raise Refused(alt_text.t("applycore.crontab_changed"))
     install_crontab(plancore.join_lines(after), run)
-    why = "內容跟要寫的不同"
+    why = alt_text.t("applycore.content_differs")
     try:
         again = plancore.raw_lines(plancore.read_crontab_raw(run))
     except plancore.Unknown as e:
@@ -648,14 +672,13 @@ def write_crontab(raw_before, after, removed, kept, backup, run=subprocess.run):
         try:
             install_crontab(raw_before, run)
         except Refused as e:
-            raise Refused("寫了但重讀不對（%s），**還原也失敗**（%s）：現在的 crontab 可能是寫壞的那份，請手動照備份還原："
-                          "crontab - < %s/crontab" % (why, e, backup))
+            raise Refused(alt_text.t("applycore.crontab_restore_failed", why=why, e=e, backup=backup))
         try:
             back = plancore.read_crontab_raw(run) == raw_before
         except plancore.Unknown:
             back = False
-        raise Refused("寫完重讀不對（%s），%s" % (why, "已用備份 %s 還原、重讀確認過" % backup if back else
-                                            "**還原後重讀還是不對**，請手動照備份還原：%s/crontab" % backup))
+        raise Refused(alt_text.t("applycore.crontab_reread_wrong", why=why, then=alt_text.t("applycore.crontab_restored", backup=backup) if back else
+                                            alt_text.t("applycore.crontab_still_wrong", backup=backup)))
     return True
 
 
@@ -688,7 +711,7 @@ def write_settings(raw_before, before, after, added, backup, raised=()):
             h = next((h for _, _, h in hook_list(s) if h.get("command") == new), None)
             if h is not None:
                 if h.get("timeout") != wanted or (wanted is None and "timeout" in h):
-                    raise Refused("換掉的 hook 的 timeout 不是那一項要的（%r，要 %r），沒寫" % (h.get("timeout"), wanted))
+                    raise Refused(alt_text.t("applycore.hook_timeout", timeout=h.get("timeout"), wanted=wanted))
                 h["command"] = old
                 if had:
                     h["timeout"] = timeout
@@ -722,7 +745,7 @@ def write_settings(raw_before, before, after, added, backup, raised=()):
             s.pop(k, None)
         return s
     if rest(after) != base(before) or len(hook_list(after)) != len(hook_list(before)) + len(adds) - len(drops) or not grew:
-        raise Refused("新的 settings.json 動到了不打算改的設定，沒寫")
+        raise Refused(alt_text.t("applycore.settings_touches_others"))
     if before == after:
         return False
     path = os.path.realpath(settings_path())  # a link stays a link
@@ -733,9 +756,9 @@ def write_settings(raw_before, before, after, added, backup, raised=()):
     except FileNotFoundError:
         now, mode = None, 0o600
     except OSError as e:
-        raise Refused("寫之前再讀 settings.json 讀不到（%s），沒寫" % e)
+        raise Refused(alt_text.t("applycore.settings_reread_failed", e=e))
     if now != raw_before:
-        raise Refused("settings.json 在讀了之後被改過（Claude Code 可能正在寫），這次沒寫，再跑一次")
+        raise Refused(alt_text.t("applycore.settings_changed"))
     data = (json.dumps(after, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -745,8 +768,8 @@ def write_settings(raw_before, before, after, added, backup, raised=()):
             os.remove(path + ".altention-tmp")
         except OSError:
             pass
-        raise Refused("settings.json 沒寫進去（%s），檔案沒動" % e)
-    why = "內容不同"
+        raise Refused(alt_text.t("applycore.settings_unwritten", e=e))
+    why = alt_text.t("applycore.contents_differ")
     try:
         with open(path, encoding="utf-8") as f:
             again = json.load(f)
@@ -763,11 +786,10 @@ def write_settings(raw_before, before, after, added, backup, raised=()):
             with open(path, "rb") as f:
                 back = f.read() == raw_before
     except OSError as e:
-        raise Refused("settings.json 寫了但重讀不對（%s），**還原也失敗**（%s）：現在的檔可能是寫壞的那份，備份在 %s/settings.json"
-                      % (why, e, backup))
+        raise Refused(alt_text.t("applycore.settings_restore_failed", why=why, e=e, backup=backup))
     if not back:
-        raise Refused("settings.json 寫了但重讀不對（%s），**還原後重讀還是不對**，備份在 %s/settings.json" % (why, backup))
-    raise Refused("settings.json 寫了但重讀不對（%s），已用備份 %s 還原、重讀確認過" % (why, backup))
+        raise Refused(alt_text.t("applycore.settings_still_wrong", why=why, backup=backup))
+    raise Refused(alt_text.t("applycore.settings_restored", why=why, backup=backup))
 
 
 def default_schedule_files(rows, settings):
@@ -813,17 +835,17 @@ def create_missing(files, machine, dry_run=False, defaults=()):
     try:
         noted = set(scheduler.read_state(machine)) | set(scheduler.read_state(machine, dry=True))
     except Exception as e:  # cannot tell whether it had notes: make nothing
-        return ["沒建任何排程檔：排程器的狀態讀不出來（%s）" % e]
+        return [alt_text.t("applycore.schedules_state_unreadable", e=e)]
     done = []
     for name, path in files:
         if os.path.lexists(path):
             continue
         real = os.path.realpath(path)
         if any(k.startswith(real + "#") for k in noted):
-            done.append("沒建：%s 的排程檔 %s 不見了，但排程器記得它的項目（被刪了？），請查" % (name, path))
+            done.append(alt_text.t("applycore.schedule_file_gone", name=name, path=path))
             continue
         if not os.path.isdir(os.path.dirname(path)) and path not in defaults:
-            done.append("沒建：%s 的排程檔 %s 所在的資料夾不存在（打錯了，或還沒掛上？）" % (name, path))
+            done.append(alt_text.t("applycore.schedule_folder_missing", name=name, path=path))
             continue
         if not dry_run:
             try:
@@ -836,9 +858,9 @@ def create_missing(files, machine, dry_run=False, defaults=()):
             except FileExistsError:
                 continue
             except OSError as e:
-                done.append("建不起來 %s 的排程檔 %s：%s" % (name, path, e))
+                done.append(alt_text.t("applycore.schedule_file_failed", name=name, path=path, e=e))
                 continue
-        done.append("建空的排程檔（%s）：%s" % (name, path))
+        done.append(Act(alt_text.t("applycore.schedule_file_made", name=name, path=path), "make-file", name))
     return done
 
 
@@ -848,7 +870,7 @@ def restore(stamp, engine, run=subprocess.run):
     removed if nothing else is left in it."""
     folder = os.path.join(backup_root(), stamp)
     if not os.path.isdir(folder):
-        raise Refused("沒有這個備份：%s" % stamp)
+        raise Refused(alt_text.t("applycore.no_backup", stamp=stamp))
     done = []
     path = os.path.join(folder, "crontab")
     if os.path.exists(path):
@@ -856,7 +878,7 @@ def restore(stamp, engine, run=subprocess.run):
             raw = f.read()
         install_crontab(raw, run)
         if plancore.read_crontab_raw(run) != raw:
-            raise Refused("crontab 還原後重讀不一樣")
+            raise Refused(alt_text.t("applycore.crontab_restore_differs"))
         done.append("crontab")
     if os.path.exists(os.path.join(folder, "settings.json.absent")):
         target = os.path.realpath(settings_path())
@@ -868,12 +890,12 @@ def restore(stamp, engine, run=subprocess.run):
             if not left:
                 os.remove(target)
                 if os.path.exists(target):
-                    raise Refused("settings.json 原本不存在，刪不掉")
-                done.append("settings.json（原本不存在，已刪掉）")
+                    raise Refused(alt_text.t("applycore.settings_undeletable"))
+                done.append(alt_text.t("applycore.settings_deleted"))
             else:
                 mode = stat.S_IMODE(os.stat(target).st_mode)
                 replace_keeping_mode(target, (json.dumps(left, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), mode)
-                done.append("settings.json（原本不存在；拿掉了 apply 加的 hook，其他留著）")
+                done.append(alt_text.t("applycore.settings_hooks_removed"))
     path = os.path.join(folder, "settings.json")
     if os.path.exists(path):
         target = os.path.realpath(settings_path())
@@ -886,6 +908,6 @@ def restore(stamp, engine, run=subprocess.run):
         replace_keeping_mode(target, data, mode)
         with open(target, "rb") as f:
             if f.read() != data:
-                raise Refused("settings.json 還原後重讀不一樣")
+                raise Refused(alt_text.t("applycore.settings_restore_differs"))
         done.append("settings.json")
     return done

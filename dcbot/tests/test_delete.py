@@ -275,6 +275,20 @@ class Delete(Base):
             got = self.post(channel="2", delete_messages=["675", "676"], why="w", from_channel="1", answer_wait=150)
         self.assertEqual((got["ok"], got["text"]), (True, "刪掉了：675、676"))
 
+    def test_a_board_kept_by_its_id_is_named_by_its_title(self):
+        """i18n 2b (manager): #audit names a board kept by its id by its title; its title goes with its last part."""
+        st2 = self.bot.channels_state["2"]
+        st2["boards"], st2["board_titles"] = {"week": [690, 691]}, {"week": "本週"}
+        for mid in (690, 691):
+            self.has(2, mid)
+        self.assertTrue(self.delete(2, 691)["ok"])
+        self.assertIn("691（看板「本週」的一部分", self.bot.audits[-1])
+        self.assertNotIn("week", self.bot.audits[-1])
+        self.assertEqual((st2["boards"], st2["board_titles"]), ({"week": [690]}, {"week": "本週"}))
+        self.assertTrue(self.delete(2, 690)["ok"])
+        self.assertIn("690（看板「本週」的一部分", self.bot.audits[-1])
+        self.assertEqual((st2["boards"], st2["board_titles"]), ({}, {}), "its title gone with it")
+
     def test_board_asking_notice_and_mention_let_go(self):
         st2 = self.bot.channels_state["2"]
         st2["boards"], st2["boards_v2"] = {"本週": [680, 681], "單則": [682]}, {"本週": [True, False], "單則": [True]}
@@ -310,7 +324,7 @@ class DeletedCard(Base):
         self.asker = ask.Asker(self.bot.audit)
         self.done = []
 
-        async def on_done(ch, ask_id, how):
+        async def on_done(ch, ask_id, how, by=None):
             self.done.append((ch.id, ask_id, how))
         self.asker.on_done = on_done
         self.bot.tmux.asks = self.asker
@@ -349,8 +363,8 @@ class DeletedCard(Base):
             reason = json.load(f)["reason"]
         self.assertIn("card of this question was deleted by #st-1 的 Claude (reason: 卡片貼錯了)", reason)
         self.assertIn("The user did not ignore it", reason)
-        self.assertEqual(self.done, [(2, "ab12", "已取消（卡片被刪了）")])
-        self.assertEqual(self.edits, [(691, ask.answered_text(qs[1], ask.CARD_DELETED_HERE, "⌛"))], "the other card says so")
+        self.assertEqual(self.done, [(2, "ab12", "card_deleted")])
+        self.assertEqual(self.edits, [(691, ask.answered_text(qs[1], ask.card_deleted_here(), "⌛"))], "the other card says so")
         self.assertIn("這張卡片被刪了", self.edits[0][1])
         self.assertIn("690（提問或計畫的卡片（ab12），提問已取消", self.bot.audits[-1])
 

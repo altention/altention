@@ -518,7 +518,7 @@ class Wired(unittest.TestCase):
         st = {"tmux": "dc-a-7", "session_id": "s1", "cwd": "/w", "where": {"place": {}}}
         b, followed = self.updated(st)
         self.assertEqual(followed, [("b", "a")])
-        self.assertIn("已從 #a 改名為 #b", st["note_next"], "its Claude told as before")
+        self.assertIn("renamed from #a to #b", st["note_next"], "its Claude told as before")
 
     def test_the_bots_own_rename_is_not_followed_again(self):
         st = {"tmux": "dc-a-7", "session_id": "s1", "cwd": "/w", "where": {"place": {}}}

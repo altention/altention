@@ -1,0 +1,5 @@
+{
+ "pinimport.imported": "[ledger] 以前にピン留めされた dcctl のメッセージを取り込みました：{n:d}件{by_channel}（今後 dcctl edit は ledger で判断します）",
+ "pinimport.by_channel": "（{channels}）",
+ "pinimport.channel_count": "<#{channel}> {n:d}件"
+}

@@ -1,0 +1,5 @@
+{
+ "claude_bridge.timed_out": "took over {turn_timeout:d} seconds: stopped",
+ "claude_bridge.stopped": "stopped",
+ "claude_bridge.no_reply": "Claude did not reply (rc={returncode})"
+}

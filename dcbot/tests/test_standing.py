@@ -519,7 +519,7 @@ class Callers(unittest.TestCase):
         import inspect
         from bot import archive
         for function in (tmux_bridge.TmuxBridge.ensure_home, tmux_bridge.TmuxBridge.wait_ready, tmux_bridge.TmuxBridge.look_again,
-                         tmux_bridge.TmuxBridge.watch_busy, archive.Archive.back):
+                         tmux_bridge.TmuxBridge.watch_busy, archive.Archive.back_check):  # (back(): C-164 stage 0 split)
             source = inspect.getsource(function)
             self.assertIn("standing(", source, function.__name__)
             self.assertNotIn("alive()", source, function.__name__)

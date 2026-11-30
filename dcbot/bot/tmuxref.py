@@ -19,6 +19,8 @@ import re
 import subprocess
 import urllib.parse
 
+from . import wordscore
+
 SCHEME = "tmux://"
 LINES, LINES_MAX = 50, 2000  # read(): rows of history by default, and at most
 TIMEOUT = 10
@@ -60,24 +62,24 @@ def parse(text):
     """{"machine", "socket" (None: the default server; a name; an absolute path), "session", "window", "pane",
     "pane_id" (None when not written)}; BadId when it is not one."""
     if not isinstance(text, str) or not text.startswith(SCHEME):
-        raise BadId("不是 tmux:// 開頭的識別碼：%s" % text)
+        raise BadId(wordscore.t("tmuxref.bad_scheme", text=text))
     rest, _, pane_id = text[len(SCHEME):].partition("#")
     if pane_id and not PANE_ID.fullmatch(pane_id):
-        raise BadId("# 後面要是窗格編號（像 %%12）：%s" % pane_id)
+        raise BadId(wordscore.t("tmuxref.bad_pane_id", pane_id=pane_id))
     parts = rest.split("/")
     if len(parts) == 2:
         machine, sock, place = parts[0], None, parts[1]
     elif len(parts) == 3:
         machine, sock, place = parts
     else:
-        raise BadId("識別碼要是 tmux://機器[/socket]/session:window.pane：%s" % text)
+        raise BadId(wordscore.t("tmuxref.bad_shape", text=text))
     session, colon, wp = place.rpartition(":")
     window, dot, pane = wp.partition(".")
     if not (machine and colon and dot and session and window.isdigit() and pane.isdigit()):
-        raise BadId("位置要寫成 session:window.pane（window 和 pane 是數字）：%s" % text)
+        raise BadId(wordscore.t("tmuxref.bad_place", text=text))
     sock = urllib.parse.unquote(sock) if sock else None
     if sock is not None and not sock.startswith("/") and "/" in sock:
-        raise BadId("socket 名字裡不能有 /：%s" % sock)
+        raise BadId(wordscore.t("tmuxref.bad_socket", socket=sock))
     return {"machine": urllib.parse.unquote(machine), "socket": sock, "session": urllib.parse.unquote(session),
             "window": window, "pane": pane, "pane_id": pane_id or None}
 
@@ -97,7 +99,7 @@ def tmux(path, *args):
         r = subprocess.run(["tmux", "-S", path] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True, timeout=TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
-        return 124, "", "tmux 沒有回應"
+        return 124, "", wordscore.t("tmuxref.no_answer")
     except OSError as e:
         return 127, "", str(e)
     return r.returncode, r.stdout, r.stderr.strip()
@@ -248,13 +250,13 @@ def read(ref, lines=LINES, folder=None):
     lines = max(1, min(int(lines), LINES_MAX))
     path, now = at(ref, folder)
     if now is None:
-        return {"error": "那個位置沒有窗格（%s:%s.%s）" % (ref["session"], ref["window"], ref["pane"]), "code": 3}
+        return {"error": wordscore.t("tmuxref.no_pane", session=ref["session"], window=ref["window"], pane=ref["pane"]), "code": 3}
     if ref.get("pane_id") and ref["pane_id"] != now:
-        return {"error": "那個位置現在是窗格 %s，不是 %s（視窗被重排或 tmux 重開過）：請重新 list" % (now, ref["pane_id"]),
+        return {"error": wordscore.t("tmuxref.other_pane", now=now, pane_id=ref["pane_id"]),
                 "code": 3, "now": now}
     code, text, err = tmux(path, "capture-pane", "-p", "-J", "-S", "-%d" % lines, "-t", now)
     if code != 0:
-        return {"error": "讀不到：%s" % (err or "tmux 結束碼 %s" % code), "code": 3}
+        return {"error": wordscore.t("tmuxref.cannot_read", why=err or wordscore.t("tmuxref.exit_code", code=code)), "code": 3}
     # -S -N is N rows of history above the screen and all the screen: the last `lines` that hold something are kept
     rows = text.rstrip("\n").split("\n")
     while rows and not rows[-1].strip():

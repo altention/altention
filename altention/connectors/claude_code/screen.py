@@ -169,7 +169,7 @@ def btw_answer(view, width=120):
         else:
             out.append(row)
         raw_prev = raw
-    return "\n".join(out).strip() or "（沒有內容）"
+    return "\n".join(out).strip() or "（沒有內容）"  # i18n: keep (connectors import only the standard library: dcremote runs them alone)
 
 
 BTW_MAX = 550  # characters after "/btw ": Claude Code takes a line of about 780 or more typed at once for a

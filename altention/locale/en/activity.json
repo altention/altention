@@ -1,0 +1,14 @@
+{
+ "activity.file_label": "{label}: {name}",
+ "activity.open_button": "Open {title}",
+ "activity.page_shape": "--activity must be written as <plugin>/<page>",
+ "activity.unreadable_not_posted": "Cannot read the plugins' settings; not posted",
+ "activity.no_page": "No plugin that is on, {plugin}, declares the Activity page {page}",
+ "activity.expired": "This button no longer works. Ask Claude to post it again.",
+ "activity.unreadable_now": "Cannot read the plugins' settings right now, so nothing opened. Press it again in a moment.",
+ "activity.page_gone": "This page is no longer there (the plugin was turned off, or no longer has this page).",
+ "activity.owner_only": "Only the owner can open this page.",
+ "activity.not_here": "This page cannot be opened here.",
+ "activity.intent_failed": "Could not write which page to open ({error}); nothing opened.",
+ "activity.not_set_up": "Activity is not set up yet, so it cannot open: go to #setup and tell Claude \"finish installing {plugin}\"."
+}

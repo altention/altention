@@ -1,0 +1,15 @@
+{
+ "home_pull.said": "home-pull: {text}",
+ "home_pull.unknown_args": "home-pull: unknown {args} (only --quiet, --take-refused; -h for help); nothing was done",
+ "home_pull.not_repo": "home-pull: {repo} is not a git repo",
+ "home_pull.mode_unreadable": "home-pull: cannot read how the engine is updated ({problem}); going on with the last one, {mode}",
+ "home_pull.notify_mode": "core.update is notify: the engine is not updated by itself (doctor says when there is a new release; to update to the newest release now: home-pull --take-refused)",
+ "home_pull.fetch_failed": "fetch failed; not updated",
+ "home_pull.no_release": "There is no release yet (tag vX.Y.Z); nothing to update",
+ "home_pull.held_back_end": "not updated; to force it, use --take-refused",
+ "home_pull.links_error": "home-pull: changing the links failed: {e}",
+ "home_pull.bot_restarts": "home-pull: the bot will restart by itself to use the new version",
+ "home_pull.skill_links_error": "home-pull: adding the skill links failed: {error}",
+ "home_pull.busy": "home-pull: {e} (another sync or deploy is still running); not updating this time",
+ "home_pull.updated_to": "Updated to {head}"
+}

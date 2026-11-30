@@ -31,7 +31,7 @@ SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 FULL = {  # one channel with every kind of field, as the bot keeps them
     "cwd": "/w/proj", "cwd_from": "proj", "configured": True, "mode": "tmux", "permission": "auto",
     "talk_limit": 3, "talk_free": [7], "agent_answers": False, "home": {"socket": "s", "window": "w", "session": "x"},
-    "session_id": SID, "boards": {"b": [1]}, "boards_v2": {"design": [True]}, "system": "audit",
+    "session_id": SID, "boards": {"b": [1]}, "boards_v2": {"design": [True]}, "board_titles": {"b": "本週"}, "system": "audit",
     "history": [SID, "not an id: the title of a talk", SID2], "shown": [SID2, "words"],
     "files": {"root": "/w", "host": "lap", "browser": 99},
     "archived": {"pane": {"socket": "s", "id": "%1", "pid": "2"}, "pane_session": "p", "home": None, "tmux": "t",
@@ -59,6 +59,7 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(got["files"], {"root": "/w", "host": "lap"})
         self.assertEqual(got["archived"], {"session_id": SID, "cwd": "/w", "kind": "conversation", "at": 5.0,
                                            "from": {"id": 3, "name": "proj"}})
+        self.assertEqual(got["board_titles"], {"b": "本週"}, "a board's title kept with it (i18n 2b)")
         self.assertIs(got["agent_answers"], False, "a False setting kept")
         for key in backup.DROP:
             self.assertNotIn(key, got)
@@ -116,6 +117,38 @@ class FromBotSave(unittest.TestCase):
         self.assertEqual(set(snap["2"]["where"]), {"follow"}, "where: follow only")
         self.assertEqual(snap["2"]["kind"], "conversation")
         self.assertNotIn("tmux", snap["2"])
+
+
+    def test_boards_by_their_id_go_through_save_backup_and_restore(self):
+        """i18n 2b (manager): a board posts.adopt() moved to its id is backed up and put back under the id; a backup of
+        before (by title) put back is moved by the next post as ever."""
+        from bot import posts
+        st = {"cwd": "/w", "boards": {"本週": [101], "other": [7]}, "boards_v2": {"本週": [False]}, "board_fails": {"本週": 2}}
+        self.assertTrue(posts.adopt(st, "week", "本週"))
+        st["board_titles"] = {"week": "本週"}  # (as posts.board() notes it)
+        written = {}
+        bot = mock.Mock(channels_state={"4": st})
+        bot.where_context = lambda: ("lap", "/tmp/sock")
+        bot.channel_name_of = lambda cid: "chan-%s" % cid
+        with mock.patch.object(main, "save_later", lambda path, data: written.update(json.loads(json.dumps(data)))):
+            main.Bot.save(bot)
+        snap, unknown = backup.snapshot(written)
+        self.assertEqual((snap["4"]["boards"], snap["4"]["boards_v2"], snap["4"]["board_titles"], unknown),
+                         ({"week": [101], "other": [7]}, {"week": [False]}, {"week": "本週"}, []))
+        state = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, state, True)
+        for kept, want in ((snap["4"], {"week": [101], "other": [7]}),  # backed up by id
+                           ({"cwd": "/w", "boards": {"本週": [101]}}, {"week": [101]})):  # a backup of before
+            src = os.path.join(state, "backup.json")
+            with open(src, "w") as f:
+                json.dump({"v": 1, "channels": {"4": kept}, "unclassified": []}, f)
+            for leftover in glob.glob(os.path.join(state, "channels.json*")):
+                os.remove(leftover)
+            backup.restore(src, state)
+            with open(os.path.join(state, "channels.json")) as f:
+                back = json.load(f)["4"]
+            posts.adopt(back, "week", "本週")
+            self.assertEqual(back["boards"], want)
 
 
 class Holds(unittest.TestCase):

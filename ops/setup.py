@@ -21,13 +21,14 @@
                                               waited for it starts), then whichever of dashboard, guide and secretary
                                               is not there yet, and last the bot asked to open #chat. Run again after
                                               a step failed: what is done is not done twice
-  python3 ops/setup.py reconcile [--dry-run] [--json] [--if-changed]
+  python3 ops/setup.py reconcile [--dry-run] [--json] [--if-changed] [--codes]
                                               what this version declares (plugin.json's channels and asks) next to
                                               the instance and the server: filled in when it needs nobody (#update,
                                               #guide, #audit and #guide moved to the system category, #setup's
                                               folder, #dashboard: C-181), asked in #setup when it would add a channel
                                               to the main area or spend the subscription; --dry-run only says it,
-                                              --if-changed does nothing when the engine is the one last compared
+                                              --if-changed does nothing when the engine is the one last compared;
+                                              --codes: also "ALT-RECONCILE <fill|ask|note>" for each (update_go)
   python3 ops/setup.py board-gone ID          the bot, when a channel is deleted: a board channel made again (at most
                                               once an hour), said in #audit; any other channel, nothing
   python3 ops/setup.py tutorial               #tutorial opened, its Claude asked to start the tour at step 1
@@ -100,7 +101,7 @@ import plugins  # noqa: E402
 
 SECRETARY = plugins.SECRETARY
 REMOTE_NAMES = ("instance", "logs", "progress", "planner")
-BOARDS = ("頻道", "機器和機器人", "需要注意的事", "在等你的事")  # status/boards.py's four, in their order
+BOARDS = ("channels", "machines", "attention", "waiting")  # status/boards.py's four by id (its ORDER), in their order
 WAIT = 60       # seconds a channel the bot opens may take to be there
 BOARD_ROUNDS = 10
 
@@ -137,7 +138,10 @@ def script(argv, timeout=1800):
             os.killpg(p.pid, signal.SIGKILL)
         except OSError:
             pass
-        p.communicate()
+        try:
+            p.communicate(timeout=10)  # (its pipes held by something outside the group: not waited on for ever)
+        except subprocess.TimeoutExpired:
+            pass
         raise
     return subprocess.CompletedProcess(argv, p.returncode, out)
 
@@ -151,7 +155,7 @@ def sleep(seconds):
 def settings_path():
     inst = config.instance_dir()
     if not inst:
-        raise Failed("這台還沒有實例：先在終端機跑 ./install.sh")
+        raise Failed(text.t("setup.no_instance"))
     return os.path.join(inst, "plugins.json")
 
 
@@ -159,7 +163,7 @@ def read_settings():
     with open(settings_path(), encoding="utf-8") as f:
         d = json.load(f)
     if not isinstance(d, dict):
-        raise Failed("實例的 plugins.json 不是一個物件")
+        raise Failed(text.t("setup.plugins_not_object"))
     return d
 
 
@@ -180,7 +184,7 @@ def node(d, dotted, make=True):
         if not isinstance(d, dict):
             if d is None and not make:
                 return None
-            raise Failed("plugins.json 的 %s 不是物件，沒有寫" % dotted)
+            raise Failed(text.t("setup.dotted_not_object", dotted=dotted))
     return d
 
 
@@ -215,7 +219,7 @@ def commit(message):
     r = subprocess.run(git[:1] + who + git[1:] + ["commit", "-q", "-m", message], stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, universal_newlines=True)
     if r.returncode != 0:
-        raise Failed("實例 commit 失敗：%s" % r.stdout.strip()[:200])
+        raise Failed(text.t("setup.commit_failed", v1=r.stdout.strip()[:200]))
 
 
 # --- which questions, in which order ------------------------------------------------------------------------------
@@ -242,7 +246,10 @@ def flow(answered, found=None):
     unpacked = not os.path.exists(os.path.join(ENGINE, ".git"))
     first = plugins.setup_questions(found, instance.system_timezone(None), unpacked)
     asked = []
-    if not answered or "install" in answered:  # asked first, and only before anything else was answered (C-57 S2)
+    first_ones = not set(answered) - {"core.language", "install"}  # (only these answered so far, or nothing)
+    if (first_ones and answered.get("install") != "restore") or "core.language" in answered:  # the language first
+        asked.append(plugins.language_question())  # (v0.8.0 C-117 4e), only before anything else; a restore brings its own
+    if first_ones or "install" in answered:  # then new or restored, only before anything else was answered (C-57 S2)
         asked.append(plugins.install_question())
         if answered.get("install") == "restore":  # the rest comes back with the instance: nothing else is asked
             return asked
@@ -342,7 +349,7 @@ def question_for(key, found=None, answered=None):
     q = next((q for q in plugins.setup_questions(found, instance.system_timezone(None), False) if q["key"] == key), None)
     written = (setup_state() or {}).get("permission_written")
     if q and key == PERMISSION_KEY and written and config.setting(PERMISSION_KEY) == written:  # still the mode written
-        q = dict(q, question=WRITTEN_SAY + "\n\n" + q["question"])
+        q = dict(q, question=text.t("setup.permission_written_say") + "\n\n" + q["question"])
     return q
 
 
@@ -406,28 +413,27 @@ def status(as_json, out=None):
         return 0
     if report["update_unfinished"]:
         u = report["update_unfinished"]
-        out.write("上次更新到 %s 沒做完：%s還沒做：%s\n" % (u["version"], "引擎已經換到新版；" if u["moved"] else "",
-                                                       "、".join(u["left"])))
+        out.write(text.t("setup.update_unfinished", version=u["version"], v1=text.t("setup.engine_already_moved") if u["moved"] else "", v2=text.items(u["left"])))
     if report["setup"] == "none":
-        out.write("這個實例沒有 setup 這一項：當成已經設定完（C-48 以前的安裝，或從備份還原的），不用再問\n")
+        out.write(text.t("setup.status_no_setup"))
         return 0
     if report["setup"] == "restored":
-        out.write("從備份還原了。%s\n" % ("下一題：machine（接替哪台）" if report["left"] else
-                                         "接著 python3 ops/setup.py done" if not report["done"] else
-                                         "設定做完了%s" % ("" if report["tour"] else "；還沒問導覽")))
+        out.write(text.t("setup.status_restored", v1=text.t("setup.restored_next_machine") if report["left"] else
+                                         text.t("setup.restored_next_done") if not report["done"] else
+                                         text.t("setup.restored_done", v1="" if report["tour"] else text.t("setup.tour_not_asked"))))
         return 0
     for k, v in report["answered"].items():
-        out.write("答了 %s：%s\n" % (k, json.dumps(v, ensure_ascii=False)))
+        out.write(text.t("setup.status_answered", k=k, v1=json.dumps(v, ensure_ascii=False)))
     if report.get("restore") and not report["left"]:
-        out.write("選了從備份還原：接著 login-check、repos，再 restore <實例備份的網址>\n")
+        out.write(text.t("setup.status_chose_restore"))
     elif report["left"]:
-        out.write("還沒答：%s\n下一題：%s（python3 ops/setup.py questions 印出題目）\n" % ("、".join(report["left"]), report["next"]))
+        out.write(text.t("setup.status_left", v1=text.items(report["left"]), next=report["next"]))
     elif report["backups_missing"]:
-        out.write("題目都答了；選了備份但還沒接上：%s（python3 ops/setup.py backup-set …）\n" % "、".join(report["backups_missing"]))
+        out.write(text.t("setup.status_backups_missing", v1=text.items(report["backups_missing"])))
     elif not report["done"] or report["asking"]:
-        out.write("題目都答了：接著 python3 ops/setup.py done\n")
+        out.write(text.t("setup.status_all_answered"))
     else:
-        out.write("設定做完了%s\n" % ("" if report["tour"] else "；還沒問導覽（plugins.py 的 tour 那一題）"))
+        out.write(text.t("setup.status_done", v1="" if report["tour"] else text.t("setup.tour_not_asked_long")))
     return 0
 
 
@@ -447,7 +453,7 @@ def questions_cmd(as_json, out=None):
             left = []
         state = {}
     elif state is None:
-        out.write("[]\n" if as_json else "沒有要問的：這個實例已經設定完\n")
+        out.write("[]\n" if as_json else text.t("setup.questions_none"))
         return 0
     else:
         left, _ = pending(state)
@@ -459,7 +465,7 @@ def questions_cmd(as_json, out=None):
         out.write("\n")
     else:
         for q in left:
-            out.write("[%s] %s\n%s" % (q["key"], q["question"], "".join("  %s：%s\n" % (o["label"], o["description"])
+            out.write("[%s] %s\n%s" % (q["key"], q["question"], "".join(text.t("setup.question_option", label=o["label"], description=o["description"])
                                                                        for o in q["options"])))
     return 0
 
@@ -508,14 +514,14 @@ def parse_time(key, value):
         pass
     m = re.match(r"^\s*(?:([a-z]{3})\s+)?([01]?[0-9]|2[0-3]):([0-5][0-9])\s*$", value.lower())
     if not m or (m.group(1) and m.group(1) not in DAYS):
-        raise Refused("看不懂這個時間：%s（要 24 小時制的 HH:MM%s）" % (value, "，每週回顧前面加星期幾，例如 sun 21:00" if key.endswith("weekly") else ""))
+        raise Refused(text.t("setup.time_unreadable", value=value, v1=text.t("setup.time_weekly_hint") if key.endswith("weekly") else ""))
     at = "%02d:%s" % (int(m.group(2)), m.group(3))
     if key.endswith("weekly"):
         if not m.group(1):
-            raise Refused("每週回顧要寫星期幾，例如 sun 21:00")
+            raise Refused(text.t("setup.weekly_needs_day"))
         return {"at": at, "days": [m.group(1)]}
     if m.group(1):
-        raise Refused("每天的時間不用寫星期幾：%s" % value)
+        raise Refused(text.t("setup.daily_no_day", value=value))
     return {"at": at, "days": "daily"}
 
 
@@ -546,7 +552,7 @@ def needs_kept(d, answered, found, machine, said):
             if asked and need and not is_on(need, answered, found):
                 answered["plugin.%s" % need] = "keep"
                 turn(d, need, True, machine)
-                said.append("%s要靠%s才能運作，所以%s先留著；兩個都不要的話，回答關掉%s" % (title[name], title[need], title[need], title[name]))
+                said.append(text.t("setup.plugin_needs_other", v1=title[name], v2=title[need]))
 
 
 def answer(key, value, out=None):
@@ -556,62 +562,62 @@ def answer(key, value, out=None):
     if restore_mark():  # a restored instance may have a setup of its own (backed up after C-48): this comes first
         return answer_restored(key, value, out)
     if state is None:
-        raise Refused("這個實例沒有 setup 這一項（已經設定完）：要改設定照全域說明改，不經過這裡")
+        raise Refused(text.t("setup.answer_no_setup"))
     found = plugin.discover()[0]
     answered = dict(state.get("answered") or {})
     if key == "tour":
         if state.get("done") is not True:
-            raise Refused("導覽是設定做完之後才問的：先 python3 ops/setup.py done")
+            raise Refused(text.t("setup.tour_after_done"))
         q = plugins.tour_question()
     elif state.get("done") is True:  # after setup: only what the reconcile asks
         q = question_for(key, found, answered) if key in asked(state) else None
     else:
         q = next((q for q in flow(answered, found) if q["key"] == key), None)
     if q is None:
-        raise Refused("%s 現在不用問（照前面的答案，這一題不在題目裡）" % key)
+        raise Refused(text.t("setup.not_asked_now", v1=key))
     machine = config.this_machine()
-    said = []
+    said, told = [], []
     if key == "core.timezone":
         if not zone_ok(value):
-            raise Refused("沒有這個時區：%s（例如 Asia/Taipei、Europe/Berlin）" % value)
+            raise Refused(text.t("setup.no_such_timezone", value=value))
         put(d, key, value)
     elif key == "dcbot.default_permission":
         if value not in q["values"]:
-            raise Refused("權限只能是 %s" % "、".join(q["values"]))
+            raise Refused(text.t("setup.permission_values", v1=text.items(q["values"])))
         modes = claude_modes()
         if modes is not None and value not in modes:
-            raise Refused("這台的 Claude Code 沒有 %s 這個模式（太舊了）：先在終端機跑 claude update，或選別的" % value)
+            raise Refused(text.t("setup.mode_too_old", value=value))
         put(d, key, value)
     elif key == "dcbot.talk_limit":
         if not re.match(r"^\s*[0-9]+\s*$", value):  # any count, as /talklimit takes (0: no limit)
-            raise Refused("來回上限要是 0 以上的整數，例如 5；0 是不限")
+            raise Refused(text.t("setup.talk_limit_int"))
         value = int(value)
         put(d, key, value)
     elif key == "core.update":
         if value not in q["values"]:
-            raise Refused("引擎更新只能是 %s" % "、".join(q["values"]))
+            raise Refused(text.t("setup.update_values", v1=text.items(q["values"])))
         put(d, key, value)
     elif key == "plugins":
         if value not in q["values"]:
-            raise Refused("只能是 keep（全部保留）或 some（關掉一些）")
+            raise Refused(text.t("setup.keep_or_some"))
         for o in optional(found):
             if value == "keep":
                 turn(d, o["plugin"], True, machine)
                 answered.pop("plugin.%s" % o["plugin"], None)
     elif key.startswith("plugin."):
         if value not in ("keep", "off"):
-            raise Refused("只能是 keep（保留）或 off（關掉）")
+            raise Refused(text.t("setup.keep_or_off"))
         turn(d, key.split(".", 1)[1], value == "keep", machine)
     elif key == "plugins.%s" % SECRETARY:
         if value not in ("on", "off"):
-            raise Refused("只能是 on（開）或 off（不開）")
+            raise Refused(text.t("setup.on_or_off"))
         turn(d, SECRETARY, value == "on", machine)
     elif key.startswith("channel."):  # a plugin's own Claude channel: opened by done (open), or never asked again (no)
         if value not in q["values"]:
-            raise Refused("只能是 open（開）或 no（先不要）")
+            raise Refused(text.t("setup.open_or_no"))
     elif key == "planner.times":
         if value not in q["values"]:
-            raise Refused("只能是 suggested（用建議的）或 custom（自己選）")
+            raise Refused(text.t("setup.suggested_or_custom"))
         if value == "suggested":
             for b in plugins.briefing_questions():
                 put(d, b["key"], b["values"][0])
@@ -632,29 +638,29 @@ def answer(key, value, out=None):
             else:
                 m = re.match(r"^\s*([^=]+?)\s*=\s*([0-9]+)\s*$", value)
                 if not m or int(m.group(2)) < 1:
-                    raise Refused("方案是 Pro、Max、Ultra 或 none；別的方案寫成「名稱=幾個 Pro 的一週額度」，例如 Team=5")
+                    raise Refused(text.t("setup.plan_values"))
                 plan = [m.group(1), int(m.group(2))]
             put(d, "usage.plan", plan)
             put(d, "usage.subscription_limits", True)
             value = plan
     elif key == "progress.every":
         if value not in q["values"]:
-            raise Refused("進度頻率只能是 %s" % "、".join(q["values"]))
+            raise Refused(text.t("setup.progress_values", v1=text.items(q["values"])))
         put(d, "plugins.progress.schedules.run.when", {"every": value})
     elif key == "standby":
         if value not in q["values"]:
-            raise Refused("只能是 %s" % "、".join(q["values"]))
+            raise Refused(text.t("setup.only_values", v1=text.items(q["values"])))
         if value == "no":
             answered.pop("standby.mode", None)
     elif key == "healthchecks":
         if value not in q["values"]:
-            raise Refused("只能是 yes（要）或 no（不要）")
+            raise Refused(text.t("setup.yes_or_no_want"))
     elif key == "standby.mode":
         if value not in q["values"]:
-            raise Refused("只能是 auto（自動接手）或 notify（只通知）")
+            raise Refused(text.t("setup.auto_or_notify"))
     elif key == "backup":
         if value not in q["values"]:
-            raise Refused("只能是 now（現在設定）或 later（之後再說）")
+            raise Refused(text.t("setup.now_or_later"))
         if value == "later":
             for k in [k for k in answered if k == "backup.items" or plugins.plugin_backup_key(k)]:
                 answered.pop(k, None)
@@ -662,7 +668,7 @@ def answer(key, value, out=None):
         items = [x.strip() for x in value.split(",") if x.strip()]
         bad = [x for x in items if x not in q["values"]]
         if bad:
-            raise Refused("沒有這幾樣：%s（只能是 %s，用逗號分開）" % ("、".join(bad), "、".join(q["values"])))
+            raise Refused(text.t("setup.unknown_items", v1=text.items(bad), v2=text.items(q["values"])))
         value = items
         others = [x["key"] for x in flow(answered, found) if plugins.plugin_backup_key(x["key"]) and x["key"] != key]
         if not items and answered.get("backup.items") == [] and all(answered.get(k) == [] for k in others):
@@ -674,7 +680,7 @@ def answer(key, value, out=None):
         items = [x.strip() for x in value.split(",") if x.strip()]
         bad = [x for x in items if x not in q["values"]]
         if bad:
-            raise Refused("沒有這幾樣：%s（只能是 %s，用逗號分開）" % ("、".join(bad), "、".join(q["values"])))
+            raise Refused(text.t("setup.unknown_items", v1=text.items(bad), v2=text.items(q["values"])))
         if not items and any(plugins.plugin_backup_key(x["key"]) for x in flow(answered, found)):
             value = []  # none of these, perhaps the plugins' data (#code-review of 6e788f00): later only if none there
         elif not items:  # nothing ticked: later
@@ -689,16 +695,25 @@ def answer(key, value, out=None):
         name = key.split(".", 1)[1]
         kept = offers.record(d, name, value)
         said.append(text.t("offer.said_" + kept, plugin=name, most=offers.MAX_LATER))
+    elif key == "core.language":  # written as `altention language set` writes it (4a), not by write_settings alone
+        if value not in q["values"]:
+            raise Refused(text.t("setup.language_values", known=text.items(q["values"])))
+        from altention import language
+        lines = []
+        if language.set_language(value, say=lines.append, boards=False) != 0:  # (no boards before done makes them)
+            raise Failed(text.t("setup.language_failed", why=" ".join(lines)))
+        put(d, key, value)  # (d was read before: written back with the rest, as set)
+        told.extend(lines)
     elif key == "install":
         if value not in q["values"]:
-            raise Refused("只能是 new（新安裝）或 restore（從備份還原）")
+            raise Refused(text.t("setup.new_or_restore"))
         if value == "new" and answered.get("install") == "restore" and restore_mark() is None:
             pass  # changed their mind before restoring: a new installation after all
     elif key == "tour":
         if value not in q["values"]:
-            raise Refused("只能是 start、later 或 no")
+            raise Refused(text.t("setup.tour_values"))
         if value == "start":
-            raise Refused("要開始導覽，跑 python3 ops/setup.py tutorial（它會記下這一題）")
+            raise Refused(text.t("setup.tour_start_tutorial"))
     if key == "plugins.%s" % SECRETARY and value == "on" and config.setting("planner.channel") and \
             str(config.setting("planner.channel")) not in set(r[0] for r in discord_channels()):
         drop(d, "planner.channel")  # its channel is gone: opened again by done
@@ -710,37 +725,39 @@ def answer(key, value, out=None):
     if key in asked(state):
         state["ask"] = [k for k in asked(state) if k != key]
     if key == PERMISSION_KEY:
-        state.pop("permission_written", None)  # chosen now: #setup's question no longer begins with WRITTEN_SAY
+        state.pop("permission_written", None)  # chosen now: #setup's question no longer begins with that
     state.setdefault("done", False)
     write_settings(d)
     check_read_back(key, value)
     commit("setup: %s" % (key or "backup.items"))
     for s in said:
-        out.write("注意：%s\n" % s)
-    out.write("記下了 %s\n" % (key or "備份：之後再說（一樣都沒勾）"))
+        out.write(text.t("setup.note", s=s))
+    out.write(text.t("setup.recorded_answer", v1=key or text.t("setup.backup_later")))
+    for line in told:  # what set_language said (what changes now and what later)
+        out.write(line + "\n")
     return 0
 
 
 def check_read_back(key, value):
     """The answer read back the way the engine reads its settings; Failed when it does not come back as written."""
-    simple = ("core.timezone", "dcbot.default_permission", "dcbot.talk_limit", "core.update")
+    simple = ("core.timezone", "dcbot.default_permission", "dcbot.talk_limit", "core.update", "core.language")
     if key in simple or (key or "").startswith("planner.briefings."):
         got = config.setting(key)
         want = int(value) if key == "dcbot.talk_limit" else value
         if got != want:
-            raise Failed("寫進去的 %s 讀回來是 %r，不是 %r" % (key, got, want))
+            raise Failed(text.t("setup.readback_mismatch", v1=key, got=got, want=want))
     if (key or "").startswith("planner.briefings."):
         sys.path.insert(0, os.path.join(ENGINE, "planner"))
         import remind
         try:
             remind.briefing_times()
         except ValueError as e:
-            raise Refused("秘書的時間讀不懂：%s" % e)
+            raise Refused(text.t("setup.secretary_time_unreadable", e=e))
     if key == "progress.every":
-        r = script([sys.executable, os.path.join(HERE, "plugins.py"), "list"])
-        if "問題：" in r.stdout:
-            raise Failed("進度的排程寫進去之後 plugins.py list 說有問題：%s" % " ".join(
-                l for l in r.stdout.splitlines() if l.startswith("問題："))[:300])
+        r = script([sys.executable, os.path.join(HERE, "plugins.py"), "list", "--codes"])
+        said = [line[len("ALT-PROBLEM "):] for line in r.stdout.splitlines() if line.startswith("ALT-PROBLEM ")]
+        if said:  # its machine lines (C-117 2b), not the words 「問題：」 of one language
+            raise Failed(text.t("setup.progress_schedule_problem", v1=" ".join(said)[:300]))
 
 
 # --- channels and boards ------------------------------------------------------------------------------------------
@@ -750,7 +767,7 @@ def discord_channels(fresh=False):
     now, not dcctl's list of the last minute, which has no channel the bot made since."""
     r = dcctl("channels", *(["--fresh"] if fresh else []))
     if r.returncode != 0:
-        raise Failed("讀不到 Discord 的頻道（dcctl channels：%s）：機器人或伺服器連不上，等一下再跑" % r.stdout.strip()[-200:])
+        raise Failed(text.t("setup.channels_unreadable", v1=r.stdout.strip()[-200:]))
     rows = []
     for line in r.stdout.splitlines():
         parts = line.split(None, 2)
@@ -784,7 +801,7 @@ def wait_for(name):
         if ids:
             return ids[0]
         sleep(5)
-    raise Failed("等了 %d 秒還沒看到 #%s：看 #audit 機器人怎麼說（altention dc read audit 5），再跑一次" % (WAIT, name))
+    raise Failed(text.t("setup.channel_wait_timeout", wait=WAIT, name=name))
 
 
 def opening_path():
@@ -833,7 +850,7 @@ def open_claude(what, base, folder, topic, out, moved=None):
     set_opening(what, name)
     r = altention("dc", "post", name, "--new-claude", folder, topic)
     if r.returncode != 0:
-        raise Failed("開不了 #%s：%s" % (name, r.stdout.strip()[-200:]))
+        raise Failed(text.t("setup.channel_open_failed", name=name, v1=r.stdout.strip()[-200:]))
     return wait_for(name)
 
 
@@ -864,10 +881,10 @@ def channel_question(key, found):
         return None
     (name, title), c = got
     folder = plugin.channel_folder(name, c)[0]
-    return {"key": key, "values": ["open", "no"], "header": "插件頻道", "multiSelect": False,
-            "question": "插件 %s 有自己的 Claude 頻道 #%s（Claude 在 %s 工作）。現在開嗎？" % (title, c["name"], folder),
-            "options": [{"label": "開", "description": "馬上開好，頻道裡的 Claude 會在那個資料夾工作"},
-                        {"label": "先不要", "description": "之後不再問；想開時在 #setup 說「開 #%s」" % c["name"]}]}
+    return {"key": key, "values": ["open", "no"], "header": text.t("setup.plugin_channel_header"), "multiSelect": False,
+            "question": text.t("setup.plugin_channel_question", title=title, name=c["name"], folder=folder),
+            "options": [{"label": text.t("setup.plugin_channel_open"), "description": text.t("setup.plugin_channel_open_desc")},
+                        {"label": text.t("setup.plugin_channel_not_now"), "description": text.t("setup.plugin_channel_not_now_desc", name=c["name"])}]}
 
 
 def open_plugin_channel(who, c, out):
@@ -878,13 +895,13 @@ def open_plugin_channel(who, c, out):
     try:
         plugin.make_channel_folder(folder, base)
     except (plugin.PluginError, OSError) as e:
-        raise Failed("#%s 沒開：%s" % (c["name"], e))
+        raise Failed(text.t("setup.plugin_channel_not_opened", name=c["name"], e=e))
     what = channel_key(name, c["name"])
-    cid = open_claude(what, c["name"], folder, title, out, moved="已經有 #%s 了，開在 #%%s" % c["name"])
+    cid = open_claude(what, c["name"], folder, title, out, moved=text.t("setup.plugin_channel_moved", name=c["name"]))
     write_channel(c["setting"], cid)
     set_opening(what, None)
     commit("setup: %s" % what)
-    out.write("#%s 開在 <#%s>，Claude 在 %s 工作\n" % (c["name"], cid, folder))
+    out.write(text.t("setup.plugin_channel_opened", name=c["name"], cid=cid, folder=folder))
 
 
 def channel(name, out=None):
@@ -892,10 +909,10 @@ def channel(name, out=None):
     out = out or sys.stdout
     got = plugin_channel(channel=name)
     if got is None:
-        raise Refused("沒有插件要用 #%s 這個頻道（開著的插件 channels[] 裡 kind 是 claude 的）" % name.lstrip("#"))
+        raise Refused(text.t("setup.no_plugin_channel", v1=name.lstrip("#")))
     who, c = got
     if set_value(config.setting(c["setting"])):
-        out.write("#%s 已經開了（%s）\n" % (c["name"], c["setting"]))
+        out.write(text.t("setup.plugin_channel_already", name=c["name"], setting=c["setting"]))
         return 0
     open_plugin_channel(who, c, out)
     d = read_settings()
@@ -915,7 +932,7 @@ def write_channel(key, cid):
     put(d, key, cid)
     write_settings(d)
     if config.setting(key) != cid:
-        raise Failed("%s 讀回來不是 %s" % (key, cid))
+        raise Failed(text.t("setup.channel_readback", v1=key, cid=cid))
 
 
 BOARD_KEYS = (("usage.channel", "usage"), ("status.channel", "status"))  # usage first: see dashboard()
@@ -939,19 +956,19 @@ def dashboard(out=None, check_gone=False):
             commit("setup: board channels gone (%s), made again" % ", ".join(stale))
     keys = [k for k, p in BOARD_KEYS if rows.get(p) in ("on", "off") and not config.setting(k)]
     if not keys:
-        out.write("看板頻道已經設定了，或用量和狀態看板都關掉了\n")
+        out.write(text.t("setup.dashboard_done"))
         return 0
     ids = channel_ids("dashboard", fresh=True)  # fresh: a #dashboard deleted a moment ago is not taken
     if len(ids) > 1:
-        raise Refused("有 %d 個 #dashboard：問使用者用哪一個，把它的 ID 寫進 %s" % (len(ids), "、".join(keys)))
+        raise Refused(text.t("setup.dashboard_many", n=len(ids), v1=text.items(keys)))
     if not ids:
-        r = dcctl("ensure", "dashboard", "--topic", "系統狀態和用量看板")
+        r = dcctl("ensure", "dashboard", "--topic", text.t("setup.dashboard_topic"))
         if r.returncode != 0:
-            raise Failed("建不出 #dashboard：%s" % r.stdout.strip()[-200:])
+            raise Failed(text.t("setup.dashboard_create_failed", v1=r.stdout.strip()[-200:]))
         ids = [wait_for("dashboard")]
     for k in keys:  # usage first, then status: a board stays where it was first posted (the usage ones end up higher)
         write_channel(k, ids[0])
-        out.write("寫進 %s：%s\n" % (k, ids[0]))
+        out.write(text.t("setup.wrote_setting", k=k, v1=ids[0]))
     if "usage.channel" in keys:
         r = script([sys.executable, os.path.join(ENGINE, "usage", "collect.py")])
         if r.returncode != 0:  # by its exit status: its posts print 「已送出到 #…」 and its notes go to stderr (both
@@ -959,31 +976,33 @@ def dashboard(out=None, check_gone=False):
             d = read_settings()  # taken back: a run again writes it and posts the board (C-68: it waited for the hour)
             drop(d, "usage.channel")
             write_settings(d)
-            raise Failed("用量看板沒貼上：%s" % (r.stdout.strip()[-300:] or "結束碼 %d" % r.returncode))
-        out.write("用量看板貼了\n")
+            raise Failed(text.t("setup.usage_board_failed", v1=r.stdout.strip()[-300:] or text.t("setup.exit_code", returncode=r.returncode)))
+        out.write(text.t("setup.usage_board_posted"))
     if "status.channel" in keys:
         script([sys.executable, os.path.join(HERE, "doctor.py"), "--watch"])
         for _ in range(BOARD_ROUNDS):
             script([sys.executable, os.path.join(ENGINE, "status", "boards.py")])
             sleep(5)
             seen = altention("dc", "read", ids[0], "12").stdout
-            if all(("📌 **%s" % b) in seen or ("📌 %s" % b) in seen for b in BOARDS):
+            if all(("📌 **%s" % b) in seen or ("📌 %s" % b) in seen for b in board_titles()):
                 break
         else:
-            out.write("狀態看板還沒全部出來（每兩分鐘的排程會接著貼）\n")
+            out.write(text.t("setup.status_boards_partial"))
             commit("setup: dashboard")
             return 0
-        out.write("狀態看板貼了\n")
+        out.write(text.t("setup.status_boards_posted"))
     commit("setup: dashboard")
     return 0
 
 
+def board_titles():
+    """The four boards' titles as status/boards.py posts them: by id, from the status plugin's own words in the
+    installation's language (3h: no title of one language written here)."""
+    words = text.for_plugin("status", os.path.join(ENGINE, "status"))
+    return [words.t("status.board_" + b) for b in BOARDS]
+
+
 REMADE_WITHIN = 3600  # a board channel deleted is made again at most once an hour (manager 2026-11-12: no chain)
-REMADE_SAY = "#%s 不見了，重新建好"
-UNSET_SAY = "#%s 還沒有，建好了"
-REMADE_FAILED = "#%s 不見了，重新建沒有成功：%s。不會自動再試；要建就在機器人那台的 ~/altention/engine 跑 python3 ops/setup.py dashboard"
-REMADE_WAIT = "#%s 又不見了：一小時內已經重建過一次，這次不重建；要建就在機器人那台的 ~/altention/engine 跑 python3 ops/setup.py dashboard"
-UNMADE_SAY = "#%s 還沒有，這次沒建成（%s），之後會再試"
 
 
 def remade_path():
@@ -997,43 +1016,43 @@ def board_gone(cid, out=None):
     out = out or sys.stdout
     keys = [k for k, _ in BOARD_KEYS if set_value(config.setting(k)) and str(config.setting(k)) == str(cid)]
     if not keys:
-        out.write("不是看板頻道：不用管\n")
+        out.write(text.t("setup.not_board_channel"))
         return 0
     name = "dashboard"
     last = config.read_json(remade_path())
     last = last if isinstance(last, dict) else {}
     now = time.time()
     if any(isinstance(last.get(k), (int, float)) and now - last[k] < REMADE_WITHIN for k in keys):
-        say_audit(REMADE_WAIT % name)
-        out.write(REMADE_WAIT % name + "\n")
+        say_audit(text.t("setup.board_remade_wait", name=name))
+        out.write(text.t("setup.board_remade_wait", name=name) + "\n")
         return 0
     last.update((k, now) for k in keys)  # before trying: a failure is not tried again within the hour either
     statefile.write_json(remade_path(), last)
     try:
         dashboard(out, check_gone=True)
     except (Failed, Refused) as e:
-        say_audit(REMADE_FAILED % (name, e))
+        say_audit(text.t("setup.board_remade_failed", name=name, e=e))
         raise
-    say_audit(REMADE_SAY % name)
+    say_audit(text.t("setup.board_remade", name=name))
     return 0
 
 
 def secretary(out=None):
     out = out or sys.stdout
     if config.setting("planner.channel"):
-        out.write("秘書頻道已經設定了（planner.channel）\n")
+        out.write(text.t("setup.secretary_done"))
         return 0
     r = script([sys.executable, os.path.join(ENGINE, "planner", "remind.py"), "--secretary"])
     lines = [l for l in r.stdout.splitlines() if l.strip()]
     if r.returncode != 0 or not lines or not os.path.isdir(lines[-1].strip()):
-        raise Failed("秘書的資料夾沒建好：%s" % r.stdout.strip()[-300:])
+        raise Failed(text.t("setup.secretary_folder_failed", v1=r.stdout.strip()[-300:]))
     folder = lines[-1].strip()
-    cid = open_claude("secretary", "secretary", folder, "秘書：早報、回顧和提醒", out, moved="已經有 #secretary 了，秘書開在 #%s")
+    cid = open_claude("secretary", "secretary", folder, text.t("setup.secretary_topic"), out, moved=text.t("setup.secretary_moved"))
     write_channel("planner.channel", cid)
     set_opening("secretary", None)
     commit("setup: secretary")
     check = script([sys.executable, os.path.join(ENGINE, "planner", "remind.py"), "--check"])
-    out.write("秘書開在 <#%s>\n%s" % (cid, check.stdout))  # as Claude says it: a mention shows the name
+    out.write(text.t("setup.secretary_opened", cid=cid, stdout=check.stdout))  # as Claude says it: a mention shows the name
     return 0
 
 
@@ -1042,7 +1061,7 @@ def guide(out=None):
     r = dcctl("guide", timeout=300)
     out.write(r.stdout)
     if r.returncode != 0:
-        raise Failed("#guide 沒弄好（見上面）：機器人或伺服器連不上的話，等一下再跑")
+        raise Failed(text.t("setup.guide_failed"))
     return 0
 
 
@@ -1052,11 +1071,11 @@ def tutorial(out=None):
     state = setup_state(d)
     mark = restore_mark()
     if mark is not None and mark.get("stage") != "done" or mark is None and state is not None and state.get("done") is not True:
-        raise Refused("設定還沒做完：先 python3 ops/setup.py done")
-    cid = open_claude("tutorial", "tutorial", config.instance_dir(), "導覽：一步步試機器人的主要功能", out)
-    r = altention("dc", "post", cid, "設定做完了。請用 tour skill 帶使用者導覽：從第 1 步開始，不用再問開場那一題。")
+        raise Refused(text.t("setup.setup_not_done"))
+    cid = open_claude("tutorial", "tutorial", config.instance_dir(), text.t("setup.tour_topic"), out)
+    r = altention("dc", "post", cid, text.t("setup.tour_first_message"))
     if r.returncode != 0:
-        raise Failed("導覽的第一句沒送出去：%s" % r.stdout.strip()[-200:])
+        raise Failed(text.t("setup.tour_first_failed", v1=r.stdout.strip()[-200:]))
     mark = restore_mark()
     if mark is not None:  # the restore's last question: its record goes
         os.remove(restore_mark_path())
@@ -1066,7 +1085,7 @@ def tutorial(out=None):
         write_settings(d)
         commit("setup: tour")
     set_opening("tutorial", None)
-    out.write("導覽開在 <#%s>\n" % cid)
+    out.write(text.t("setup.tour_opened", cid=cid))
     return 0
 
 
@@ -1076,26 +1095,25 @@ def backup_set(name, target, create, out=None):
     out = out or sys.stdout
     import remote
     if not remote.known(name):
-        raise Refused("只能是 %s，或 plugin:<插件>/<資料名>（插件的資料，C-61）" % "、".join(REMOTE_NAMES))
+        raise Refused(text.t("setup.backup_names", v1=text.items(REMOTE_NAMES)))
     if create:
         if not re.match(r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$", target):
-            raise Refused("--create 要寫成 帳號/repo 名稱，例如 alice/altention-%s" % re.sub(r"[^A-Za-z0-9_.-]+", "-", name))
+            raise Refused(text.t("setup.create_form", v1=re.sub(r"[^A-Za-z0-9_.-]+", "-", name)))
         if subprocess.run(["gh", "repo", "view", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-            raise Refused("%s 已經有了：沒有重建、沒有清空。要用它就把網址交給 backup-set（只有之前同一種的備份過得了檢查），"
-                          "不然換一個名字" % target)
+            raise Refused(text.t("setup.repo_exists", target=target))
         r = subprocess.run(["gh", "repo", "create", target, "--private", "--disable-issues", "--disable-wiki"],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=120)
         if r.returncode != 0:
-            raise Failed("gh 建不出 %s：%s" % (target, r.stdout.strip()[-200:]))
+            raise Failed(text.t("setup.repo_create_failed", target=target, v1=r.stdout.strip()[-200:]))
         subprocess.run(["gh", "auth", "setup-git"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
         url = "https://github.com/%s.git" % target
-        out.write("建了 private 的 %s\n" % target)
+        out.write(text.t("setup.repo_created", target=target))
     else:
         url = target
     r = script([sys.executable, os.path.join(HERE, "remote.py"), "set", name, url])
     out.write(r.stdout)
     if r.returncode != 0:
-        raise Refused("備份沒接上（見上面 ✗ 那行）")
+        raise Refused(text.t("setup.backup_not_connected"))
     commit("setup: backup %s" % name)
     return 0
 
@@ -1126,10 +1144,10 @@ def login_check(as_json, out=None):
         json.dump(report, out)
         out.write("\n")
     else:
-        out.write("gh：%s\n" % {"missing": "沒有裝", "out": "裝了，沒登入", "in": "已登入（帳號 %s）" % account}[report["gh"]])
-        out.write("ssh：%s\n" % ("GitHub 認得這台的 key" if ssh is True else
-                                 "這台還沒連過 GitHub：在自己的終端機跑一次 ssh -T git@github.com，看到 GitHub 的指紋回答 yes，再檢查一次"
-                                 if ssh == "unknown-host" else "GitHub 不認得這台（沒有 key，或 key 沒加到 GitHub）"))
+        out.write(text.t("setup.login_gh", v1={"missing": text.t("setup.gh_missing"), "out": text.t("setup.gh_out"), "in": text.t("setup.gh_in", account=account)}[report["gh"]]))
+        out.write(text.t("setup.login_ssh", v1=text.t("setup.ssh_known") if ssh is True else
+                                 text.t("setup.ssh_unknown_host")
+                                 if ssh == "unknown-host" else text.t("setup.ssh_not_known")))
     return 0
 
 
@@ -1149,7 +1167,7 @@ def standby_done(out):
     try:
         standby.setup(machine, mode, out)
     except standby.Failed as e:
-        out.write(text.t("standby.failed", why=e) + "（之後在 #setup 說「設備援」再做一次）\n")
+        out.write(text.t("standby.failed", why=e) + text.t("setup.standby_redo"))
 
 
 def done(out=None):
@@ -1158,32 +1176,32 @@ def done(out=None):
     state = setup_state(d)
     mark = restore_mark()
     if state is None and not mark:
-        out.write("這個實例沒有 setup 這一項：本來就當成設定完了\n")
+        out.write(text.t("setup.done_no_setup"))
         return 0
     if mark is not None:
         if "machine" not in mark:
-            raise Refused("還沒問這台接替哪一台（machine）")
+            raise Refused(text.t("setup.done_no_machine"))
         return done_restored(mark, out)
     left, answered = pending(state)
     if left:
-        raise Refused("還有題目沒答：%s" % "、".join(q["key"] for q in left))
+        raise Refused(text.t("setup.done_left", v1=text.items(q["key"] for q in left)))
     if answered.get("install") == "restore":
-        raise Refused("選了從備份還原：先 python3 ops/setup.py restore <實例備份的網址>（要改成新安裝就 answer install new）")
+        raise Refused(text.t("setup.done_restore_first"))
     missing = backups_missing(answered)
     if missing:
-        raise Refused("選了備份但還沒接上：%s（python3 ops/setup.py backup-set …，或那一題改答 later）" % "、".join(missing))
+        raise Refused(text.t("setup.done_backups_missing", v1=text.items(missing)))
     asking = "ask" in state  # the reconcile's questions of an installation set up before: taken away only at the end,
     if state.get("done") is not True:  # so that a run again after a step failed goes the same way (C-68: it went
         state["done"] = True           # the new installation's: #guide again, #chat opened, no ✅)
         write_settings(d)
         if setup_state() is None or setup_state().get("done") is not True:
-            raise Failed("setup.done 讀回來不是 true")
+            raise Failed(text.t("setup.done_readback"))
         commit("setup: done")
     r = script([os.path.join(ENGINE, "install.sh")])
-    last = [l for l in r.stdout.splitlines() if l.strip()][-1:] or ["（沒有輸出）"]
-    out.write("install.sh：%s\n" % last[0])
+    last = [l for l in r.stdout.splitlines() if l.strip()][-1:] or [text.t("setup.no_output")]
+    out.write(text.t("setup.install_last_line", v1=last[0]))
     if r.returncode == 1:
-        raise Failed("install.sh 沒跑完（log：~/.local/state/altention/install/last.log）；修好再跑一次 setup.py done")
+        raise Failed(text.t("setup.done_install_failed"))
     rows = {n: w for n, _, _, w, _ in plugin.on_this_machine()[0]}
     standby_done(out)  # C-163 d3a: the standby chosen, set up now that this machine is installed
     dashboard(out)  # only the board channels not set yet (none: nothing)
@@ -1202,14 +1220,14 @@ def done(out=None):
             setup_state(d).pop("ask", None)
             write_settings(d)
             commit("setup: done (the reconcile's questions)")
-        say_update("✅ 你在 #setup 回答的都設定好了。")
-        out.write("要你決定的都做好了\n")
+        say_update(text.t("setup.done_all_set"))
+        out.write(text.t("setup.done_decided"))
         return 0
     chat = config.setting("dcbot.channels.chat") or "chat"
     p = dcctl("post", inp=json.dumps({"channel": chat, "open_chat": True, "text": ""}))
     if p.returncode != 0:
-        raise Failed("請機器人開 #%s 沒送出去：%s" % (chat, p.stdout.strip()[-200:]))
-    out.write("設定做完了：機器人接著開 #%s\n" % chat)
+        raise Failed(text.t("setup.chat_not_sent", chat=chat, v1=p.stdout.strip()[-200:]))
+    out.write(text.t("setup.chat_next", chat=chat))
     return 0
 
 
@@ -1242,12 +1260,11 @@ def confirm_question(name):
     """The install skill's confirmation before a machine takes an old one's name (C-45), as #setup asks it."""
     import instance
     only = dict(instance.names(look_remote=False)).get(name) == instance.ONLY_SETTINGS
-    return {"key": "machine.confirm", "values": ["yes", "no"], "header": "確認", "multiSelect": False,
-            "question": ("%s 這個名字只出現在設定裡，可能是打錯的。確定這台就是要接替 %s，" % (name, name) if only else "")
-                        + "%s 那台之後不會再開來用了嗎？兩台用同一個名字，對話紀錄會寫進同一個資料夾。"
-                          "連不上不代表它沒了（例如筆電只是沒開）。" % name,
-            "options": [{"label": "不會再用了", "description": "它不會再用了；這台沿用它的名字"},
-                        {"label": "之後還會開", "description": "這台用自己的名字"}]}
+    return {"key": "machine.confirm", "values": ["yes", "no"], "header": text.t("setup.confirm_header"), "multiSelect": False,
+            "question": (text.t("setup.confirm_only_settings", name=name) if only else "")
+                        + text.t("setup.confirm_not_used", name=name),
+            "options": [{"label": text.t("setup.confirm_retired"), "description": text.t("setup.confirm_retired_desc")},
+                        {"label": text.t("setup.confirm_still_used"), "description": text.t("setup.confirm_still_used_desc")}]}
 
 
 def records_under(name):
@@ -1272,7 +1289,7 @@ def take_name(name, out, mark=None):
     moved = None
     if now and now != name:
         if records_under(now):
-            out.write("沒有改：這台已經用 %s 這個名字寫過對話紀錄，換名字會讓那些紀錄分成兩邊。這台繼續用 %s。\n" % (now, now))
+            out.write(text.t("setup.rename_logged", now=now))
             return False
         moved = host + ".bak"
         n = 1
@@ -1292,15 +1309,13 @@ def take_name(name, out, mark=None):
             os.rename(moved, host)  # this machine keeps the name it had
             if mark is not None:
                 mark.pop("host_bak", None)
-        out.write("沒有改：%s。這台繼續用自己的名字。\n" % said.replace("instance：", ""))
+        out.write(text.t("setup.rename_refused", v1=re.sub(r"(?m)^instance\W\s*", "", said)))  # its lines' code, any language
         return False
-    out.write("這台改叫 %s：照這個名字記的設定（哪台關掉了哪些功能、對話紀錄的資料夾）現在是這台的。\n" % name)
+    out.write(text.t("setup.renamed", name=name))
     machine = (config.inventory().get("machines") or {}).get(name)
     old = [a for a in (machine or {}).get("ssh", []) if a != "local"] if isinstance(machine, dict) else []
     if old:
-        out.write("還有一件事要你之後做：機器清單裡 %s 的連線方式還是舊的那台（%s）。這台跟其他機器互相連線、"
-                  "系統檢查看各台狀況，都要靠它；不改的話會一直去連舊的那台。之後在 #chat 跟 Claude 說"
-                  "「把機器清單裡的 %s 改成這台」就好。\n" % (name, "、".join(old), name))
+        out.write(text.t("setup.renamed_old_address", name=name, v1=text.items(old)))
     return True
 
 
@@ -1310,36 +1325,36 @@ def answer_restored(key, value, out):
         import instance
         q = plugins.machine_question(instance.names(), listed=bool(config.inventory().get("machines")))
         if value not in q["values"]:
-            raise Refused("實例裡沒有叫 %s 的機器" % value if value else
-                          "這套有機器清單，這台不在上面：從備份還原要接替其中一台")
+            raise Refused(text.t("setup.no_such_machine", value=value) if value else
+                          text.t("setup.restore_must_take_over"))
         if value:
             mark["chosen"] = value
         else:
             mark["machine"] = ""
-            out.write("好，這台用自己的名字。\n")
+            out.write(text.t("setup.keep_own_name"))
     elif key == "machine.confirm" and mark.get("chosen") and "machine" not in mark:
         if value not in ("yes", "no"):
-            raise Refused("只能是 yes 或 no")
+            raise Refused(text.t("setup.yes_or_no"))
         name = mark.pop("chosen")
         taken = take_name(name, out, mark) if value == "yes" else False
         if taken:
             mark["machine"] = name
         elif config.inventory().get("machines"):
             write_mark(mark)  # not taken, and the list has no place for this one: asked again
-            raise Refused("這台還是要接替清單上的其中一台（%s）才裝得起來；重新選一台" % "、".join(
-                sorted(config.inventory().get("machines"))))
+            raise Refused(text.t("setup.pick_machine_again", v1=text.items(
+                sorted(config.inventory().get("machines")))))
         else:
             mark["machine"] = ""
     elif key == "tour" and mark.get("stage") == "done":
         if value not in ("later", "no"):
-            raise Refused("要開始導覽，跑 python3 ops/setup.py tutorial" if value == "start" else "只能是 later 或 no")
+            raise Refused(text.t("setup.tour_start_short") if value == "start" else text.t("setup.later_or_no"))
         os.remove(restore_mark_path())  # the restore's last question: its record goes
-        out.write("記下了 %s\n" % key)
+        out.write(text.t("setup.recorded", v1=key))
         return 0
     else:
-        raise Refused("%s 現在不用問" % key)
+        raise Refused(text.t("setup.not_asked_now_short", v1=key))
     write_mark(mark)
-    out.write("記下了 %s\n" % key)
+    out.write(text.t("setup.recorded", v1=key))
     return 0
 
 
@@ -1353,7 +1368,7 @@ def repos(as_json, out=None):
     except (OSError, ValueError, subprocess.SubprocessError):
         rows = None
     if not isinstance(rows, list):
-        raise Failed("列不出你的 repo（gh 沒裝或沒登入：python3 ops/setup.py login-check）")
+        raise Failed(text.t("setup.repos_unlisted"))
     rows = [x for x in rows if isinstance(x, dict) and x.get("url")]
     rows.sort(key=lambda x: (x.get("name") != "altention-instance", str(x.get("name"))))
     if as_json:
@@ -1361,7 +1376,7 @@ def repos(as_json, out=None):
         out.write("\n")
     else:
         for x in rows:
-            out.write("%s  %s%s\n" % (x.get("name"), x["url"], "" if x.get("isPrivate") else "（公開的）"))
+            out.write("%s  %s%s\n" % (x.get("name"), x["url"], "" if x.get("isPrivate") else text.t("setup.repo_public")))
     return 0
 
 
@@ -1373,31 +1388,31 @@ def fresh_why():
     import instance
     inst = config.instance_dir()
     if os.environ.get("ALT_INSTANCE"):
-        return "實例是 ALT_INSTANCE 指定的"
+        return text.t("setup.restore_alt_instance")
     if not inst or os.path.realpath(inst) != os.path.realpath(instance.place()):
-        return "這台的實例不在預設的位置（%s）" % inst
+        return text.t("setup.restore_not_default", inst=inst)
     pointer = os.path.join(config.config_dir(), "instance")
     try:
         with open(pointer) as f:
             if os.path.realpath(f.read().strip()) != os.path.realpath(inst):
-                return "指向實例的設定（%s）指的不是它" % pointer
+                return text.t("setup.restore_pointer_other", pointer=pointer)
     except OSError:
-        return "沒有指向實例的設定（%s）" % pointer
+        return text.t("setup.restore_no_pointer", pointer=pointer)
     git = lambda *a: subprocess.run(["git", "-C", inst] + list(a), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,  # noqa: E731
                                     universal_newlines=True)
     if git("remote").stdout.strip():
-        return "實例已經有遠端（%s）：它是接上別處的，不是剛建的" % " ".join(git("remote").stdout.split())
+        return text.t("setup.restore_has_remote", v1=" ".join(git("remote").stdout.split()))
     if git("status", "--porcelain").stdout.strip():
-        return "實例裡有還沒存的修改"
+        return text.t("setup.restore_dirty")
     subjects = git("log", "--format=%s").stdout.splitlines()
     first = "instance: made on this machine (no remote yet)"
     if not subjects or subjects[-1] != first or any(x not in (first, "setup: install") for x in subjects):
-        return "實例裡已經有其他的紀錄（%d 筆）：它被用過了" % len(subjects)
+        return text.t("setup.restore_has_history", n=len(subjects))
     state = setup_state()
     if state is None or state.get("done") is not False:
-        return "這個實例不是新安裝等著設定的那份"
+        return text.t("setup.restore_not_fresh")
     if state.get("answered") != {"install": "restore"}:
-        return "設定已經答過其他題目（或安裝方式不是「從備份還原」）"
+        return text.t("setup.restore_other_answers")
     return None
 
 
@@ -1410,9 +1425,9 @@ def restore(url, out=None):
     import instance
     why = fresh_why()
     if why:
-        raise Refused("沒有換：%s。只有剛裝好、還沒用過的實例可以換成備份" % why)
+        raise Refused(text.t("setup.restore_refused", why=why))
     if not url.strip() or url.startswith("-") or "\n" in url:  # any git address; never one git reads as an option
-        raise Refused("看不懂這個網址：%r（要像 https://github.com/<帳號>/altention-instance.git）" % url)
+        raise Refused(text.t("setup.restore_bad_url", url=url))
     inst = config.instance_dir()
     stamp = time.strftime("%Y%m%d-%H%M%S")
     n = 1
@@ -1423,27 +1438,25 @@ def restore(url, out=None):
     r = subprocess.run(["git", "clone", "-q", "--", url, work], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, universal_newlines=True, timeout=600)
     if r.returncode != 0:
-        raise Failed("clone 不下來（%s）：這台讀得到那個 private repo 嗎？python3 ops/setup.py login-check" % r.stdout.strip()[-200:])
+        raise Failed(text.t("setup.restore_clone_failed", v1=r.stdout.strip()[-200:]))
     head = subprocess.run(["git", "-C", work, "rev-parse", "-q", "--verify", "HEAD"], stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
     got = config.read_json(os.path.join(work, "plugins.json"))
     if not head or not isinstance(got, dict):
-        raise Failed("%s 不像是實例的備份（%s）；沒有換，下載下來的放在 %s" % (
-            url, "是空的" if not head else "沒有讀得懂的 plugins.json", work))
+        raise Failed(text.t("setup.restore_not_backup", url=url, v1=text.t("setup.restore_empty") if not head else text.t("setup.restore_no_plugins"), work=work))
     fresh = inst + ".fresh-" + stamp
     os.rename(inst, fresh)
     try:
         os.rename(work, inst)
     except OSError as e:
         os.rename(fresh, inst)
-        raise Failed("換不過去（%s）；原來的實例放回去了，下載下來的在 %s" % (e, work))
+        raise Failed(text.t("setup.restore_swap_failed", e=e, work=work))
     instance.private(inst)
     buf = io.StringIO()
     with redirect_stdout(buf):
         instance.hook(inst)
     write_mark({"at": time.time(), "fresh": fresh, "url": url, "stage": "restored", "stamp": stamp})
-    out.write("換上了：實例換成 %s 的備份；原來剛建的那份留在 %s（沒有刪）。接著問這台接替哪一台，"
-              "名字定了才裝（裝不起來會放回原來的）。\n" % (url, fresh))
+    out.write(text.t("setup.restore_swapped", url=url, fresh=fresh))
     return 0
 
 
@@ -1470,7 +1483,7 @@ def fresh_data_aside(stamp, out):
         empty = os.path.isdir(os.path.join(folder, ".git")) and not git("rev-parse", "-q", "--verify", "HEAD").stdout.strip() \
             and not git("remote").stdout.strip() and set(os.listdir(folder)) <= {".git"}
         if not empty:
-            out.write("%s 已經有東西（%s），沒有動它：還原的那份不會蓋過去\n" % (remote.LABELS.get(name, name), folder))
+            out.write(text.t("setup.restore_folder_kept", v1=remote.LABELS.get(name, name), folder=folder))
             continue
         aside = "%s.fresh-%s" % (folder, stamp)
         os.rename(folder, aside)
@@ -1511,9 +1524,9 @@ def install_restored(mark, out):
     try:
         r = script([os.path.join(ENGINE, "install.sh")])
     except subprocess.TimeoutExpired:  # taking too long fails the same way (#code-review of 244dabf)
-        r = subprocess.CompletedProcess([], 1, "fail core.done 安裝跑了 30 分鐘還沒結束\n")
-    last = [l for l in r.stdout.splitlines() if l.strip()][-1:] or ["（沒有輸出）"]
-    out.write("install.sh：%s\n" % last[0])
+        r = subprocess.CompletedProcess([], 1, text.t("setup.restore_install_timeout"))
+    last = [l for l in r.stdout.splitlines() if l.strip()][-1:] or [text.t("setup.no_output")]
+    out.write(text.t("setup.install_last_line", v1=last[0]))
     if r.returncode != 1:
         return
     kept = put_back(mark, out)
@@ -1521,10 +1534,8 @@ def install_restored(mark, out):
         r2 = script([os.path.join(ENGINE, "install.sh")])  # the fresh one's own lines back, as before
     except subprocess.TimeoutExpired:
         r2 = subprocess.CompletedProcess([], 1, "")
-    raise Failed("換上之後安裝沒跑完（%s）：原來的實例、資料夾和這台的名字都放回去了%s；還原的那份和它裝出來的留在旁邊"
-                 "（%s），沒有刪；修好再從頭選一次「從備份還原」" % (last[0], "" if r2.returncode != 1 else
-                                                     "（再裝一次也沒跑完，看 ~/.local/state/altention/install/last.log）",
-                                                     "、".join(kept)))
+    raise Failed(text.t("setup.restore_install_failed", v1=last[0], v2="" if r2.returncode != 1 else
+                                                     text.t("setup.restore_install_again_failed"), v3=text.items(kept)))
 
 
 # --- #setup's folder --------------------------------------------------------------------------------------------
@@ -1539,7 +1550,8 @@ SETUP_SKILLS = ("setup", "update")  # linked into #setup's folder only (.local-o
 def setup_rules(engine=None):
     engine = engine or ENGINE
     return {"permissions": {"allow": ["Bash(python3 %s:*)" % os.path.join(engine, "ops", "setup.py")] + [
-        "Bash(%s update %s:*)" % (os.path.join(engine, "bin", "altention"), sub) for sub in UPDATE_SUBCOMMANDS]}}
+        "Bash(%s update %s:*)" % (os.path.join(engine, "bin", "altention"), sub) for sub in UPDATE_SUBCOMMANDS] + [
+        "Bash(%s language set:*)" % os.path.join(engine, "bin", "altention")]}}  # (v0.8.0 C-117 4a: #setup changes the language)
 
 
 def write_setup_folder(engine=None, dry=False):
@@ -1560,9 +1572,9 @@ def write_setup_folder(engine=None, dry=False):
     links = [(os.path.join(engine, "skills", n), os.path.join(skills_dir, n)) for n in SETUP_SKILLS]
     for _, link in links:
         if os.path.lexists(link) and not os.path.islink(link):
-            return folder, [], "%s 不是連結：搬走它（mv %s %s.mine）再重跑" % (link, link, link)
+            return folder, [], text.t("setup.not_a_link", link=link)
     stale = [(src, link) for src, link in links if os.path.isdir(src) and (not os.path.islink(link) or os.readlink(link) != src)]
-    changed = (["允許規則"] if have != want else []) + ["%s skill" % os.path.basename(src) for src, _ in stale]
+    changed = ([text.t("setup.allow_rules")] if have != want else []) + ["%s skill" % os.path.basename(src) for src, _ in stale]
     if dry or not changed:
         return folder, changed, None
     os.makedirs(skills_dir, mode=0o700, exist_ok=True)
@@ -1585,10 +1597,7 @@ def system_category():
     instance's dcbot.channels.system, else "系統". (The bot's env file may name another: it holds the token, never
     read here.)"""
     said = config.setting("dcbot.channels.system")
-    return said.strip().lstrip("#") if isinstance(said, str) and said.strip().lstrip("#") else "系統"
-UPDATE_TOPIC = "引擎更新的消息：有新版、更新好了、出了問題，都在這裡。這裡不聊天。"  # dcbot/bot/layout.py's
-UPDATE_HELLO = ("👋 這個頻道是新開的，專門放引擎更新的消息：有新版時告訴你這版改了什麼、更新好了說一聲、出問題時說原因。"
-                "這裡不聊天，Claude 不會在這裡回話。")
+    return said.strip().lstrip("#") if isinstance(said, str) and said.strip().lstrip("#") else text.t("setup.system_category")
 
 
 def update_name():
@@ -1638,23 +1647,17 @@ def declared(found, rows):
 
 # C-121: an installation from before the permission mode was asked has none written, and the bot opened its
 # conversations with bypassPermissions. The bot now opens nothing without one, so the first reconcile writes that
-# mode out (nothing changes) and asks in #setup, the question beginning with WRITTEN_SAY.
+# mode out (nothing changes) and asks in #setup, the question beginning with setup.permission_written_say.
 PERMISSION_KEY = "dcbot.default_permission"
 WRITTEN_MODE = "bypassPermissions"
-WRITTEN_AUDIT = "把原本沒寫明的權限模式 bypassPermissions 寫進設定（行為不變）"
 WRITTEN_COMMIT = "setup: write the permission mode bypassPermissions, never written before, into the settings " \
-                 "(behaviour unchanged) / " + WRITTEN_AUDIT
-WRITTEN_SAY = "這個安裝之前沒設權限模式，機器人一直用 bypassPermissions 在跑：Claude 做什麼都不先問你。" \
-              "這次更新把它寫明了，行為不變。建議到 #setup 改成 auto。"
+                 "(behaviour unchanged)"  # (the commit in English; the words said: setup.permission_written_*)
 
 
 # C-181 (owner 2026-11-11): the boards are always on. An installation whose #setup answered "dashboard: off" (the
 # boards turned off on this machine then) has them turned on again once, at the first reconcile of this version, and
 # the answer becomes "opened": never touched again, so a later `plugins.py lose` stays off. One written by hand (on
 # again, then lose) before this version cannot be told apart from that answer and is turned on too (manager ruled).
-OPENED_SAY = "看板現在一律開著：安裝時你選了不要看板，這次更新把狀態和用量看板打開了（貼在 #dashboard）。" \
-             "真的不要，跟 Claude 說「關掉看板」，它會照關插件的方式關掉 status 和 usage，之後就一直關著。"
-OPENED_NOTHING = "看板現在一律開著：安裝時選的「不要看板」已經不算數，記下（這台的看板本來就開著，不用改）"
 OPENED_COMMIT = "setup: the boards always on (C-181): the #setup answer dashboard off taken back"
 
 
@@ -1701,12 +1704,11 @@ def ask_new_channels(out=None):
         st = d["setup"] = {"done": True, "since": "reconcile"}
     st["ask"] = before + new
     write_settings(d)
-    commit("setup: a plugin put on asks %s" % "、".join(new))
-    heads = ["#%s" % k.rsplit(".", 1)[1] for k in new]
-    say_update("📝 新裝的插件有自己的 Claude 頻道：%s。要不要開，到 #setup 回答。" % "、".join(heads))
+    commit("setup: a plugin put on asks %s" % ", ".join(new))
+    say_update(text.t("setup.plugin_channels_asked", channels=text.items("#%s" % k.rsplit(".", 1)[1] for k in new)))
     p = dcctl("post", inp=json.dumps({"channel": "setup", "open_setup": True, "text": ""}))
     if p.returncode != 0:
-        out.write("請機器人開 #setup 沒送出去：%s\n" % p.stdout.strip()[-200:])
+        out.write(text.t("setup.open_setup_not_sent", why=p.stdout.strip()[-200:]) + "\n")
     return new
 
 
@@ -1766,9 +1768,9 @@ def write_permission(out):
     st["permission_written"] = WRITTEN_MODE
     write_settings(d)
     commit(WRITTEN_COMMIT)
-    say_audit(WRITTEN_AUDIT)
-    say_update("🔐 " + WRITTEN_SAY)
-    out.write("%s\n" % WRITTEN_AUDIT)
+    say_audit(text.t("setup.permission_written_audit"))
+    say_update("🔐 " + text.t("setup.permission_written_say"))
+    out.write("%s\n" % text.t("setup.permission_written_audit"))
 
 
 def reconcile_plan(chans, before_offers=None):
@@ -1796,17 +1798,16 @@ def reconcile_plan(chans, before_offers=None):
             if not there:
                 if c["name"] == "update":
                     plan.append({"kind": "fill", "what": "make-update", "channel": name,
-                                 "say": "開 #%s（主區）：放引擎更新的消息" % name})
+                                 "say": text.t("setup.open_updates_channel", name=name)})
                 elif c["name"] == "guide":
                     plan.append({"kind": "fill", "what": "make-guide", "channel": name,
-                                 "say": "開 #%s（「%s」分類）：機器人的使用說明" % (name, system)})
+                                 "say": text.t("setup.open_guide_channel", name=name, system=system)})
                 else:
                     plan.append({"kind": "note", "what": "missing-%s" % c["name"],
-                                 "say": "#%s 不在：機器人下次啟動會自己開" % name})
+                                 "say": text.t("setup.guide_missing", name=name)})
             elif c.get("category") == "system" and not any(cat == system for _, cat in there):
                 plan.append({"kind": "fill", "what": "move-%s" % c["name"], "channel": name,
-                             "say": "把 #%s 搬到最下面的「%s」分類（現在在%s）" % (
-                                 name, system, "「%s」" % there[0][1] if there[0][1] else "主區")})
+                             "say": text.t("setup.move_to_system", name=name, system=system, v1=text.t("setup.quoted_category", v1=there[0][1]) if there[0][1] else text.t("setup.main_area"))})
         elif kind in ("board", "claude") and c.get("setting"):
             value = config.setting(c["setting"])
             stale = set_value(value) and str(value) not in ids  # channel_gone() tells these two apart the same way
@@ -1818,27 +1819,26 @@ def reconcile_plan(chans, before_offers=None):
                     continue  # a new installation still in #setup: done makes it
                 if not any(p["what"] == "dashboard" for p in plan):
                     plan.append({"kind": "fill", "what": "dashboard",
-                                 "say": (REMADE_SAY if stale else UNSET_SAY) % c["name"]})
+                                 "say": text.t("setup.board_remade" if stale else "setup.board_unset", name=c["name"])})
                 continue
             key = "plugins.%s" % c["plugin"] if c["plugin"] == SECRETARY else channel_key(c["plugin"], c["name"])
             if key != "plugins.%s" % SECRETARY and ((state or {}).get("answered") or {}).get(key) == "no":
                 continue  # 「先不要」: not asked again; 「開 #x」 in #setup opens it (setup.py channel)
             if key not in ask:
                 ask.append(key)
-                plan.append({"kind": "ask", "what": key, "say": "%s：%s" % (
-                    "#%s" % c["name"], "設定裡的頻道已經不在了" if stale else "還沒有這個頻道") + "（要不要開，到 #setup 問）"})
+                plan.append({"kind": "ask", "what": key, "say": text.t("setup.channel_state", v1="#%s" % c["name"], v2=text.t("setup.channel_gone") if stale else text.t("setup.channel_missing")) + text.t("setup.ask_in_setup")})
     opening = None if in_setup(state) else boards_to_open(state, found)
     if opening is not None:
         plan.append({"kind": "fill", "what": "open-dashboard", "turn": opening,
-                     "say": OPENED_SAY if opening else OPENED_NOTHING})
+                     "say": text.t("setup.boards_opened" if opening else "setup.boards_opened_nothing")})
         if opening and not any(p["what"] == "dashboard" for p in plan):
-            plan.append({"kind": "fill", "what": "dashboard", "say": UNSET_SAY % "dashboard"})
+            plan.append({"kind": "fill", "what": "dashboard", "say": text.t("setup.board_unset", name="dashboard")})
     if permission_unwritten(state):
-        plan.append({"kind": "fill", "what": "permission-written", "say": WRITTEN_AUDIT})
+        plan.append({"kind": "fill", "what": "permission-written", "say": text.t("setup.permission_written_audit")})
     elif state is not None and state.get("permission_written") and PERMISSION_KEY not in (state.get("answered") or {}) \
             and PERMISSION_KEY not in asked(state) and PERMISSION_KEY not in ask:
         ask.append(PERMISSION_KEY)  # written by an earlier reconcile that stopped before it asked
-        plan.append({"kind": "ask", "what": PERMISSION_KEY, "say": "%s 是補寫的（到 #setup 問）" % PERMISSION_KEY})
+        plan.append({"kind": "ask", "what": PERMISSION_KEY, "say": text.t("setup.permission_filled", permission_key=PERMISSION_KEY)})
     for a in asks:
         if config.setting(a["key"]) is not None:
             continue
@@ -1846,7 +1846,7 @@ def reconcile_plan(chans, before_offers=None):
             continue
         if a["question"] not in ask:
             ask.append(a["question"])
-            plan.append({"kind": "ask", "what": a["question"], "say": "%s 沒設定（到 #setup 問）" % a["key"]})
+            plan.append({"kind": "ask", "what": a["question"], "say": text.t("setup.setting_unset", v1=a["key"])})
     if before_offers is not None:
         before_offers(plan)
     from altention import offers  # C-64, an install offer never answered or answered 「之後再說」, after an update
@@ -1861,14 +1861,14 @@ def reconcile_plan(chans, before_offers=None):
     if problem:
         plan.append({"kind": "note", "what": "setup-folder", "say": problem})
     elif changed:
-        plan.append({"kind": "fill", "what": "setup-folder", "say": "#setup 資料夾的%s" % "、".join(changed)})
+        plan.append({"kind": "fill", "what": "setup-folder", "say": text.t("setup.setup_folder_changed", v1=text.items(changed))})
     return plan
 
 
-def reconcile(dry, as_json, if_changed, out=None):
+def reconcile(dry, as_json, if_changed, out=None, codes=False):
     out = out or sys.stdout
     if not config.bot_here():
-        out.write("機器人不在這台：頻道和整個實例的設定只在機器人那台補\n")
+        out.write(text.t("setup.reconcile_not_bot"))
         return 0
     head = engine_head()
     try:
@@ -1877,7 +1877,7 @@ def reconcile(dry, as_json, if_changed, out=None):
     except (OSError, ValueError, AttributeError):
         last = None
     if if_changed and head and head == last:
-        out.write("引擎沒換過（%s）：不用再比對\n" % head[:12])
+        out.write(text.t("setup.reconcile_same_engine", v1=head[:12]))
         return 0
     lock = None
     if not dry:  # a dry run writes nothing, its lock included
@@ -1887,7 +1887,7 @@ def reconcile(dry, as_json, if_changed, out=None):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            out.write("另一個 reconcile 正在跑\n")
+            out.write(text.t("setup.reconcile_running"))
             lock.close()
             return 0
     try:
@@ -1913,9 +1913,11 @@ def reconcile(dry, as_json, if_changed, out=None):
             out.write("\n")
         else:
             for p in plan:
-                out.write("%s %s\n" % ({"fill": "補", "ask": "問", "note": "說"}[p["kind"]], p["say"]))
+                out.write("%s %s\n" % ({"fill": text.t("setup.plan_fill"), "ask": text.t("setup.plan_ask"), "note": text.t("setup.plan_note")}[p["kind"]], p["say"]))
+                if codes:  # for a program (altention/update_go.py): never the words above (i18n 2b)
+                    out.write("ALT-RECONCILE %s\n" % p["kind"])
             if not plan:
-                out.write("都齊了\n")
+                out.write(text.t("setup.reconcile_complete"))
         if dry:
             return 0
         fills = [p for p in plan if p["kind"] == "fill"]
@@ -1923,19 +1925,18 @@ def reconcile(dry, as_json, if_changed, out=None):
             write_permission(out)  # first: the bot opens nothing until it is written (written above already, as a rule)
         if any(p["what"] == "make-update" for p in fills):
             p = next(p for p in fills if p["what"] == "make-update")
-            r = dcctl("create", p["channel"], "--topic", UPDATE_TOPIC)
+            r = dcctl("create", p["channel"], "--topic", text.t("layout.update_topic"))  # the bot's own words for it
             if r.returncode != 0:
-                raise Failed("開不了 #%s：%s" % (p["channel"], r.stdout.strip()[-200:]))
+                raise Failed(text.t("setup.reconcile_open_failed", channel=p["channel"], v1=r.stdout.strip()[-200:]))
             wait_for(p["channel"])
-            say_update(UPDATE_HELLO)
+            say_update(text.t("setup.update_hello"))
         moves = [p for p in fills if p["what"].startswith("move-")]
         if moves:
-            say_update("📦 整理頻道：把 %s 搬到最下面的「%s」分類，讓上面只留你平常會用的頻道。頻道裡的內容都不會變。"
-                       % ("、".join("#%s" % p["channel"] for p in moves), system_category()))
+            say_update(text.t("setup.tidy_channels", v1=text.items("#%s" % p["channel"] for p in moves), v2=system_category()))
             for p in moves:
-                r = altention("dc", "post", p["channel"], "--move-to", system_category(), "整理頻道：系統用的頻道放在最下面")
+                r = altention("dc", "post", p["channel"], "--move-to", system_category(), text.t("setup.tidy_channels_title"))
                 if r.returncode != 0:
-                    out.write("沒搬成 #%s：%s\n" % (p["channel"], r.stdout.strip()[-200:]))
+                    out.write(text.t("setup.tidy_move_failed", channel=p["channel"], v1=r.stdout.strip()[-200:]))
         if any(p["what"] == "make-guide" for p in fills):
             guide(out)
         if any(p["what"] == "setup-folder" for p in fills):
@@ -1950,8 +1951,8 @@ def reconcile(dry, as_json, if_changed, out=None):
                 say_audit(p["say"])
                 unask("dashboard")
             except (Failed, Refused) as e:  # the rest of the reconcile goes on; the next one tries again
-                out.write("看板頻道沒建好：%s\n" % e)
-                say_audit(UNMADE_SAY % ("dashboard", e))
+                out.write(text.t("setup.board_channel_failed", e=e))
+                say_audit(text.t("setup.board_unmade", name="dashboard", e=e))
                 unmade = True
         asks = [p["what"] for p in plan if p["kind"] == "ask"]  # in #setup's order
         if state is not None and state.get("done") is not True:
@@ -1966,13 +1967,12 @@ def reconcile(dry, as_json, if_changed, out=None):
             st["ask"] = before + new
             if new:
                 write_settings(d)
-                commit("setup: the reconcile asks %s" % "、".join(new))
+                commit("setup: the reconcile asks %s" % ", ".join(new))
                 heads = [q["header"] for q in (question_for(k) for k in st["ask"]) if q]  # the questions' own names
-                say_update("📝 有 %d 件事要你決定：%s。到 #setup 回答，一題一題問；還沒決定之前，這些維持現在的樣子。"
-                           % (len(st["ask"]), "、".join(heads) if heads else "見 #setup"))
+                say_update(text.t("setup.reconcile_asks", n=len(st["ask"]), v1=text.items(heads) if heads else text.t("setup.see_setup")))
                 p = dcctl("post", inp=json.dumps({"channel": "setup", "open_setup": True, "text": ""}))
                 if p.returncode != 0:
-                    out.write("請機器人開 #setup 沒送出去：%s\n" % p.stdout.strip()[-200:])
+                    out.write(text.t("setup.open_setup_not_sent", why=p.stdout.strip()[-200:]) + "\n")
         if not unmade:
             statefile.write_json(reconcile_state_path(), {"head": head, "at": time.time()})
         return 0
@@ -2004,10 +2004,10 @@ def done_restored(mark, out):
     chat = config.setting("dcbot.channels.chat") or "chat"
     p = dcctl("post", inp=json.dumps({"channel": chat, "open_chat": True, "text": ""}))
     if p.returncode != 0:
-        raise Failed("請機器人開 #%s 沒送出去：%s" % (chat, p.stdout.strip()[-200:]))
+        raise Failed(text.t("setup.chat_not_sent", chat=chat, v1=p.stdout.strip()[-200:]))
     mark["stage"] = "done"
     write_mark(mark)
-    out.write("設定做完了：機器人接著開 #%s\n" % chat)
+    out.write(text.t("setup.chat_next", chat=chat))
     return 0
 
 
@@ -2035,7 +2035,7 @@ def offer(name, out=None):
         commit("setup: offer %s" % name)
         r = dcctl("post", inp=json.dumps({"channel": "setup", "open_setup": True, "text": ""}))
         if r.returncode != 0:
-            out.write("請機器人開 #setup 沒送出去：%s\n" % r.stdout.strip()[-200:])
+            out.write(text.t("setup.open_setup_not_sent", why=r.stdout.strip()[-200:]) + "\n")
     out.write(text.t("offer.offered", plugin=name) + "\n")
     return 0
 
@@ -2050,10 +2050,10 @@ def plugin_add(rest, out=None):
     if code != 0 or "--yes" not in rest:
         return code
     r = script([os.path.join(ENGINE, "install.sh")])
-    last = [x for x in r.stdout.splitlines() if x.strip()][-1:] or ["（沒有輸出）"]
-    out.write("install.sh：%s\n" % last[0])
+    last = [x for x in r.stdout.splitlines() if x.strip()][-1:] or [text.t("setup.no_output")]
+    out.write(text.t("setup.install_last_line", v1=last[0]))
     if r.returncode == 1:  # as done(): 2 is something left for the person, said by install itself
-        raise Failed("install.sh 沒跑完（log：~/.local/state/altention/install/last.log）；修好再跑一次 setup.py plugin-add")
+        raise Failed(text.t("setup.plugin_add_install_failed"))
     return 0
 
 
@@ -2240,13 +2240,13 @@ def plugin_finish(name, out=None):
     if p["left"]:
         raise Refused(text.t("setup.finish_left", plugin=name, n=p["left"]))
     r = script([os.path.join(ENGINE, "install.sh")])
-    last = [x for x in r.stdout.splitlines() if x.strip()][-1:] or ["（沒有輸出）"]
-    out.write("install.sh：%s\n" % last[0])
+    last = [x for x in r.stdout.splitlines() if x.strip()][-1:] or [text.t("setup.no_output")]
+    out.write(text.t("setup.install_last_line", v1=last[0]))
     if r.returncode == 1:
         raise Failed(text.t("setup.finish_failed"))
     waiting = steps.gated(name, d)
-    out.write((text.t("install.steps_gated", plugin=name, items="、".join(sorted(waiting)),
-                      steps="」「".join(sorted(set(waiting.values())))) if waiting else text.t("setup.finished", plugin=name)) + "\n")
+    out.write((text.t("install.steps_gated", plugin=name, items=text.t("setup.list_sep").join(sorted(waiting)),
+                      steps=text.t("setup.steps_sep").join(sorted(set(waiting.values())))) if waiting else text.t("setup.finished", plugin=name)) + "\n")
     return 0
 
 
@@ -2308,16 +2308,15 @@ def plugin_apply(name, machine, out=None):
         plugin.source_of(entry) == (True, None) else None  # one with a source (as plugin-add writes), not a local one
     others = plugins.users_elsewhere(d, name, entry) if d is not None else []
     if machine not in others:
-        out.write("用法：setup.py plugin-apply <插件> <機器>，只給實例寫了的外部插件、它會用到的別台（%s）\n" % (
-            "%s 用到的別台：%s" % (name, "、".join(others) or "沒有") if d is not None else "實例沒有外部插件 %s" % name))
+        out.write(text.t("setup.plugin_apply_usage", v1=text.t("setup.plugin_used_elsewhere", name=name, v1=text.items(others) or text.t("setup.none")) if d is not None else text.t("setup.no_external_plugin", name=name)))
         return 2
     r = script([sys.executable, os.path.join(ENGINE, "ops", "apply.py"), machine])
     lines = [x for x in r.stdout.splitlines() if x.strip()]
-    out.write("apply %s：%s\n" % (machine, " ｜ ".join(lines[-3:]) or "（沒有輸出）"))
+    out.write(text.t("setup.plugin_apply_result", machine=machine, v1=text.t("setup.output_sep").join(lines[-3:]) or text.t("setup.no_output")))
     d = script([sys.executable, os.path.join(ENGINE, "ops", "doctor.py")])
-    out.write("doctor：%s\n" % (" ｜ ".join([x for x in d.stdout.splitlines() if x.strip()][-6:]) or "（沒有輸出）"))
+    out.write(text.t("setup.plugin_apply_doctor", v1=text.t("setup.output_sep").join([x for x in d.stdout.splitlines() if x.strip()][-6:]) or text.t("setup.no_output")))
     if r.returncode == 1:
-        raise Failed("apply %s 沒做完（它說的在上面）" % machine)
+        raise Failed(text.t("setup.plugin_apply_failed", machine=machine))
     return 0
 
 
@@ -2354,8 +2353,8 @@ def main(argv):
             return login_check(as_json)
         if args == ["done"] and not as_json:
             return done()
-        if args[:1] == ["reconcile"] and set(args[1:]) <= {"--dry-run", "--if-changed"}:
-            return reconcile("--dry-run" in args, as_json, "--if-changed" in args)
+        if args[:1] == ["reconcile"] and set(args[1:]) <= {"--dry-run", "--if-changed", "--codes"}:
+            return reconcile("--dry-run" in args, as_json, "--if-changed" in args, codes="--codes" in args)
         if len(args) == 3 and args[0] == "plugin-apply" and not as_json:
             return plugin_apply(args[1], args[2])
         if args[:1] == ["plugin-steps"] and len([a for a in args if a != "--all"]) == 2:
@@ -2377,13 +2376,13 @@ def main(argv):
         if args[:1] == ["backup-set"] and not as_json and (len(args) == 3 or (len(args) == 4 and args[2] == "--create")):
             return backup_set(args[1], args[-1], len(args) == 4)
     except Refused as e:
-        print("沒有寫：%s" % e)
+        print(text.t("setup.not_written", e=e))
         return 1
     except (Failed, OSError, ValueError, config.ConfigError) as e:
-        print("沒做完：%s" % e)
+        print(text.t("setup.not_finished", e=e))
         return 2
     except subprocess.TimeoutExpired as e:
-        print("沒做完：%s 太久沒有結束" % " ".join(e.cmd[:3]))
+        print(text.t("setup.timed_out", v1=" ".join(e.cmd[:3])))
         return 2
     print(__doc__.split("\n\n")[1])
     return 2

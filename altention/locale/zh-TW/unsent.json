@@ -1,0 +1,9 @@
+{
+ "unsent.resend": "再送一次",
+ "unsent.owner_only": "只有擁有者能用。",
+ "unsent.auto_dialog": "對話框關掉後會自己補送",
+ "unsent.auto_box": "終端機回到一般的輸入框後會自己補送",
+ "unsent.press_resend": "按下面的「再送一次」",
+ "unsent.when_done": "處理好之後{said}",
+ "unsent.auto_short": "會自己補送"
+}

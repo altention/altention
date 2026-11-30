@@ -92,7 +92,7 @@ class Asks(unittest.TestCase):
         Q3 = dict(Q1, question="Third?")
         for questions, owner_qi, owner, picks, word, handed in (
                 ([Q1, Q2, Q3], 1, "y", ["B", "x", "A"], "第 2 題使用者已經答了（前面已經答了：B）", None),
-                ([Q1, Q2], 1, "y", ["B", "x, z"], agentanswer.GONE_ASK + "（前面已經答了：B）",
+                ([Q1, Q2], 1, "y", ["B", "x, z"], agentanswer.say("gone_ask") + "（前面已經答了：B）",
                  {"answers": {"Which one?": "B", "Which ones?": "y"}})):
             ask_id = "7-%d" % len(questions)
             self.ask(ask_id, questions)
@@ -165,8 +165,8 @@ class Asks(unittest.TestCase):
             async def edit_original_response(self, content=None):
                 card.append(content)
         asyncio.run(self.bridge.asks.record(Click(), "9-5", 0, "A"))
-        self.assertTrue(card[-1].endswith(ask.NOT_TAKEN_LINE))
-        self.assertEqual(told, [ask.NOT_TAKEN])
+        self.assertTrue(card[-1].endswith(ask.not_taken_line()))
+        self.assertEqual(told, [ask.not_taken()])
 
     def test_settle_never_writes_over_an_answer_given(self):
         """settle() reads the record again: two answers to one question, the second is refused (the owner's own two
@@ -211,7 +211,7 @@ class Asks(unittest.TestCase):
         with mock.patch.object(self.bridge.asks, "settle", mock.AsyncMock(return_value=False)):
             self.assertFalse(asyncio.run(self.bridge.asks.typed(self.ch, "B please")))
         self.assertEqual(card.content, "card 0", "the card shows no answer that did not go")
-        self.assertEqual(self.ch.sent[-1].content, ask.NOT_TAKEN_TYPED)
+        self.assertEqual(self.ch.sent[-1].content, ask.not_taken_typed())
         self.assertTrue(asyncio.run(self.bridge.asks.typed(self.ch, "B please")))
         self.assertIn("→ B please", card.content)
 
@@ -226,7 +226,7 @@ class Asks(unittest.TestCase):
             await real(ch, state, qi, content)
         with mock.patch.object(agentanswer, "edit", edit):
             ok, said = self.go(answer="q-8-1", pick=["B", "x"], why="w")
-        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.GONE_ASK + "（前面已經答了：B）"))
+        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.say("gone_ask") + "（前面已經答了：B）"))
         self.assertFalse(os.path.exists(os.path.join(ask.ANSWERS, "8-1.json")), "nothing handed to Claude Code")
         self.assertIsNone(ask.load("8-1"))
 
@@ -247,7 +247,7 @@ class Asks(unittest.TestCase):
 
     def test_already_answered_closed_or_unknown(self):
         ok, said = self.go(answer="q-9-9", pick=["A"], why="w")
-        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.GONE_ASK))
+        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.say("gone_ask")))
         ok, said = self.go(answer="zz", why="w")
         self.assertIn("沒有這個編號", said)
 
@@ -266,12 +266,12 @@ class Asks(unittest.TestCase):
     def test_off_no_sender_or_itself(self):
         self.ask("6-1", [Q1])
         self.bridge.host.chan(self.ch)[agentanswer.FLAG] = False
-        self.assertEqual(self.go(answer="q-6-1", pick=["A"], why="w"), (False, "沒送：" + agentanswer.OFF))
+        self.assertEqual(self.go(answer="q-6-1", pick=["A"], why="w"), (False, "沒送：" + agentanswer.say("off")))
         del self.bridge.host.chan(self.ch)[agentanswer.FLAG]
         self.assertEqual(asyncio.run(agentanswer.answer(self.bridge, self.ch, None, {"answer": "q-6-1", "pick": ["A"]})),
-                         (False, "沒送：" + agentanswer.NO_SENDER))
+                         (False, "沒送：" + agentanswer.say("no_sender")))
         self.assertEqual(asyncio.run(agentanswer.answer(self.bridge, self.ch, self.ch, {"answer": "q-6-1", "pick": ["A"]})),
-                         (False, "沒送：" + agentanswer.SELF))
+                         (False, "沒送：" + agentanswer.say("self")))
         self.assertIsNotNone(ask.load("6-1"))
         self.assertEqual(len(self.bridge.host.audits), 3, "each refusal said")
 
@@ -306,7 +306,7 @@ class Menus(unittest.TestCase):
         token = self.post()
         self.menus.open[token]["deadline"] = 9999999999
         ok, said = self.answer(token, [self.first], key="1", why="w")
-        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.COUNTDOWN))
+        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.say("countdown")))
         self.assertEqual(self.pressed, [])
 
     def test_claude_codes_last_check_is_the_owners_however_worded(self):
@@ -326,7 +326,7 @@ class Menus(unittest.TestCase):
                 self.first = view
                 token = self.post()
                 ok, said = self.answer(token, [view], key="1", why="w")
-                self.assertEqual((ok, said), (False, "沒送：" + agentanswer.COUNTDOWN))
+                self.assertEqual((ok, said), (False, "沒送：" + agentanswer.say("countdown")))
                 self.assertEqual(self.pressed, [])
 
     def test_waiting_lists_the_menu(self):
@@ -340,7 +340,7 @@ class Menus(unittest.TestCase):
         self.menus.open["p1"] = {"channel": self.ch.id, "title": "/model", "actions": [("enter", "select")], "msg": 5}
         self.assertNotIn("m-p1", agentanswer.waiting_said(self.bridge, self.ch))
         ok, said = self.answer("p1", ["panel"], key="enter", why="w")
-        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.PANEL))
+        self.assertEqual((ok, said), (False, "沒送：" + agentanswer.say("panel")))
         self.assertEqual(self.pressed, [])
 
     def test_a_key_not_offered(self):

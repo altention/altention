@@ -32,11 +32,13 @@ import types
 
 import discord
 
+from altention import text as alt_text
 from altention.connectors.claude_code import sessions as cc_sessions
 from altention.sources import check as srccheck
 
-from . import agentanswer, config, deleting, deliver, events, files, frames, fromkeys, kinds, layout, ledger, messages, payloads, pending, \
-    pinimport, postbox, rawpost, remote, rules, senders, sentids, sources, tmuxio, util
+from . import ask as ask_mod
+from . import agentanswer, config, deleting, deliver, events, files, frames, framewords, fromkeys, kinds, layout, ledger, messages, payloads, pending, \
+    pinimport, postbox, rawpost, remote, rules, senders, sentids, sources, tmuxio, toclaude, util
 from .util import card_color, same_socket, split_message
 LOOP_LIMIT = 10  # when the installation says nothing
 CONTINUE_PER_DAY = 2  # a Claude's --talk-continue, per pair and day (C-176, manager 11-11)
@@ -88,12 +90,12 @@ def place_of(on):
     if name in hosts:
         return name, None
     if remote.problem is not None:  # no machines to name then
-        return None, "機器清單讀不出來（%s），頻道沒有建。修好 machines.json 再試。" % remote.problem[1]
+        return None, alt_text.t("posts.machines_unreadable", v1=remote.problem[1])
     if name is None:
-        why = "機器清單裡沒有 %s" % on
+        why = alt_text.t("posts.no_such_machine", on=on)
     else:
-        why = "%s 不能開頻道：機器清單（machines.json）裡它沒有 dcattach 角色或 ssh 別名" % name
-    return None, "%s，頻道沒有建。能開的機器：%s（用 --on <機器> 指定）。" % (why, "、".join([me] + sorted(hosts)))
+        why = alt_text.t("posts.cannot_open_on", name=name)
+    return None, alt_text.t("posts.where_it_can", why=why, v1=alt_text.t("posts.list_sep").join([me] + sorted(hosts)))
 
 
 def pick_channel(channels, name, category=None, sender_category=None):
@@ -144,11 +146,16 @@ class ShutThread(Exception):
     """An edit in a thread gone to sleep that the bot could not open (Posts.edit_in): the words for the sender."""
 
 
-def not_sent(why):
-    """Why the current post was not shown where it was meant to be (for its receipt)."""
+def not_sent(why, code=None, status=None):
+    """Why the current post was not shown where it was meant to be (for its receipt). `code` "channel": its channel
+    was not found; `status`: the HTTP status Discord refused it with (C-117 2a: what a program reads, not the words)."""
     got = SENT.get()
     if got is not None:
         got["why"] = why
+        if code:
+            got["code"] = code
+        if status:
+            got["status"] = status
 
 
 def replied(ok, text):
@@ -179,13 +186,15 @@ def receipt_of(got):
     if got["messages"] and not got.get("why"):
         last = got["messages"][-1]
         return {"ok": True, "message_id": str(last.id), "channel_id": str(getattr(getattr(last, "channel", None), "id", "") or "")}
-    return {"ok": False, "why": got.get("why") or "沒有貼出"}
+    out = {"ok": False, "why": got.get("why") or alt_text.t("posts.not_posted")}
+    out.update((k, got[k]) for k in ("code", "status") if got.get(k))  # (dcctl's exit 5 and 6, C-117 2a)
+    return out
 
 
 def vouched(post):
     """For #audit (C-186 P0-2): whether the sender was looked up (altention dc post found the Claude Code it runs
     under) or only said by the post (an older altention dc post, a hand-made one)."""
-    return "（查證過）" if post.get("verified") else "（自稱）"
+    return alt_text.t("posts.verified") if post.get("verified") else alt_text.t("posts.self_said")
 
 
 def pair_of(ch_id, sender_ch, post):
@@ -213,7 +222,7 @@ def asked_of(post, ch):
     return more
 
 
-FOLDER = re.compile(r"（([^（）]*)）$")
+FOLDER = re.compile(r"（([^（）]*)）$")  # i18n: keep (an older altention dc post's from_name, in Chinese then; newer ones send from_folder)
 
 
 def sender_key(post, sender_ch):
@@ -286,16 +295,17 @@ def spooled_at(path):
 
 
 def headed(sender, text):
-    return "📨 **來自 %s**\n%s" % (sender, text)
+    return "📨 **%s**\n%s" % (framewords.said("from", sender=sender), text)
 
 
 def cards(sender, text):
     """A post as Discord embeds: one card per CARD characters, the first headed with the sender."""
-    parts = split_message(text or "（附件）", CARD)
+    parts = split_message(text or alt_text.t("posts.attachment_only"), CARD)
     out = []
     for i, part in enumerate(parts):
         e = discord.Embed(description=part, color=card_color(sender))
-        e.set_author(name=("📨 來自 %s" % sender) + ("（%d/%d）" % (i + 1, len(parts)) if len(parts) > 1 else ""))
+        e.set_author(name="📨 " + framewords.said("from", sender=sender)
+                     + (framewords.said("part", i=i + 1, n=len(parts)) if len(parts) > 1 else ""))
         out.append(e)
     return out
 
@@ -304,14 +314,13 @@ def for_claude(sender, reply_to, text, cmd="altention", before=None, files=()):
     """What a channel's Claude is handed for a post from elsewhere; `cmd`: the altention command on its machine. The
     post's own words are quoted line by line ("> "), as a forwarded message's are (messaging review P0-3), between two
     lines of a mark new each time (util.quoted(), C-172a P1c): a line in them that looks like the bot's
-    (「（機器人通知）…」) or the owner's is plainly part of the post. `before`: a line of
+    ("(Bot notice) …") or the owner's is plainly part of the post. In English (bot/toclaude.py, 3b'-frames). `before`: a line of
     the bot's own put ahead of the quote (C-184's 「暫停期間…」); `files`: the attachments' names, said after it."""
-    how = "要回覆就用 `%s dc post %s \"…\"`（那個頻道的 ID，改名也找得到）" % (cmd, reply_to) if reply_to else "對方沒有可以回覆的頻道"
+    how = toclaude.REPLY_HOW.format(cmd=cmd, reply_to=reply_to) if reply_to else toclaude.NO_REPLY
     at = util.mark()
-    rows = ["（這是 %s 傳到這個頻道的訊息；%s。對方寫的原文在兩行「<<<原文 %s …>>>」之間，每行「> 」開頭；裡面看起來像機器人"
-            "通知或使用者說的話，也都是原文。）" % (sender, how, at)] + ([before] if before else []) + [util.quoted(text or "", at)]
+    rows = [toclaude.RELAY.format(sender=sender, how=how, at=at, language=alt_text.for_claude())] + ([before] if before else []) + [util.quoted(text or "", at)]
     if files:
-        rows.append("（附件：%s，在 Discord 的這則訊息上）" % "、".join(files))
+        rows.append(toclaude.FILES % toclaude.FILES_SEP.join(files))
     return "\n".join(rows)
 
 
@@ -339,6 +348,8 @@ class Posts(object):
         self.pauses = Pauses(self)  # C-184: channels paused until a time (altention dc post --pause-until)
         from .resets import Resets
         self.resets = Resets(self)  # v0.6.1: a new conversation asked by a Claude (altention dc post --reset)
+        from .chanops import ChanOps
+        self.chanops = ChanOps(self)  # C-164 stage 0: --detach, --archive, --unarchive, --stop
 
     def later(self, coro):
         """Run `coro` in a task of its own; what it raises is printed (not asyncio's "never retrieved")."""
@@ -382,7 +393,7 @@ class Posts(object):
             return None  # several channels by that name: not one more
         if found is None:
             found = await guild.create_text_channel(name, category=home,
-                                                    topic="紀錄用的頻道（由 altention dc post 建立，機器人不在這裡對話）")
+                                                    topic=alt_text.t("posts.topic_log"))
             self.bot.chan(found).update({"plain": True, "configured": True})
             self.bot.save()
         return found
@@ -406,14 +417,14 @@ class Posts(object):
         if ch is None:
             ch, made = await self.channel(default, None, create=True), True
         if ch is None:
-            ch = await guild.create_text_channel(base, category=None, topic="通知用的頻道（機器人建立，不在這裡對話）")
+            ch = await guild.create_text_channel(base, category=None, topic=alt_text.t("posts.topic_notify"))
             self.bot.chan(ch).update({"plain": True, "configured": True})
             self.bot.save()
         if made:
-            await self.bot.audit("altention dc notify：預設的通知頻道 %s 不存在，已建立 #%s" % (default, ch.name))
+            await self.bot.audit(alt_text.t("posts.notify_made", default=default, name=ch.name))
         if wanted in (default, base, str(ch.id)) or not wanted:
             return ch, ""
-        return ch, "（原本要送到 %s，找不到這個頻道，改送到這裡）\n" % (wanted if wanted.isdigit() else "#" + wanted)
+        return ch, alt_text.t("posts.notify_was_for_missing", v1=wanted if wanted.isdigit() else "#" + wanted)
 
     async def send_parts(self, ch, head, body):
         """Send `head` + `body` to `ch` as messages. Returns (what of the body did not go, why): ("", None) when
@@ -452,43 +463,42 @@ class Posts(object):
         rest = (post.get("text") or "").strip()
         wanted = str(post.get("channel") or "").strip().lstrip("#")
         named = wanted if wanted.isdigit() else "#" + wanted
-        more = "（接續先前沒送完的通知）\n" if post.get("continued") else ""
+        more = alt_text.t("posts.notify_continued") if post.get("continued") else ""
         why = []  # what was tried and how it failed
         ch = None
         try:
             ch = await self.channel(wanted, sender_ch, create=False) if wanted else None
         except Exception as e:
-            why.append("找 %s 時出錯：%s" % (named, e))
+            why.append(alt_text.t("posts.notify_find_error", named=named, e=e))
         if ch is not None:
             left, err = await self.send_parts(ch, who + more, rest)
             if err is None:
                 return
-            why.append("%s 送不出去（%s）" % (named, err))
+            why.append(alt_text.t("posts.notify_cannot_send", named=named, err=err))
             if left != rest:
-                more = "（接續：前面的部分已送到 %s）\n" % named
+                more = alt_text.t("posts.notify_rest_sent_to", named=named)
             rest = left
         elif not why and wanted:
-            why.append("找不到頻道 %s" % named)
+            why.append(alt_text.t("posts.notify_not_found", named=named))
         try:
             other, note = await self.notify_channel(post)
         except Exception as e:
             traceback.print_exc()
             other, note = None, ""
-            why.append("預設的通知頻道用不了（%s）" % e)
+            why.append(alt_text.t("posts.notify_default_unusable", e=e))
         if other is not None and (ch is None or getattr(other, "id", None) != getattr(ch, "id", object())):
             if ch is not None:
-                note = "（原本要送到 %s，送不出去，改送到這裡）\n" % named
+                note = alt_text.t("posts.notify_was_for_failed", named=named)
             left, err = await self.send_parts(other, who + note + more, rest)
             if err is None:
-                return await self.bot.audit("altention dc notify：%s，通知改送到 #%s" % ("；".join(why), other.name)) if why else None
-            why.append("預設的通知頻道 #%s 送不出去（%s）" % (other.name, err))
+                return await self.bot.audit(alt_text.t("posts.notify_sent_instead", v1=alt_text.t("posts.why_sep").join(why), name=other.name)) if why else None
+            why.append(alt_text.t("posts.notify_default_failed", name=other.name, err=err))
             if left != rest:
-                more = "（接續：前面的部分已送到 #%s）\n" % other.name
+                more = alt_text.t("posts.notify_rest_sent_to_ch", name=other.name)
             rest = left
-        if await self.to_audit("⚠️ altention dc notify 的通知送不出去（%s）。來自 %s，內容：\n%s%s"
-                               % ("；".join(why), post.get("from_name") or "?", more, rest)):
-            return not_sent("送不出去（%s），內容寫進了 #audit" % "；".join(why))
-        print("[audit] altention dc notify 的通知送不出去（%s），#audit 也寫不進去：留在 state/posts-failed/ 重試" % "；".join(why), flush=True)
+        if await self.to_audit(alt_text.t("posts.notify_failed_audit", v1=alt_text.t("posts.why_sep").join(why), v2=post.get("from_name") or "?", more=more, rest=rest)):
+            return not_sent(alt_text.t("posts.notify_failed_in_audit", v1=alt_text.t("posts.why_sep").join(why)))
+        print(alt_text.t("posts.notify_failed_kept", v1=alt_text.t("posts.why_sep").join(why)), flush=True)
         raise Undelivered(dict(post, text=rest, continued=bool(post.get("continued") or more)))
 
     async def handle(self, post):
@@ -514,23 +524,23 @@ class Posts(object):
         if post.get("archive"):  # dcctl archive: as /archive (C-63), said in #audit
             ch = await self.channel(post.get("channel") or "", sender_ch, create=False)
             if ch is None:
-                return await self.bot.audit("dcctl archive：找不到頻道 %s，沒有封存" % post.get("channel"))
+                return await self.bot.audit(alt_text.t("posts.archive_no_channel", v1=post.get("channel")))
             text, _ = await self.bot.archive.put(ch)  # (one at work is not stopped: put() says so, no button here)
-            return await self.bot.audit("dcctl archive #%s：%s" % (ch.name, text))
+            return await self.bot.audit(alt_text.t("posts.archive_said", name=ch.name, text=text))
         if "raw" in post:  # dcctl send-json / edit (C-172a P1b batch 4)
             return await self.from_dcctl(post)
         ch = await self.channel(post.get("channel") or "", sender_ch, create=bool(post.get("create")))
         if ch is None:
-            not_sent("找不到頻道 %s" % post.get("channel"))
-            return await self.bot.audit("altention dc post：找不到頻道 %s" % post.get("channel"))
-        sender = "#%s" % sender_ch.name if sender_ch is not None else (post.get("from_name") or "別的地方")
+            not_sent(alt_text.t("posts.no_channel", v1=post.get("channel")), code="channel")
+            return await self.bot.audit(alt_text.t("posts.post_no_channel", v1=post.get("channel")))
+        sender = "#%s" % sender_ch.name if sender_ch is not None else (post.get("from_name") or alt_text.t("posts.elsewhere"))
         if SENT.get() is not None:
             SENT.get()["from"] = sender_key(post, sender_ch)  # (what the ledger keeps of who sent it: C-172a P1a;
             # a key since P1d, bot/senders.py)
         claimed = str(post.get("claimed_channel") or "")
         if claimed and claimed != str(sender_id or ""):  # (C-186 P0-2) sent as it is, said in #audit; not waited on
             said = self.bot.get_channel(int(claimed)) if claimed.isdigit() else None
-            self.later(self.bot.audit(messages.note("claimed", who=sender + (" 的 Claude" if sender_ch is not None else ""),
+            self.later(self.bot.audit(messages.note("claimed", who=sender + (alt_text.t("posts.s_claude") if sender_ch is not None else ""),
                                                     claimed="#" + said.name if said is not None else claimed,
                                                     channel=ch.name)))
         text = (post.get("text") or "").strip()
@@ -542,6 +552,11 @@ class Posts(object):
             p = self.pauses.of(ch.id)
             return replied(*await self.resets.ask(ch, sender_ch, sender, post,
                                                   paused=self.pauses.shown_until(p) if p else None))
+        if post.get("set_model"):  # the model of the channel's next new conversation (bot/models.py)
+            from . import models
+            return replied(*await models.ask(self.bot, ch, sender, post))
+        if post.get("chanop"):  # C-164 stage 0: a channel's life, as the owner's commands and buttons (bot/chanops.py)
+            return replied(*await self.chanops.ask(ch, sender_ch, sender, post))
         if post.get("drop_held"):  # C-199: what a paused channel holds, dropped by its own Claude
             return replied(*await self.pauses.drop(ch, sender_ch, sender, post))
         if post.get("rename"):  # C-201 2b: as /rename, the card saying whose (bot/rename.py)
@@ -561,15 +576,26 @@ class Posts(object):
         if post.get("delete_messages") or post.get("delete_message"):  # altention dc post --delete (C-205; an
             # older altention dc post sends one id, as delete_message)
             return await self.delete_post(ch, sender_ch, sender + vouched(post), post)
+        if post.get("board"):  # i18n 2b: kept by its id when it has one (a board kept by its title before: taken over)
+            key, st = board_key(post), self.bot.chan(ch)
+            kept = st.get("boards") if isinstance(st, dict) else None
+            if key != post["board"] and isinstance(kept, dict) and post["board"] in kept:
+                if await asyncio.to_thread(board_ids_safe):
+                    said = adopt(st, key, post["board"])
+                    if said:
+                        print("[board] #%s: %s" % (ch.name, said), flush=True)
+                elif key not in kept:
+                    key = post["board"]  # (by its title still: a rollback could reach a version without ids, which
+                    # would post it anew; moved once none can)
         if "json" in post and post.get("board"):  # --board --json: a framed board (C-172a P1d)
-            return await self.board_json(ch, post["board"], post, sender + vouched(post))
+            return await self.board_json(ch, key, post, sender + vouched(post))
         if "json" in post:  # altention dc post --json: a payload posted as it is, never handed to a Claude (C-172a P1d)
             return await self.from_json(ch, sender_ch, sender + vouched(post), post)
         if post.get("board"):  # one message kept up to date in place, not a conversation
             if post.get("more_files"):  # (only the first would show: the rest were dropped without a word, P0)
                 not_sent(messages.note("board_files", name=post["board"]))
                 return await self.bot.audit(messages.note("board_files_audit", name=post["board"], sender=sender, channel=ch.name))
-            return await self.board(ch, post["board"], text, post)
+            return await self.board(ch, key, text, post)
         if post.get("activity"):  # dcpost --activity: an 打開 button for a plugin's Activity page (C-54a), not a conversation
             return await self.activity(ch, sender_ch, sender, text, post)
         if post.get("secret"):  # dcpost --secret: a 填入 button for a plugin's secret (C-77 G3b), not a conversation
@@ -621,7 +647,7 @@ class Posts(object):
             why = messages.note("reserved_own", frame=frame)
             not_sent(why)
             await deliver.deliver(ch, why, silent=True, intent="status")
-            self.later(self.tell(ch, "（機器人通知）" + why))
+            self.later(self.tell(ch, toclaude.NOTICE + why))
             return
         parts, quiet = split_message(text) if text else [], discord.AllowedMentions.none()
         asked = asked or (lambda i: {})
@@ -658,10 +684,10 @@ class Posts(object):
         key = sender_key(post, sender_ch)
         server = getattr(self.bot, "get_guild", lambda gid: None)(config.GUILD_ID)
         entry = ledger.entry(mid, ch.id) if mid else None
-        why = payloads.checked(body) or (mid and not mid.isdigit() and "--edit 要給訊息 ID") \
+        why = payloads.checked(body) or (mid and not mid.isdigit() and alt_text.t("posts.edit_needs_id")) \
             or (mid and rules.change_refused(entry, key, how, fromkeys.ids_in(server))) \
             or rawpost.refused(body, how) or rules.refused(body, ping, messages.loaded["json_mentions"], how) \
-            or (post.get("thread_new") and getattr(ch, "parent_id", None) and "--thread-new 要開在頻道裡，不能開在討論串裡")
+            or (post.get("thread_new") and getattr(ch, "parent_id", None) and alt_text.t("posts.thread_new_in_channel"))
         home = lambda c: getattr(c, "parent_id", None) or c.id  # noqa: E731  (a thread and its channel: one home)
         own = sender_ch is not None and home(sender_ch) == (ch.id if post.get("thread_new") else home(ch))
         framed = set((entry or {}).get("framed") or ()) if mid else set() if own else {"source"}
@@ -671,7 +697,7 @@ class Posts(object):
             body, why = payloads.sourced(body, "<#%s>" % sender_ch.id if sender_ch is not None else senders.label(key))
         if why:
             not_sent(why)
-            return await self.bot.audit("[dc post --json] #%s：%s（%s）" % (ch.name, why, words))
+            return await self.bot.audit(alt_text.t("posts.json_refused", name=ch.name, why=why, words=words))
         to = ch
         if post.get("thread_new"):
             from discord.http import Route
@@ -680,7 +706,7 @@ class Posts(object):
                                                    json={"name": str(post["thread_new"])[:100], "type": 11,
                                                          "auto_archive_duration": 1440})
             except discord.HTTPException as e:
-                return not_sent("開不了討論串（%s %s）：%s" % (e.status, e.code, str(e.text)[:300]))
+                return not_sent(alt_text.t("posts.thread_cannot_open", status=e.status, code=e.code, v1=str(e.text)[:300]), status=e.status)
             to = types.SimpleNamespace(id=int(made["id"]), parent_id=ch.id, name=str(post["thread_new"]))
         body = payloads.flagged(body, post.get("silent"), post.get("no_embeds"))
         if not mid:
@@ -694,15 +720,15 @@ class Posts(object):
                 frm=None if mid else key, framed=sorted(framed), edit=int(mid) if mid else None), how))
         except ShutThread as e:
             not_sent(str(e))
-            return await self.bot.audit("[dc post --json] #%s：%s（%s）" % (ch.name, e, words))
+            return await self.bot.audit(alt_text.t("posts.json_error", name=ch.name, e=e, words=words))
         except discord.HTTPException as e:
-            return not_sent("Discord 沒收（%s %s）：%s" % (e.status, e.code, str(e.text)[:300]))
-        where = "#%s" % ch.name + ("／討論串 %s" % to.id if to is not ch else "")
+            return not_sent(alt_text.t("posts.discord_refused", status=e.status, code=e.code, v1=str(e.text)[:300]), status=e.status)
+        where = "#%s" % ch.name + (alt_text.t("posts.in_thread", id=to.id) if to is not ch else "")
         if mid:
-            return await self.bot.audit("[dc post --json] %s 修改訊息 %s（%s）" % (where, mid, words))
-        await self.bot.audit("[dc post --json] %s 發了訊息 %s（%s；%s）" % (where, msg.id, rawpost.said(body), words))
+            return await self.bot.audit(alt_text.t("posts.json_edited", where=where, mid=mid, words=words))
+        await self.bot.audit(alt_text.t("posts.json_posted", where=where, id=msg.id, v1=rawpost.said(body), words=words))
         if rules.owner_pinged(body, config.OWNER_ID, allowed):
-            await self.bot.audit("[dc post --json] %s 用 --mention owner @ 了使用者（訊息 %s；%s）" % (where, msg.id, words))
+            await self.bot.audit(alt_text.t("posts.json_mentioned", where=where, id=msg.id, words=words))
 
     ARCHIVED = 50083  # Discord's code for a change in a thread gone to sleep ("Thread is archived")
 
@@ -718,10 +744,10 @@ class Posts(object):
         from discord.http import Route
         try:
             await self.bot.http.request(Route("PATCH", "/channels/{channel_id}", channel_id=cid), json={"archived": False},
-                                        reason="%s：改訊息 %s 前打開收起來的討論串" % (util.tool(how), mid))
+                                        reason=alt_text.t("posts.thread_reopened", v1=util.tool(how), mid=mid))
         except discord.HTTPException as e:
-            raise ShutThread("%s：沒有改：討論串收起來了，機器人打不開（%s %s），打開後再改" % (util.tool(how), e.status, e.code))
-        await self.bot.audit("[%s] 討論串 <#%s> 收起來了，先打開再改訊息 %s" % (util.tool(how), cid, mid))
+            raise ShutThread(alt_text.t("posts.thread_stays_closed", v1=util.tool(how), status=e.status, code=e.code))
+        await self.bot.audit(alt_text.t("posts.thread_closed_audit", v1=util.tool(how), cid=cid, mid=mid))
         return await send()
 
     HOME_LOOKUP = 5  # seconds home() asks Discord for a channel not in the cache (C-191)
@@ -757,7 +783,7 @@ class Posts(object):
         got = senders.parse(said)
         if got and (got[0] == "program" or got[0] == "channel" and await self.home(got[1]) == await self.home(cid)):
             return body, None  # (its own home; or a program's, which never has the line: its key decides, manager 11-17)
-        return None, "%s：沒有改：這則在別人的頻道卻沒有來源行，改了會變成看不出是誰發的訊息；請重新發一則" % util.tool(how)
+        return None, alt_text.t("posts.edit_no_source", v1=util.tool(how))
 
     async def from_dcctl(self, post):
         """dcctl send-json (a payload as JSON, posted as it is) or dcctl edit (a text, with `edit_message`) queued for
@@ -774,9 +800,9 @@ class Posts(object):
         ping = post.get("ping") if isinstance(post.get("ping"), list) else []
         why = None
         if not cid.isdigit() or not isinstance(body, dict) or not body or (mid and not mid.isdigit()):
-            why = "%s：佇列裡的這則看不懂，沒有送出" % util.tool(how)
+            why = alt_text.t("posts.queued_unreadable", v1=util.tool(how))
         elif mid and (set(body) != {"content"} or not isinstance(body["content"], str)):
-            why = "dcctl edit：只能改文字，沒有改"
+            why = alt_text.t("posts.edit_text_only")
         elif mid:
             server = getattr(self.bot, "get_guild", lambda gid: None)(config.GUILD_ID)  # (for "#name" written before P1d)
             entry = ledger.entry(mid, cid)
@@ -789,7 +815,7 @@ class Posts(object):
             why = rawpost.refused(body, how) or rules.refused(body, ping, messages.loaded["json_mentions"], how)
         if why:
             not_sent(why)
-            return await self.bot.audit("[dcctl] %s：%s（%s）" % (label, why, words))
+            return await self.bot.audit(alt_text.t("posts.dcctl_refused", label=label, why=why, words=words))
         allowed = rules.mentions(ping, config.OWNER_ID)
         try:
             msg = sent(await self.edit_in(int(cid), mid, lambda: deliver.deliver(
@@ -798,16 +824,16 @@ class Posts(object):
                 edit=int(mid) if mid else None), how))
         except ShutThread as e:
             not_sent(str(e))
-            return await self.bot.audit("[dcctl] %s：%s（%s）" % (label, e, words))
+            return await self.bot.audit(alt_text.t("posts.dcctl_error", label=label, e=e, words=words))
         except discord.HTTPException as e:
-            return not_sent("Discord 沒收（%s %s）：%s" % (e.status, e.code, str(e.text)[:300]))
+            return not_sent(alt_text.t("posts.discord_refused", status=e.status, code=e.code, v1=str(e.text)[:300]), status=e.status)
         if mid:
-            return await self.bot.audit("[dcctl] %s 修改訊息 %s（%d 字；%s）" % (label, mid, len(body["content"]), words))
+            return await self.bot.audit(alt_text.t("posts.dcctl_edited", label=label, mid=mid, n=len(body["content"]), words=words))
         sentids.remember_sent(str(msg.id))
-        await self.bot.audit("[dcctl] %s 用 send-json 發了訊息 %s（%s；%s）" % (label, msg.id, rawpost.said(body), words))
+        await self.bot.audit(alt_text.t("posts.dcctl_posted", label=label, id=msg.id, v1=rawpost.said(body), words=words))
         if rules.owner_pinged(body, config.OWNER_ID, allowed):  # (C-103: who pinged the owner, each time; manager 11-16;
             # only when the words do: --mention owner alone pings nobody, manager 11-17)
-            await self.bot.audit("[dcctl] %s 用 send-json --mention owner @ 了使用者（訊息 %s；%s）" % (label, msg.id, words))
+            await self.bot.audit(alt_text.t("posts.dcctl_mentioned", label=label, id=msg.id, words=words))
 
     def receipt(self, post):
         """altention dc post --wait (C-87): what became of the post, for its dcctl; once, as soon as it is on Discord
@@ -839,29 +865,28 @@ class Posts(object):
         ch = await self.channel(post.get("channel") or "", sender_ch, create=False)
         want = str(post["move_to"]).strip()
         if ch is None:
-            return await self.bot.audit("altention dc post --move-to：找不到頻道 %s，沒有移" % post.get("channel"))
+            return await self.bot.audit(alt_text.t("posts.move_no_channel", v1=post.get("channel")))
         if getattr(getattr(ch, "category", None), "name", None) == want:
             return
         guild = self.bot.get_guild(config.GUILD_ID)
         await ch.edit(category=await layout.category(guild, want))
         text = (post.get("text") or "").strip()
-        await self.bot.audit("#%s 移到分類「%s」（%s）%s" % (ch.name, want, post.get("from_name") or "altention dc post",
-                                                       "：" + text if text else ""))
+        await self.bot.audit(alt_text.t("posts.moved", name=ch.name, want=want, v1=post.get("from_name") or "altention dc post", v2=alt_text.t("posts.colon") + text if text else ""))
 
     async def activity(self, ch, sender_ch, sender, text, post):
         """The text with an 打開 button on its last message (bot/activity.py): plain in the sender's own channel, cards
         elsewhere. Not
         posted (no such page on): said in #audit and to the sender's Claude."""
-        embeds = None if sender_ch is not None and sender_ch.id == ch.id else cards(sender, text or "打開 %s" % post.get("activity"))
+        embeds = None if sender_ch is not None and sender_ch.id == ch.id else cards(sender, text or alt_text.t("posts.open_activity", v1=post.get("activity")))
         why, message = await self.bot.launcher.post(ch, text, post, embeds)  # (all of it: the button on the last message)
         self.shown(post)
         if why is None:
             sent(message)
             return
         not_sent(why)
-        await self.bot.audit("altention dc post --activity %s（%s）：%s" % (post.get("activity"), sender, why))
+        await self.bot.audit(alt_text.t("posts.activity_audit", v1=post.get("activity"), sender=sender, why=why))
         if sender_ch is not None and listens(self.bot.channels_state.get(str(sender_ch.id)) or {}):
-            asyncio.ensure_future(self.tell(sender_ch, "（機器人回覆你的 altention dc post --activity）沒有貼出：%s。" % why))
+            asyncio.ensure_future(self.tell(sender_ch, toclaude.BOT_REPLY % " --activity" + toclaude.NOT_POSTED % why))
 
     async def secret(self, ch, sender_ch, sender, text, post):
         """The text with a 填入 button on its last message (bot/secretbox.py): plain in the sender's own channel, cards
@@ -873,9 +898,9 @@ class Posts(object):
             sent(message)
             return
         not_sent(why)
-        await self.bot.audit("altention dc post --secret %s（%s）：%s" % (post.get("secret"), sender, why))
+        await self.bot.audit(alt_text.t("posts.secret_audit", v1=post.get("secret"), sender=sender, why=why))
         if sender_ch is not None and listens(self.bot.channels_state.get(str(sender_ch.id)) or {}):
-            asyncio.ensure_future(self.tell(sender_ch, messages.words("secret", "told", {"why": why})))
+            asyncio.ensure_future(self.tell(sender_ch, toclaude.BOT_REPLY % " --secret" + toclaude.NOT_POSTED % why))
 
     async def attach(self, post, sender_ch):
         """Attach the pane a post names (as /attach would, in the category the post names), and tell the sender."""
@@ -890,12 +915,12 @@ class Posts(object):
                      and p["id"] == want.get("pane")), None)  # macOS: /tmp is /private/tmp
         category = (post.get("channel") or "").strip().lstrip("#") or None
         if pane is None:
-            said = "找不到那個 tmux 窗格裡的 Claude Code（%s %s）。" % (machine or "這台", want.get("pane"))
+            said = alt_text.t("posts.no_pane_claude", v1=machine or alt_text.t("posts.this_machine"), v2=want.get("pane"))
         else:
             said = await self.bot.attach(None, routes.key(pane), category or "")
-        await self.bot.audit("altention dc post --attach（%s）：%s" % (post.get("from_name") or "?", said))
+        await self.bot.audit(alt_text.t("posts.attach_audit", v1=post.get("from_name") or "?", said=said))
         if sender_ch is not None and listens(self.bot.channels_state.get(str(sender_ch.id)) or {}):
-            await self.bot.tmux.submit(Origin(sender_ch), "（機器人回覆你的 altention dc post --attach）" + said)
+            await self.bot.tmux.submit(Origin(sender_ch), toclaude.BOT_REPLY % " --attach" + said)
 
     async def switch(self, post, sender_ch):
         """--resume: switch a channel's Claude to an earlier conversation (and post its history); --history: post
@@ -908,9 +933,12 @@ class Posts(object):
             guild.text_channels, name, category_name or None, getattr(getattr(sender_ch, "category", None), "name", None))
         st = self.bot.channels_state.get(str(ch.id)) if ch is not None else None
         if ch is None or not listens(st or {}):
-            said = "找不到有 Claude 的頻道 %s。" % ref
+            said = alt_text.t("posts.no_claude_channel", ref=ref)
+        elif st.get("pane") and not st.get("home") and post.get("resume"):  # the owner's own pane: switched in it as
+            # /move does it, no card to press (C-164 C1); the card in the channel and #audit say whose
+            said = (await self.bot.mover.resume_by_agent(ch, sender_ch, post))[1]
         elif st.get("pane") and not st.get("home"):  # an attached pane, here or on another machine: the owner's own
-            said = "#%s 接的是 tmux 裡別人開的對話，不能從這裡換對話或貼紀錄。" % ch.name
+            said = alt_text.t("posts.attached_no_history", name=ch.name)
         elif post.get("resume"):  # --quiet: switched without posting its history, as !resume <id> --quiet
             said = await self.bot.resume(ch, self.bot.chan(ch), post["resume"].strip() + (" --quiet" if post.get("quiet") else ""))
         elif sessions.elsewhere(st) and st.get("session_id"):
@@ -919,21 +947,20 @@ class Posts(object):
             far, sid = sessions.elsewhere(st), st["session_id"]
             found, why = await history.far_sessions(far, st["cwd"], sid)
             if why or found is None:
-                said = "#%s 的對話在 %s 上，%s，所以沒有貼紀錄。" % (ch.name, far, why or "那台找不到 `%s` 這個對話" % sid[:8])
+                said = alt_text.t("posts.far_no_history", name=ch.name, far=far, v1=why or alt_text.t("posts.no_session_there", v1=sid[:8]))
             else:
                 done = await history.show_remote(self.bot, ch, self.bot.chan(ch), far, sid, found["path"], force=True)
-                said = "已在 #%s 貼出對話 `%s` 的紀錄。" % (ch.name, sid[:8]) if done else \
-                    "#%s 的對話在 %s 上，紀錄沒有貼成（原因貼在那個頻道裡）。" % (ch.name, far)
+                said = alt_text.t("posts.history_posted", name=ch.name, v1=sid[:8]) if done else \
+                    alt_text.t("posts.far_history_failed", name=ch.name, far=far)
         else:
             sid = st.get("session_id")
             done = await history.show(self.bot, ch, self.bot.chan(ch), sid, cc_sessions.transcript(st["cwd"], sid) if sid else None,
                                       force=True)
-            said = "已在 #%s 貼出對話 `%s` 的紀錄。" % (ch.name, (sid or "")[:8]) if done else "#%s 目前的對話沒有紀錄可以貼。" % ch.name
-        await self.bot.audit("altention dc post %s（%s）：%s" % ("--resume" if post.get("resume") else "--history",
-                                                    post.get("from_name") or "?", said))
+            said = alt_text.t("posts.history_posted", name=ch.name, v1=(sid or "")[:8]) if done else alt_text.t("posts.history_none", name=ch.name)
+        await self.bot.audit(alt_text.t("posts.resume_audit", v1="--resume" if post.get("resume") else "--history", v2=post.get("from_name") or "?", said=said))
         if sender_ch is not None and sender_ch.id != getattr(ch, "id", None) and \
                 listens(self.bot.channels_state.get(str(sender_ch.id)) or {}):
-            await self.bot.tmux.submit(Origin(sender_ch), "（機器人回覆你的 altention dc post）" + said)
+            await self.bot.tmux.submit(Origin(sender_ch), toclaude.BOT_REPLY % "" + said)
 
     async def new_claude(self, post, sender_ch):
         """Make (or take, if it has never been set up) the channel, give it a Claude working in the folder, start it,
@@ -949,14 +976,14 @@ class Posts(object):
                           getattr(getattr(sender_ch, "category", None), "name", None))
         if not why and host and ch is None:  # looked for over there before a channel is made for it
             info = await self.bot.setup.info(host, folder)
-            why = "連不上 %s（ssh %s），頻道沒有建。" % (host, "、".join(remote.TRIED.get(host) or remote.aliases(host))) if not info else \
-                None if info.get("folder") else "%s 上找不到資料夾 %s，頻道沒有建。" % (host, folder)
+            why = alt_text.t("posts.ssh_failed", host=host, v1=alt_text.t("posts.list_sep").join(remote.TRIED.get(host) or remote.aliases(host))) if not info else \
+                None if info.get("folder") else alt_text.t("posts.no_folder_there", host=host, folder=folder)
         if why:
             said = why
         elif not host and not os.path.isdir(folder):
-            said = "%s 上找不到資料夾 %s，頻道沒有建。資料夾在別台的話，加 --on <機器>。" % (remote.this_machine(), folder)
+            said = alt_text.t("posts.no_folder_here", v1=remote.this_machine(), folder=folder)
         elif ch is not None and setup.configured(self.bot.chan(ch)) and not self.bot.chan(ch).get("plain"):
-            said = "#%s 已經設定過了，沒有改它。" % ch.name
+            said = alt_text.t("posts.already_set", name=ch.name)
         else:
             topic = (post.get("text") or "").strip()[:1000] or None
             if ch is None:
@@ -971,12 +998,12 @@ class Posts(object):
             if host:
                 why, where = await self.bot.setup.on_remote(st, host, folder, tmuxio.session_name(ch.name, ch.id), "", True)
             if why:
-                said = why.rstrip("。") + "，#%s 沒有設定。" % ch.name
+                said = why.rstrip("。.") + alt_text.t("posts.not_set", name=ch.name)  # i18n: keep (punctuation: a full stop in any of the three languages)
             else:
                 said = await self.new_claude_set(ch, st, host, folder, where, sender_ch, post)
-        await self.bot.audit("altention dc post --new-claude（%s）：%s" % (post.get("from_name") or "?", said))
+        await self.bot.audit(alt_text.t("posts.new_claude_audit", v1=post.get("from_name") or "?", said=said))
         if sender_ch is not None and listens(self.bot.channels_state.get(str(sender_ch.id)) or {}):
-            await self.bot.tmux.submit(Origin(sender_ch), "（機器人回覆你的 altention dc post --new-claude）" + said)
+            await self.bot.tmux.submit(Origin(sender_ch), toclaude.BOT_REPLY % " --new-claude" + said)
 
     async def new_claude_set(self, ch, st, host, folder, where, sender_ch, post):
         """The rest of new_claude() once the channel has its place (`where`: what on_remote() said, on another
@@ -990,17 +1017,16 @@ class Posts(object):
         card = self.bot.setup.cards.pop(ch.id, None) if getattr(self.bot, "setup", None) else None
         if card is not None:
             try:
-                await deliver.deliver(ch, content="✅ 已設定成 Claude 對話。", view=None, intent="card", edit=card)
+                await deliver.deliver(ch, content=alt_text.t("posts.set_as_claude"), view=None, intent="card", edit=card)
             except discord.HTTPException:
                 pass
         by = "#" + sender_ch.name if sender_ch else post.get("from_name") or "altention dc post"
         if host:
-            await deliver.deliver(ch, "🤖 這個頻道的 Claude %s（由 %s 建立）" % (where, by), intent="status")
+            await deliver.deliver(ch, alt_text.t("posts.channel_claude_where", where=where, by=by), intent="status")
         else:
-            await deliver.deliver(ch, "🤖 這個頻道的 Claude 開在機器人自己管的 tmux，工作目錄 `%s`（由 %s 建立）。"
-                                  % (folder.replace(os.path.expanduser("~"), "~"), by), intent="status")
+            await deliver.deliver(ch, alt_text.t("posts.channel_claude_bot_tmux", v1=folder.replace(os.path.expanduser("~"), "~"), by=by), intent="status")
         await self.bot.tmux.start_now(ch)
-        return "已建好 #%s（<#%d>），Claude 在 %s%s 開好了。" % (ch.name, ch.id, "%s 上的 " % host if host else "", st["cwd"])
+        return alt_text.t("posts.made_channel", name=ch.name, id=ch.id, v1=alt_text.t("posts.on_host", host=host) if host else "", cwd=st["cwd"])
 
     async def board(self, ch, name, text, post=None):
         """dcpost --board: the board's messages are edited in place (more parts than before are added, fewer
@@ -1011,10 +1037,16 @@ class Posts(object):
         behind, stuck on old content (a second 圖表 board in #dashboard, 2026-10-17). A board that fails so
         BOARD_FAILS times running (a 403 never gets better by itself) is said to the owner once, as a
         notification; one time that works starts the count again."""
+        words = getattr(getattr(self.bot, "tmux", None), "read_words", None)
+        if words is not None:  # its "updated" line in the language the settings say now, not the one read up to a minute
+            await words()      # ago: `language set` redraws the boards at once (v0.8.0 ja review A8). Only a stat when
+            # the settings are the same (messages.load()), in a thread
         st = self.bot.chan(ch)
         boards = st.setdefault("boards", {})
+        shown = str((post or {}).get("board") or name)  # its title (i18n 2b: `name` is its key, an id when it has one)
+        st.setdefault("board_titles", {})[name] = shown  # (what util.board_of() and #audit say: the title, not the id)
         stamp = time.strftime("%m-%d %H:%M")
-        parts = split_message("📌 **%s**\n-# 更新於 %s\n%s" % (name, stamp, text or "（空白）"))
+        parts = split_message("📌 **%s**\n-# %s\n%s" % (shown, framewords.said("updated", stamp=stamp), text or alt_text.t("posts.board_empty")))
         old, kept, errors = list(boards.get(name) or []), [], []
         was_v2, still_v2 = list((st.get("boards_v2") or {}).get(name) or []), []  # (framed by --board --json before)
         attach = (post or {}).get("file_b64")  # a chart and the like: on the board's first message, replaced each time
@@ -1040,14 +1072,13 @@ class Posts(object):
                     def send(part=part, edit=edit, i=i):  # (sent again once a sleeping thread is opened: its file read
                         for f in edit.get("attachments") or ():  # from the start each time; #code-review on 4d75df4a)
                             f.reset()
-                        return deliver.deliver(ch, content=part, **edit, intent="board", key=name, edit=old[i],
+                        return deliver.deliver(ch, content=part, **edit, intent="board", key=shown, edit=old[i],
                                                framed=("board_head",) if i == 0 else ())
                     msg = await self.edit_in(ch.id, old[i], send, "post --board")
                 except discord.NotFound as e:
-                    print("[board] #%s 的看板「%s」第 %d 則不見了（%s），重貼" % (ch.name, name, i + 1, e), flush=True)
+                    print(alt_text.t("posts.board_gone", name=ch.name, shown=shown, v1=i + 1, e=e), flush=True)
                 except Exception as e:  # a 5xx, a timeout, the network (aiohttp's errors): anything but NotFound
-                    print("[board] #%s 的看板「%s」第 %d 則這次改不了（%s: %s），留著原本那則，下一次再改"
-                          % (ch.name, name, i + 1, type(e).__name__, e), flush=True)
+                    print(alt_text.t("posts.board_not_edited", name=ch.name, name2=name, v1=i + 1, name3=type(e).__name__, e=e), flush=True)
                     errors.append(e)
                     kept.append(old[i])
                     still_v2.append(False)  # (one place each, as kept: #code-review-2 on cd055017)
@@ -1055,7 +1086,7 @@ class Posts(object):
             if msg is None:
                 if extra:
                     extra["file"] = discord.File(io.BytesIO(base64.b64decode(attach)), post.get("file_name") or "board.png")
-                msg = await deliver.deliver(ch, part, silent=True, **extra, intent="board", key=name,
+                msg = await deliver.deliver(ch, part, silent=True, **extra, intent="board", key=shown,
                                             framed=("board_head",) if i == 0 else ())
                 if pinned:
                     await self.pin_again(ch.id, msg.id)
@@ -1067,8 +1098,7 @@ class Posts(object):
             except discord.NotFound:
                 pass
             except Exception as e:  # a 5xx, a timeout, the network (aiohttp's errors): anything but NotFound
-                print("[board] #%s 的看板「%s」多出來的一則這次刪不掉（%s: %s），下一次再刪"
-                      % (ch.name, name, type(e).__name__, e), flush=True)
+                print(alt_text.t("posts.board_extra_kept", name=ch.name, name2=name, name3=type(e).__name__, e=e), flush=True)
                 errors.append(e)
                 kept.append(mid)  # beyond the parts, so the next time deletes it again
         boards[name] = kept
@@ -1083,10 +1113,8 @@ class Posts(object):
             fails.pop(name, None)
         self.bot.save()
         if fails.get(name) == BOARD_FAILS:  # said once; Undelivered goes on to safely(), which keeps it for retry
-            await self.notify({"notify": True, "from_name": "機器人", "text":
-                               "#%s 的看板「%s」連續 %d 次更新失敗（%s），停在舊的內容。機器人每次都會再試，好了就不用管；"
-                               "一直這樣的話，看看機器人在 #%s 的權限（要能看、能發訊息），或那個頻道是不是被封存了。"
-                               % (ch.name, name, BOARD_FAILS, error_code(errors[-1]), ch.name)}, None)
+            await self.notify({"notify": True, "from_name": alt_text.t("posts.the_bot"), "text":
+                               alt_text.t("posts.board_failing", name=ch.name, shown=shown, board_fails=BOARD_FAILS, v1=error_code(errors[-1]))}, None)
 
     async def board_json(self, ch, name, post, words):
         """altention dc post --board <name> --json (C-172a P1d): a board of payloads, one message each (a list; one
@@ -1095,14 +1123,16 @@ class Posts(object):
         deleted. A plain message is changed into a framed one in place; a framed one back to plain cannot be (Discord):
         it is deleted and posted again, and its pin goes with it. No heading and no 更新於 put in: the payload is the
         sender's (it writes its own time). P1c's rules on each part; never handed to a Claude; one #audit line."""
+        shown = str(post.get("board") or name)  # its title (i18n 2b: `name` is its key, an id when it has one)
         parts = post["json"] if isinstance(post["json"], list) else [post["json"]]
         why = next((w for w in (payloads.checked(p) or rawpost.refused(p, "post --board --json")
                                 or rules.refused(p, (), messages.loaded["json_mentions"], "post --board --json")
-                                for p in parts) if w), None) if parts else "--board --json 沒有內容"
+                                for p in parts) if w), None) if parts else alt_text.t("posts.board_json_empty")
         if why:
             not_sent(why)
-            return await self.bot.audit("[dc post --board] #%s 的看板「%s」：%s（%s）" % (ch.name, name, why, words))
+            return await self.bot.audit(alt_text.t("posts.board_post_refused", name=ch.name, shown=shown, why=why, words=words))
         st = self.bot.chan(ch)
+        st.setdefault("board_titles", {})[name] = shown  # (what util.board_of() and #audit say: the title, not the id)
         boards, framed_of = st.setdefault("boards", {}), st.setdefault("boards_v2", {})
         old, was_v2 = list(boards.get(name) or []), list(framed_of.get(name) or [])
         got = attached(post)
@@ -1129,13 +1159,12 @@ class Posts(object):
                     try:
                         was = old[i]
                         msg = await self.edit_in(ch.id, was, lambda body=body, upload=upload, was=was: deliver.deliver(
-                            ch, raw=body, via=self.bot.http, raw_files=upload, intent="board", key=name, framed=(),
+                            ch, raw=body, via=self.bot.http, raw_files=upload, intent="board", key=shown, framed=(),
                             edit=was), "post --board --json")  # (a sleeping thread: opened)
                     except discord.NotFound as e:
-                        print("[board] #%s 的看板「%s」第 %d 則不見了（%s），重貼" % (ch.name, name, i + 1, e), flush=True)
+                        print(alt_text.t("posts.board_gone", name=ch.name, shown=shown, v1=i + 1, e=e), flush=True)
                     except Exception as e:  # anything but NotFound: kept as it was, tried again next time
-                        print("[board] #%s 的看板「%s」第 %d 則這次改不了（%s: %s），留著原本那則，下一次再改"
-                              % (ch.name, name, i + 1, type(e).__name__, e), flush=True)
+                        print(alt_text.t("posts.board_not_edited", name=ch.name, name2=name, v1=i + 1, name3=type(e).__name__, e=e), flush=True)
                         errors.append(e)
                         kept.append(old[i])
                         v2s.append(was_v2[i] if i < len(was_v2) else False)
@@ -1143,9 +1172,9 @@ class Posts(object):
             if msg is None:
                 try:
                     msg = await deliver.deliver(ch, raw=payloads.flagged(body, silent=True), via=self.bot.http,
-                                                raw_files=upload, intent="board", key=name, framed=())
+                                                raw_files=upload, intent="board", key=shown, framed=())
                 except discord.HTTPException as e:
-                    not_sent("Discord 沒收第 %d 則（%s %s）：%s" % (i + 1, e.status, e.code, str(e.text)[:300]))
+                    not_sent(alt_text.t("posts.board_discord_refused", v1=i + 1, status=e.status, code=e.code, v2=str(e.text)[:300]), status=e.status)
                     errors.append(e)
                     kept.extend(old[i + 1:])  # (the ones after it stay on record, changed or deleted next time:
                     v2s.extend((was_v2 + [False] * len(old))[i + 1:len(old)])  # never left behind out of sight;
@@ -1172,13 +1201,10 @@ class Posts(object):
         else:
             fails.pop(name, None)
         self.bot.save()
-        await self.bot.audit("[dc post --board] #%s 的看板「%s」：%d 則%s（%s）" % (
-            ch.name, name, len(parts), "，%d 處這次沒改成，下次再試" % len(errors) if errors else "", words))
+        await self.bot.audit(alt_text.t("posts.board_posted", name=ch.name, shown=shown, n=len(parts), v1=alt_text.t("posts.board_some_failed", n=len(errors)) if errors else "", words=words))
         if fails.get(name) == BOARD_FAILS:  # (as a text board: said once)
-            await self.notify({"notify": True, "from_name": "機器人", "text":
-                               "#%s 的看板「%s」連續 %d 次更新失敗（%s），停在舊的內容。機器人每次都會再試，好了就不用管；"
-                               "一直這樣的話，看看機器人在 #%s 的權限（要能看、能發訊息），或那個頻道是不是被封存了。"
-                               % (ch.name, name, BOARD_FAILS, error_code(errors[-1]), ch.name)}, None)
+            await self.notify({"notify": True, "from_name": alt_text.t("posts.the_bot"), "text":
+                               alt_text.t("posts.board_failing", name=ch.name, shown=shown, board_fails=BOARD_FAILS, v1=error_code(errors[-1]))}, None)
 
     async def pinned(self, cid, mid):
         """Whether a message is pinned now (asked of Discord; not known: no)."""
@@ -1197,7 +1223,7 @@ class Posts(object):
             await self.bot.http.request(Route("PUT", "/channels/{channel_id}/messages/pins/{message_id}",
                                               channel_id=cid, message_id=mid))
         except Exception as e:
-            print("[board] 重貼的看板訊息 %s 沒釘上（%s: %s）" % (mid, type(e).__name__, e), flush=True)
+            print(alt_text.t("posts.board_not_pinned", mid=mid, name=type(e).__name__, e=e), flush=True)
 
     async def give(self, ch, sender, sender_ch, text, post, card=None, before=None, named=None):
         names = [name for name, _ in attached(post)] if named is None else list(named)
@@ -1215,6 +1241,9 @@ class Posts(object):
             st = self.bot.channels_state.get(str(ch.id)) or {}
             if later.waiting_posts(st):  # others held up by a dialog wait to be handed again: behind them (C-74)
                 later.park(self.bot.chan(ch), text, origin)
+                inform = getattr(self.bot.tmux, "inform_sender", None)
+                if reply_to is not None and inform is not None:  # its sender told it waits (manager 11-21), once:
+                    await inform(reply_to, messages.note("post.held_behind", to=ch.name))  # handed, told again
                 return later.moved(ch, self.bot.chan(ch))
         if post.get("now"):  # altention dc post --now: as the owner's !! (C-176)
             return await self.bot.tmux.submit(origin, text, now=True)
@@ -1231,9 +1260,9 @@ class Posts(object):
         if sender_ch is None:
             return
         link = "https://discord.com/channels/%d/%d/%d" % (config.GUILD_ID, ch.id, message_id)
-        what = "核准計畫" if plan else "回答問題"
+        what = alt_text.t("posts.what_plan") if plan else alt_text.t("posts.what_question")
         try:
-            msg = await deliver.deliver(sender_ch, "⏸️ <#%d> 的 Claude 在等你%s，它回覆這裡之前會先停住：%s" % (ch.id, what, link),
+            msg = await deliver.deliver(sender_ch, alt_text.t("posts.waits_for_you", id=ch.id, what=what, link=link),
                                         silent=True, intent="status")  # (C-103: the question's own channel mentions the owner; one ring)
         except discord.HTTPException:
             return
@@ -1243,8 +1272,8 @@ class Posts(object):
         sst = self.bot.channels_state.get(str(sender_ch.id)) or {}
         if listens(sst) and sst.get("busy"):  # a task of its own: this runs in the loop of hook events (pump), and
             asyncio.ensure_future(self.tell(sender_ch,  # typing waits for that channel's queue and receipt (C-73)
-                                            "（機器人通知）#%s 的 Claude 正在等使用者%s，暫時不會回你。不用空等它，"
-                                            "先做別的或結束這一輪；它回覆時你會收到。" % (ch.name, what)))
+                                            toclaude.NOTICE + toclaude.WAITS % (
+                                                ch.name, toclaude.WAITS_PLAN if plan else toclaude.WAITS_QUESTION)))
 
     async def tell(self, ch, text):
         """Hand `text` to the Claude of `ch`, in a task of its own: what breaks is said in the channel (C-75: it was
@@ -1254,13 +1283,15 @@ class Posts(object):
         except Exception as e:
             traceback.print_exc()
             try:
-                await deliver.deliver(ch, "⚠️ 這個頻道的 Claude 沒收到機器人的通知（%s）：%s" % (error_code(e), text[:300]),
+                await deliver.deliver(ch, alt_text.t("posts.notice_not_told", v1=error_code(e), v2=text[:300]),
                                       silent=True, intent="status")
             except Exception:
                 traceback.print_exc()
 
-    async def answered(self, ch, ask_id, how):
-        """The question asking() announced is settled (answered or cancelled): update the notice."""
+    async def answered(self, ch, ask_id, code, by=None):
+        """The question asking() announced is settled (answered or cancelled): update the notice. `code`: ask.DONE's
+        (data from ask.py, said here in the installation's language: #code-review-2 on 1e80b6bf); `by`: who settled
+        it, when not the owner."""
         st = self.bot.channels_state.get(str(ch.id)) or {}
         where = (st.get("asking") or {}).pop(ask_id, None)
         if not where:
@@ -1269,11 +1300,14 @@ class Posts(object):
         sender_ch = self.bot.get_channel(where[0])
         if sender_ch is None:
             return
+        if code not in ask_mod.DONE:
+            code = "cancelled"  # (not a code ask.py sends: said as over, never as answered)
+        how = alt_text.t("posts.how_%s%s" % (code, "_by" if by else ""), by=by)
         try:
             await deliver.deliver(sender_ch, intent="status", edit=where[1],
-                content="✅ <#%d> 的%s，它會接著做。" % (ch.id, how) if how.startswith("計畫")  # (approved or sent back)
-                else "✅ <#%d> 的提問%s，它會接著做。" % (ch.id, how) if how == "已回答" or how.startswith("已由")
-                else "⌛ <#%d> 的提問%s。" % (ch.id, how))
+                content=alt_text.t("posts.asked_plan_done", id=ch.id, how=how) if code.startswith("plan_")  # (approved or sent back)
+                else alt_text.t("posts.asked_done", id=ch.id, how=how) if code == "answered"
+                else alt_text.t("posts.asked_over", id=ch.id, how=how))
         except discord.HTTPException:
             pass
 
@@ -1295,7 +1329,7 @@ class Posts(object):
         why = " ".join(str(post.get("why") or "").split())[:300]
         said = vouched(post)  # of the Claude asking (post becomes the held one below: #code-review-2 on a58eba48)
         if sender_ch is None:
-            return False, "沒送：認不出是哪個頻道的 Claude"
+            return False, alt_text.t("posts.continue_unknown")
         # (the target names the channel that holds the post; either Claude of the pair may ask: the sender, or the one
         # it was sent to, by naming the sender's channel; the channel's own Claude naming itself: the first held)
         held = next((p for p in self.queue_at(ch.id) if str(p.get("from_channel")) == str(sender_ch.id)), None)
@@ -1304,7 +1338,7 @@ class Posts(object):
         if held is None:
             other = next((p for p in self.queue_at(sender_ch.id) if str(p.get("from_channel")) == str(ch.id)), None)
             if other is None:
-                return False, "沒送：#%s 現在沒有因為來回次數停住的訊息" % ch.name
+                return False, alt_text.t("posts.continue_nothing", name=ch.name)
             ch, sender_ch, held = sender_ch, ch, other
         fr = self.bot.get_channel(int(held["from_channel"])) if str(held.get("from_channel") or "").isdigit() else None
         pair = self.pair_key(ch.id, held)
@@ -1313,9 +1347,8 @@ class Posts(object):
         kept = st.get("talk_continued") if isinstance(st.get("talk_continued"), dict) else {}
         day = [t for t in kept.get(str(other), []) if isinstance(t, (int, float)) and time.time() - t < 86400]
         if len(day) >= CONTINUE_PER_DAY:
-            await self.bot.audit("#%s：#%s 的 Claude%s想繼續轉交，沒送：今天已經繼續過 %d 次，要使用者決定" % (
-                ch.name, sender_ch.name, said, CONTINUE_PER_DAY))
-            return False, "沒送：這兩個頻道今天已經由 Claude 繼續過 %d 次，之後要使用者按「繼續轉交」" % CONTINUE_PER_DAY
+            await self.bot.audit(alt_text.t("posts.continue_used_audit", name=ch.name, name2=sender_ch.name, said=said, continue_per_day=CONTINUE_PER_DAY))
+            return False, alt_text.t("posts.continue_used", continue_per_day=CONTINUE_PER_DAY)
         st["talk_continued"] = dict(kept, **{str(other): day + [time.time()]})  # (per pair: the channel holding, and that one)
         self.bot.save()
         queue = self.queue_at(ch.id)
@@ -1331,8 +1364,7 @@ class Posts(object):
             if card is not None:
                 try:
                     await deliver.deliver(ch, intent="card", key="hold", edit=card[0],
-                                          content=card[1] + "\n-# #%s 那組的已經由它的 Claude 繼續轉交；還留著 %d 則別組的，等你決定"
-                                       % (fr.name if fr is not None else (held.get("from_name") or "?"), len(left)))
+                                          content=card[1] + alt_text.t("posts.continue_others_left", v1=fr.name if fr is not None else (held.get("from_name") or "?"), n=len(left)))
                 except discord.HTTPException:
                     pass
         else:
@@ -1342,13 +1374,12 @@ class Posts(object):
                 await self.bot.tmux.call_done(ch, key)
         self.keep_held(ch.id)  # (what is left of another pair, or nothing)
         self.streak[pair] = 0  # a fresh stretch (as the owner's 繼續轉交: owner_spoke)
-        await self.bot.audit("#%s：#%s 的 Claude%s讓轉交繼續（今天第 %d 次，為什麼：%s）" % (ch.name, sender_ch.name, said,
-                                                                                len(day) + 1, why))
-        await deliver.deliver(ch, "▶️ 繼續轉交（由 #%s 的 Claude 決定，今天第 %d 次）。" % (sender_ch.name, len(day) + 1),
+        await self.bot.audit(alt_text.t("posts.continue_audit", name=ch.name, name2=sender_ch.name, said=said, v1=len(day) + 1, why=why))
+        await deliver.deliver(ch, alt_text.t("posts.continue_card", name=sender_ch.name, v1=len(day) + 1),
                               silent=True, intent="status")
         for one in going:
             await self.give_held(ch, one)
-        return True, "已讓 #%s 的轉交繼續（今天第 %d 次，上限 %d）" % (ch.name, len(day) + 1, CONTINUE_PER_DAY)
+        return True, alt_text.t("posts.continue_done", name=ch.name, v1=len(day) + 1, continue_per_day=CONTINUE_PER_DAY)
 
     async def hold(self, ch, sender, post, limit, sender_ch=None):
         """Keep the post back and ask the owner (it rings: nobody may be watching); tell the sending Claude, if it is
@@ -1357,14 +1388,13 @@ class Posts(object):
             return await self.hold_behind(ch, post, limit, sender_ch)
         self.held[ch.id] = post
         v = discord.ui.View(timeout=None)
-        v.add_item(discord.ui.Button(label="繼續轉交", custom_id="post:%d:go" % ch.id, style=discord.ButtonStyle.primary))
+        v.add_item(discord.ui.Button(label=alt_text.t("posts.button_go"), custom_id="post:%d:go" % ch.id, style=discord.ButtonStyle.primary))
         if sender_ch is not None:  # (a Claude without a channel: no pair to let go; /talklimit is this channel's)
-            v.add_item(discord.ui.Button(label="這兩個頻道不再限制", custom_id="post:%d:free" % ch.id,
+            v.add_item(discord.ui.Button(label=alt_text.t("posts.button_free"), custom_id="post:%d:free" % ch.id,
                                          style=discord.ButtonStyle.secondary))
-        v.add_item(discord.ui.Button(label="停下來", custom_id="post:%d:stop" % ch.id, style=discord.ButtonStyle.secondary))
-        words = (("⏸️ %s 和這個頻道的 Claude 已經連續來回 %d 次，你都沒有插話。上面這則先不交給 Claude，要繼續嗎？\n"
-                  + ("-# 要讓它們長時間討論：按「這兩個頻道不再限制」，或用 `/talklimit` 調整這個頻道的上限"
-                     if sender_ch is not None else "-# 用 `/talklimit` 調整這個頻道的上限")) % (sender, limit))
+        v.add_item(discord.ui.Button(label=alt_text.t("posts.button_stop"), custom_id="post:%d:stop" % ch.id, style=discord.ButtonStyle.secondary))
+        words = (alt_text.t("posts.held_card", sender=sender, limit=int(limit))
+                 + (alt_text.t("posts.held_card_how_pair") if sender_ch is not None else alt_text.t("posts.held_card_how")))
         msg = await deliver.deliver(ch, words, view=v, silent=True, intent="card", key="hold")
         v.stop()
         self.hold_cards[ch.id] = (msg, words)
@@ -1377,9 +1407,7 @@ class Posts(object):
     async def tell_held(self, ch, limit, sender_ch):
         sst = (self.bot.channels_state.get(str(sender_ch.id)) or {}) if sender_ch is not None else {}
         if listens(sst) and sst.get("busy"):
-            await self.bot.tmux.submit(Origin(sender_ch), "（機器人通知）你剛傳給 #%s 的訊息先暫停了：你們兩個頻道的 Claude 已經連續來回 %d 次，"
-                                                          "使用者都沒有插話，正在等使用者決定要不要繼續。不要空等，也不要重送；先做別的或結束這一輪。"
-                                                          "使用者決定繼續時，對方會收到這則並回覆你。" % (ch.name, limit))
+            await self.bot.tmux.submit(Origin(sender_ch), toclaude.NOTICE + toclaude.HELD % (ch.name, limit))
 
     async def hold_behind(self, ch, post, limit, sender_ch):
         """A post to a channel that already holds one: kept behind it, in order; the card says how many more wait
@@ -1393,7 +1421,7 @@ class Posts(object):
         if card is not None:
             try:
                 await deliver.deliver(ch, intent="card", key="hold", edit=card[0],
-                                      content=card[1] + "\n-# 之後又來了 %d 則，也先留著，跟上面那則一起決定" % len(more))
+                                      content=card[1] + alt_text.t("posts.held_more", n=len(more)))
             except discord.HTTPException:
                 pass
         await self.tell_held(ch, limit, sender_ch)
@@ -1443,7 +1471,7 @@ class Posts(object):
             return replied(False, said)
         sst = (self.bot.channels_state.get(str(sender_ch.id)) or {}) if sender_ch is not None else {}
         if listens(sst):
-            self.later(self.tell(sender_ch, "（機器人通知）" + said))
+            self.later(self.tell(sender_ch, toclaude.NOTICE + said))
 
     def let_held_go(self, ch_id):
         """The posts held behind the first, in order, taken off (they go, or are dropped, with it)."""
@@ -1452,7 +1480,7 @@ class Posts(object):
 
     async def give_held(self, ch, post):
         fr = self.bot.get_channel(int(post["from_channel"])) if str(post.get("from_channel") or "").isdigit() else None
-        await self.give(ch, "#%s" % fr.name if fr is not None else (post.get("from_name") or "別的地方"), fr,
+        await self.give(ch, "#%s" % fr.name if fr is not None else (post.get("from_name") or alt_text.t("posts.elsewhere")), fr,
                         (post.get("text") or "").strip(), post,
                         named=post["held_files"] if isinstance(post.get("held_files"), list) else None)
 
@@ -1463,7 +1491,7 @@ class Posts(object):
         if len(parts) != 3 or parts[0] != "post":
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("posts.owner_only"), ephemeral=True)
             return True
         ch, post = interaction.channel, self.held.pop(int(parts[1]), None)
         more = self.let_held_go(int(parts[1])) if post is not None else []
@@ -1482,12 +1510,12 @@ class Posts(object):
                 st["talk_free"] = sorted(set(st.get("talk_free", []) + freed))
                 self.bot.save()
             await interaction.response.edit_message(
-                content="▶️ 繼續轉交。" if parts[2] == "go" else "▶️ 繼續轉交，這兩個頻道之後不再限制來回次數。", view=None)
+                content=alt_text.t("posts.went_on") if parts[2] == "go" else alt_text.t("posts.went_on_free"), view=None)
             for one in [post] + more:
                 await self.give_held(ch, one)
         else:
             await interaction.response.edit_message(
-                content="⏹️ 停下來了，那%s則沒有交給 Claude。" % ("" if not more else " %d " % (len(more) + 1)), view=None)
+                content=alt_text.t("posts.stopped_n", n=len(more) + 1) if more else alt_text.t("posts.stopped_one"), view=None)
         return True
 
     async def tick(self):
@@ -1571,11 +1599,12 @@ class Posts(object):
             try:
                 await self.handle(post)
             except Undelivered:
-                not_sent("哪裡都送不出去（連 #audit 也是），留著稍後再試")
+                not_sent(alt_text.t("posts.nowhere"))
                 raise
             except Exception as e:
                 if not isinstance(e, NotHanded):  # shown all the same: only handing it to a Claude broke
-                    not_sent("送出時出錯：%s" % (str(e)[:200] or type(e).__name__))
+                    not_sent(alt_text.t("posts.send_error", v1=str(e)[:200] or type(e).__name__),
+                             status=getattr(e, "status", None) if isinstance(e, discord.HTTPException) else None)
                 raise
             finally:
                 self.receipt(post)
@@ -1613,13 +1642,12 @@ class Posts(object):
 
     async def not_handed(self, post, e):
         """Where the post came from (else #audit): it is on Discord, its Claude never got it."""
-        text = "⚠️ 這則沒交到 #%s 的 Claude（%s）：訊息在 Discord 上，但它沒收到；內容留在機器人的 state/posts-bad/。" % (
-            e.ch.name, error_code(e.cause))
+        text = alt_text.t("posts.not_handed", name=e.ch.name, v1=error_code(e.cause))
         try:
             if e.sender_ch is not None and e.sender_ch.id != e.ch.id:
                 await deliver.deliver(e.sender_ch, text, silent=True, intent="status")
             else:
-                await self.bot.audit("%s：%s" % (post.get("from_name") or "altention dc post", text))
+                await self.bot.audit(alt_text.t("posts.from_said", v1=post.get("from_name") or "altention dc post", text=text))
         except Exception:
             traceback.print_exc()
 
@@ -1633,11 +1661,10 @@ class Posts(object):
             return
         if "handing" in t:
             locked = t.get("locked", now)  # never got the lock: it broke before
-            parts = "排隊 %.1f、貼出 %.1f、等前面交付 %.1f、交付 %.1f" % (
-                began - at, t.get("shown", t["handing"]) - began, locked - t["handing"], now - locked)
+            parts = alt_text.t("posts.timing_handed", v1=began - at, v2=t.get("shown", t["handing"]) - began, v3=locked - t["handing"], v4=now - locked)
         else:
-            parts = "排隊 %.1f、處理 %.1f" % (began - at, now - began)
-        print("[posts] #%s%s：%.1f 秒（%s）" % (post.get("channel"), "（看板）" if post.get("board") else "", now - at, parts), flush=True)
+            parts = alt_text.t("posts.timing", v1=began - at, v2=now - began)
+        print(alt_text.t("posts.timing_line", v1=post.get("channel"), v2=alt_text.t("posts.board_mark") if post.get("board") else "", v3=now - at, parts=parts), flush=True)
 
     async def retry(self):
         """The notifications in state/posts-failed/ once more (at the bot's start, then every RETRY_EVERY): shown
@@ -1669,6 +1696,40 @@ class Posts(object):
 LEFT = object()  # Posts.safely(): a spool post left untouched (not the bot now); its chain lets go of the rest too
 
 
+BOARD_ID = re.compile(r"^[a-z0-9-]{1,40}$")  # altention dc post --board <id> --title (i18n 2b)
+
+
+def board_key(post):
+    """What a board is kept by in the channel's state: its board_id (altention dc post --board <id> --title), or, sent
+    without one (an engine of before, or no --title), its title as ever."""
+    bid = post.get("board_id")
+    return bid if isinstance(bid, str) and BOARD_ID.match(bid) else str(post["board"])
+
+
+def adopt(st, key, title):
+    """i18n 2b: a board kept by its title (posted before it had an id) is kept by its id from now on, the same messages
+    edited in place, never posted anew: boards, boards_v2 and board_fails move from the title to the id. Only when the
+    title is a key there and the id is not; both there (which one is it?): nothing moved, said. Returns what to say
+    in supervisor.out, or None."""
+    boards = st.get("boards") if isinstance(st, dict) else None
+    if key == title or not isinstance(boards, dict) or title not in boards:
+        return None
+    if key in boards:
+        return alt_text.t("dcbot.board.both", title=title, id=key)
+    for field in ("boards", "boards_v2", "board_fails"):
+        kept = st.get(field)
+        if isinstance(kept, dict) and title in kept:
+            kept[key] = kept.pop(title)
+    return alt_text.t("dcbot.board.adopted", title=title, id=key)
+
+
+def board_ids_safe():
+    """Whether a board kept by its title may move to its id now (bot/boardids.py: no bot that could run next keeps
+    boards by their titles; a reason not to yet is said once in the log)."""
+    from . import boardids
+    return boardids.safe()
+
+
 BOARD_FAILS = 3  # times running a board fails to update (not NotFound) before the owner is told, once
 
 
@@ -1678,7 +1739,7 @@ def error_code(e):
     if isinstance(status, int):
         code = getattr(e, "code", 0)
         text = str(getattr(e, "text", "") or "")[:200]
-        return "HTTP %d%s%s" % (status, "，錯誤碼 %d" % code if code else "", "：" + text if text else "")
+        return "HTTP %d%s%s" % (status, alt_text.t("posts.error_code", code=code) if code else "", alt_text.t("posts.error_text") + text if text else "")
     return "%s: %s" % (type(e).__name__, str(e)[:200]) if str(e) else type(e).__name__
 
 

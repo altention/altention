@@ -1,0 +1,12 @@
+{
+ "why": "Chinese or Japanese words still written into the code, per file: they only go down (tools/i18n --help; v0.8.0 C-117).",
+ "files": {
+  "ops/doctor.py": {
+   "text": 1,
+   "match": 0
+  }
+ },
+ "missing": {
+  "en": 76
+ }
+}

@@ -1,0 +1,10 @@
+{
+ "testing.live_changed": "{live_line}：{item}（不是測試寫的，放行）\n",
+ "testing.home_touched": "\n✗ 測試動到了真的家目錄（{home}）：\n",
+ "testing.added": "新增",
+ "testing.gone": "不見",
+ "testing.changed": "改過",
+ "testing.home_line": "  {label}：{item}\n",
+ "testing.golden_missing": "golden {case} 還沒有（spec {spec}）：確定這就是介面之後，跑 tools/golden update {case}",
+ "testing.golden_changed": "golden {case} 變了（spec {spec}）：\n{diff}\n介面真的要改：tools/golden update {case}，commit 訊息寫一行 golden: {case} — <為什麼>"
+}

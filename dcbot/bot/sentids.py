@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 import sys
+from altention import text as alt_text
 
 SENT_KEEP = 500
 
@@ -73,4 +74,4 @@ def remember_sent(mid):
             ids = [i for i in _ids(sent_path()) if i != str(mid)] + [str(mid)]
             _write_ids(sent_path(), ids[-SENT_KEEP:])
     except OSError as e:
-        print("dcctl：記不下送出的訊息 ID（%s）" % e, file=sys.stderr)
+        print(alt_text.t("sentids.not_remembered", e=e), file=sys.stderr)

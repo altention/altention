@@ -1,0 +1,6 @@
+{
+ "layout.guide_topic": "How to use the bot, and what changed in each version. Not for chat: the bot does not answer messages in this channel.",
+ "layout.update_topic": "News of engine updates: a new version, an update done, a problem. Not for chat.",
+ "layout.audit_topic": "Everything the bot does is recorded here.",
+ "layout.topics_worded": "Topics of {n:d} channels put in the new language (only those the bot wrote; any you changed are left alone)"
+}

@@ -134,8 +134,31 @@ class ListAll(unittest.TestCase):
                 mock.patch.object(plugins.plugin, "external", side_effect=lambda f, root=None: f.startswith("/r/")), \
                 mock.patch.object(plugins, "catalog_part"):
             self.assertEqual(plugins.list_all(out), 1)
-        problems = [l for l in out.getvalue().splitlines() if l.startswith("問題：")]
-        self.assertEqual(problems, ["問題：實例設定裡 plugins.demo 寫錯了：source 要寫 git 網址（寫了 version 就要有 source）"])
+            problems = [l for l in out.getvalue().splitlines() if l.startswith("問題：")]
+            self.assertEqual(problems, ["問題：實例設定裡 plugins.demo 寫錯了：source 要寫 git 網址（寫了 version 就要有 source）"])
+            self.assertNotIn("ALT-PROBLEM", out.getvalue())
+            out = io.StringIO()
+            self.assertEqual(plugins.list_all(out, codes=True), 1)
+        said = [l for l in out.getvalue().splitlines() if l.startswith("ALT-PROBLEM ")]
+        self.assertEqual(said, ["ALT-PROBLEM 實例設定裡 plugins.demo 寫錯了：source 要寫 git 網址（寫了 version 就要有 source）"],
+                         "--codes (ops/setup.py): each problem for a program too (C-117 2b)")
+
+    def test_a_miswritten_claude_command_is_a_problem(self):
+        """C-201 n1 (manager 11-21): core.claude_command not a string, empty, or an entry not a string: said."""
+        rows = [("core", "/e/altention", {"title": "核心"})]
+        for value, want in ((3, "要是一行指令"), ("", "是空的"), ({"lap": "cc", "box": ""}, "「box」寫錯了"), ("cc", None),
+                            ({"lap": "cc", "*": "claude"}, None)):
+            out = io.StringIO()
+            with mock.patch.object(plugins.plugin, "discover", return_value=(rows, [])), \
+                    mock.patch.object(plugins.config, "settings", return_value={"core": {"claude_command": value}}), \
+                    mock.patch.object(plugins.plugin, "on_this_machine", return_value=([], [])), \
+                    mock.patch.object(plugins, "catalog_part"):
+                self.assertEqual(plugins.list_all(out), 1 if want else 0, value)
+            problems = [l for l in out.getvalue().splitlines() if l.startswith("問題：")]
+            self.assertEqual(len(problems), 1 if want else 0, (value, problems))
+            if want:
+                self.assertIn("core.claude_command", problems[0])
+                self.assertIn(want, problems[0])
 
     def test_uses_at_run_time(self):
         """altention plugins uses NAME [--json] (plugin.format 2): exit 0 with each use; 1 for no such plugin."""
@@ -231,6 +254,19 @@ class Questions(unittest.TestCase):
             with mock.patch("sys.stdout", io.StringIO()):
                 self.assertEqual(plugins.main(["questions", "--bogus"]), 2)
 
+    def test_a_plugin_written_in_another_language_is_asked_in_this_ones(self):
+        """#bot-dev 11-24 (ACT-58): title, pitch, keep and lose through plugin.words(), not plugin.json's own fields."""
+        zh = {"title": "筆記", "pitch": "記下來。", "keep": "會記下來", "lose": "不會記"}
+        d = {"title": "Notes", "pitch": "Writes it down.", "keep": "kept", "lose": "lost", "language": "en",
+             "i18n": {"zh-TW": zh}}
+        with mock.patch.object(plugins.alt_text, "lang", lambda: "zh-TW"):
+            q = self.by_name([("notes", "/e/notes", d)])["notes"]
+            sec = plugins.secretary_question([(plugins.SECRETARY, "/e/planner", d)])
+        self.assertEqual((q["header"], q["question"].split("。")[0]), ("筆記", "筆記：記下來"))
+        self.assertEqual([o["description"] for o in q["options"]], ["會記下來", "少了筆記，不會記"])
+        self.assertIn("筆記", sec["question"])
+        self.assertNotIn("Notes", json.dumps(sec, ensure_ascii=False))
+
     def test_first_names_every_part_by_title_in_order(self):
         q = plugins.first_question(self.ROWS)
         self.assertEqual(q["question"], "選用的功能（對話紀錄、進度、光、新的）要全部保留，還是關掉一些？")
@@ -268,6 +304,20 @@ class Questions(unittest.TestCase):
             self.assertTrue(q["options"][0]["label"].endswith("（建議）"), q["key"])
             self.assertEqual(set(q), {"key", "values", "header", "question", "multiSelect", "options"})
             self.assertEqual([set(o) for o in q["options"]], [{"label", "description"}] * len(q["options"]))
+
+    def test_headers_fit_the_chip_in_every_language(self):
+        """AskUserQuestion's header is a chip of 12 characters at most: in every language, not only zh-TW
+        (#code-review on 2e4f3dff: nine en headers were longer)."""
+        from altention import text
+        found, _ = plugins.plugin.discover(plugins.plugin.ENGINE, instance="", root=tempfile.gettempdir())
+        for lang in text.LANGUAGES:
+            with mock.patch.object(text, "lang", return_value=lang):
+                asked = (plugins.setup_questions(self.ROWS, "Europe/Berlin", False) + plugins.setup_questions(self.ROWS, None, True)
+                         + plugins.questions(found) + plugins.briefing_questions() + list(plugins.backup_questions()))
+                for q in asked:
+                    self.assertLessEqual(len(q["header"]), 12, (lang, q.get("key") or q.get("plugin"), q["header"]))
+            headers = text.table(lang, "plugins")
+            self.assertEqual([k for k, v in headers.items() if k.endswith("_header") and len(v) > 12], [], lang)
 
     def test_setup_words_are_chinese_with_no_setting_names(self):
         """The person sees no setting key and no English word but names (Claude, Discord, the zones, the permission
@@ -579,7 +629,8 @@ class CatalogAdd(unittest.TestCase):
             d["plugins"][n] = dict(base, repo=repo_url(n), plugin=dict(base["plugin"], name=n, **more))
         write(self.catalog.path(), d)
         listed = self.run_("list")[1]
-        self.assertIn("新的改寫回覆：{plugin}/rw（每一則 Claude 的回覆貼出前都先交給它，它會看到你的對話內容）", listed)
+        self.assertIn("新的改寫回覆（每一則 Claude 的回覆貼出前都先交給它，它會看到你的對話內容）", listed)
+        self.assertNotIn("{plugin}", listed, "a command's tokens are filled in only when it runs: not shown (ja review B37)")
         self.assertIn("所有 Claude 都會讀到它的 skill：sk-help", listed)
         self.assertNotIn("不會在這台多做什麼", listed.split("可以裝的")[1].split("  sk ")[0].split("  rw ")[-1])
         code, out = self.run_("add", "rw")
@@ -597,6 +648,24 @@ class CatalogAdd(unittest.TestCase):
         self.assertEqual(self.run_("add", "both", "--yes", "--hooks-ok")[0], 0)
         plain = dict(base["plugin"], name="plain")
         self.assertEqual(plugins.does_here(plain), [])
+
+    def test_what_it_does_names_setup_commands_and_says_which_tools_are_optional(self):
+        """v0.8.0 ja review B37 and 6: `{python} "{plugin}/bin/x" --setup a` came out as it is, and a tool marked
+        optional was said to be needed (display's poppler, venv)."""
+        from altention import plugin_update, text
+        d = {"name": "pic", "setup": [{"name": "browser", "run": '{python} "{plugin}/bin/pic" --setup browser'}],
+             "rewrite": {"command": '{python} "{plugin}/bin/pic" -o "{out}"', "when": "."},
+             "needs": [{"name": "chrome", "install": {"linux": "x"}, "size": "300 MB"},
+                       {"name": "poppler", "install": {"linux": "y"}, "optional": True}]}
+        said = plugins.does_here(d)
+        self.assertFalse([s for s in said if "{" in s], said)
+        self.assertIn(text.t("plugin_update.setup_line", what=text.t("plugin_update.setup_new"), name="browser"), said)
+        self.assertIn(text.t("plugin_update.more_tool", name="chrome", size=text.t("plugin_update.size", size="300 MB")), said)
+        self.assertIn(text.t("plugin_update.more_tool_optional", name="poppler", size=""), said)
+        self.assertIn(text.t("plugins.needs_tools", tools="chrome"), said)
+        self.assertIn(text.t("plugin_update.needs_tools_optional", tools="poppler"), said)
+        self.assertEqual(plugin_update.added(d, dict(d, setup=[dict(d["setup"][0], run="other")])),
+                         [text.t("plugin_update.setup_line", what=text.t("plugin_update.setup_changed"), name="browser")])
 
     def test_refused(self):
         self.assertEqual(self.run_("add", "draw")[0], 1, "no list kept")

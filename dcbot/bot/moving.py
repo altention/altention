@@ -17,7 +17,8 @@ and three more).
 
 - `/move machine <machine> [folder]`, `/move folder <path>` (C-201 2c2; plan approved by the manager 11-20, with
   his three changes): the same order as a tmux move, with the conversation's record carried in between (copied,
-  the old one kept: bot/transcripts.py; through the bot's machine, dcremote transcript-out/-in over there). The old
+  the old one kept: bot/transcripts.py; a stream through the bot's machine, dcremote transcript-send/-take on each
+  side; at most CAP, with room for it where it goes, in a time by its size: manager 11-21). The old
   Claude is ended on the machine it is on (end_old() asks that machine: its pane's processes, its claude daemon).
   To the bot's machine: the bot's own tmux, as --new-claude opens one; to another: a window in the owner's tmux
   there (session tmuxio.session_name()), started the owner's way (take_up_users()). Its folder over there: the one
@@ -48,18 +49,21 @@ import traceback
 
 import discord
 
-from altention.connectors.claude_code import process as cc_process, screen
+from altention import text as alt_text
+from altention.connectors.claude_code import launch, process as cc_process, screen
 
-from . import attachments, cc_health, config, deliver, kinds, messages, remote, routes, tmuxio, transcripts, where as where_mod
+from . import attachments, cc_health, childwait, config, deliver, kinds, messages, remote, routes, tmuxio, toclaude, transcripts, where as where_mod
 from .util import same_socket
 
 PREFIX = "c201mv"  # c201mv:<channel id>:<token>:go|no (the confirm card), c201mv:<channel id> (/where's 〔搬到…〕)
 BACK_SECS = 5  # after Esc on "moved to the background": the old Claude back at its box
 EXIT_SECS = 20  # the old Claude given this long to end after /exit
 SID_SECS = 30  # after the new one is up, this long for its SessionStart's conversation id
-COPY_SECS = 300  # one way of a record's carrying (out of one machine, into another)
-BIG = 300 * 1024 * 1024  # a record (and its folder) this big: the bot's machine must have MEM_TIMES its size free,
-MEM_TIMES = 4  # the copy being held in the bot's process several times over (manager 11-20, drill B: 213 MiB → 583 MB)
+MB = 1024 * 1024
+CAP = 2048 * MB  # a record (and its folder) carried at most this big: past it, refused, the card says how by hand
+ROOM = (2, 1024 * MB)  # where it goes: free room of at least 2 times its size and 1 GB more (manager 11-21)
+COPY_SECS = (60, 30, 100 * MB)  # the carrying's time: 60 s, and 30 s more for each 100 MB begun (manager 11-21)
+CHUNK = 1 << 20  # the stream passed on this much at a time (the bot holds no more of it)
 PROBED = contextvars.ContextVar("move_probed", default=None)  # a far move's move-probe answers (bot/moving.py probe())
 FAR = ("machine", "folder")  # the moves of 2c2
 SHELLS = ("bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh")
@@ -148,10 +152,12 @@ def bots_own(words):
     return False
 
 
-def owners_options(words):
+def owners_options(words, said=True):
     """The options of the owner's own Claude as the bot types them into the owner's terminal (manager 11-20, from the
     2c1 drill): never one that skips the permission questions (--dangerously-skip-permissions, bypassPermissions:
-    "default" instead), and always a permission mode said (default when it is not known)."""
+    "default" instead), and always a permission mode said (default when it is not known), unless `said` is False:
+    words given to the owner's wrapper, which may give Claude a mode of its own (C-201 n1 drill: an added default
+    came after the wrapper's plan and replaced it)."""
     out, i, mode = [], 0, None
     while i < len(words):
         w = words[i]
@@ -167,7 +173,7 @@ def owners_options(words):
             continue
         out.append(w)
         i += 1
-    return out if mode else out + ["--permission-mode", "default"]
+    return out if mode or not said else out + ["--permission-mode", "default"]
 
 
 def mode_in(options):
@@ -187,22 +193,236 @@ def users_options(argv):
     return owners_options(words[start:])
 
 
-def user_line(argv, sid, known=None, program="claude"):
+class Start(list):
+    """A Claude's command line (its words), and how it was started (C-201 n1, transcripts.probe()): `wrapper` (the
+    words of a wrapper that ran it without exec) and `env` (the names of login variables it was started with that
+    its parent lacks), each None when not known or none."""
+
+    def __init__(self, words, wrapper=None, env=None):
+        super().__init__(words)
+        self.wrapper = wrapper
+        self.env = env
+
+
+def _words(v, empty=False):
+    return isinstance(v, list) and (empty or bool(v)) and all(isinstance(w, str) for w in v)
+
+
+def start_of(got):
+    """A Start from transcripts.probe()'s answer (here or dcremote move-probe's), None without the Claude's words. An
+    older dcremote says neither wrapper nor env: not known, the plain way."""
+    got = got if isinstance(got, dict) else {}
+    if not _words(got.get("argv")):
+        return None
+    return Start(got["argv"], got["wrapper"] if _words(got.get("wrapper")) else None,
+                 got["env"] if _words(got.get("env"), empty=True) else None)
+
+
+def start_kept(argv, machine):
+    """What st["user_start"] keeps of how the owner started Claude, for a window opened later in their tmux (another
+    machine's too): its wrapper's words as wrapper_carry() carries them (told apart by the Claude's own words, which
+    a later window no longer has) and what was left out, its variables' names, and the machine it ran on (a
+    wrapper's file is that machine's)."""
+    wrap = getattr(argv, "wrapper", None)
+    carried, left, unsure = wrapper_carry(wrap, list(argv) if argv else None) if _words(wrap) else (None, [], [])
+    return {"wrapper": carried, "left": left, "unsure": unsure, "env": getattr(argv, "env", None), "machine": machine}
+
+
+def prompt_words(argv):
+    """The words of a Claude's command line that are its prompt (not options, not their values); None when that
+    cannot be told (no words, an option not known)."""
+    if not argv:
+        return None
+    start = 1
+    if os.path.basename(argv[0]) in cc_process.INTERPRETERS:
+        start = next((i + 1 for i, w in enumerate(argv[1:], 1) if not w.startswith("-")), len(argv))
+    out, i = [], start
+    while i < len(argv):
+        w = argv[i]
+        if w == "--":
+            return out + list(argv[i + 1:])
+        if not w.startswith("-"):
+            out.append(w)
+            i += 1
+            continue
+        flag, given = w.split("=", 1)[0], "=" in w
+        takes = OPTIONS.get(flag, DROPPED.get(flag, "unknown"))
+        if takes == "unknown":
+            return None
+        i += 1
+        if not given:
+            if takes == 1:
+                i += 1
+            elif takes in ("+", "?"):
+                while i < len(argv) and not argv[i].startswith("-"):
+                    i += 1
+                    if takes == "?":
+                        break
+    return out
+
+
+def wrapper_carry(wrap, claude=None):
+    """(the wrapper's words to run again, the words left out by rule, the words left out because they cannot be told
+    apart) (C-201 n1, manager 11-21). Its words are carried as they were given (an option Claude does not know, the
+    wrapper's own, too), except: one skipping the permission questions, --resume/-r and --continue/-c with theirs
+    (the new --resume goes after). A word that is no option is the wrapper's own (an account, a profile: carried)
+    unless the Claude it started (`claude`, its words) has it as its prompt (then left out: else sent again as a new
+    turn); without the Claude's words that cannot be told: left out, and said."""
+    prompts = prompt_words(claude) if claude else None
+    prompts = list(prompts) if prompts is not None else None
+    out, left, unsure, i, plain = [wrap[0]], [], [], 1, False
+    while i < len(wrap):
+        w = wrap[i]
+        if not plain and w == "--":
+            plain = True
+            i += 1
+            continue
+        if not plain and w.startswith("-") and len(w) > 1:
+            flag, given = w.split("=", 1)[0], "=" in w
+            nxt = wrap[i + 1] if i + 1 < len(wrap) else None
+            if flag in ("--resume", "-r"):
+                i += 1 if given or nxt is None or nxt.startswith("-") else 2
+                continue
+            if flag.startswith("-r") and not flag.startswith("--"):  # -rID, its value joined (#code-review-2's low)
+                i += 1
+                continue
+            if flag in ("--continue", "-c"):  # (Claude's takes no value; a word after it may be the wrapper's own
+                if not given and nxt is not None and not nxt.startswith("-"):  # -c's: carried as it is, but not
+                    left.append(w)  # known to be the way it was started: said so (#code-review-2's low, manager)
+                i += 1
+                continue
+            if w in SKIPPING:
+                left.append(w)
+                i += 1
+                continue
+            if flag == "--permission-mode":
+                words = [w] if given or nxt is None else [w, nxt]
+                (left if (w.split("=", 1)[1] if given else nxt) == BYPASS else out).extend(words)
+                i += len(words)
+                continue
+            takes = OPTIONS.get(flag)
+            if takes is not None:  # one of Claude's: its values with it
+                j = i + 1
+                if not given:
+                    if takes == 1:
+                        j = i + 2
+                    elif takes in ("+", "?"):
+                        while j < len(wrap) and not wrap[j].startswith("-"):
+                            j += 1
+                            if takes == "?":
+                                break
+                out.extend(wrap[i:j])
+                i = j
+                continue
+            if prompts is None and nxt is not None and not nxt.startswith("-"):  # its value or a prompt: not known
+                unsure.extend([w, nxt])
+                i += 2
+                continue
+            out.append(w)
+            i += 1
+            continue
+        if prompts is None:
+            unsure.append(w)
+        elif w in prompts:
+            prompts.remove(w)
+            left.append(w)
+        else:
+            out.append(w)
+        i += 1
+    return out, left, unsure
+
+
+def owners_way(machine, argv=None, kept=None):
+    """How the owner's Claude is started again by a shell on `machine` (C-201 n1; the order is the manager's, 11-21):
+    ("command", text) core.claude_command for that machine, as the owner wrote it; ("wrapper", words) the wrapper it
+    was started by, its file in full on the machine it ran on, by name elsewhere; ("env", names) a bare `claude`, so
+    the owner's shell finds their own way, and the names said; None: the Claude's own program (as before)."""
+    command = launch.owner_command(machine, remote.alt().setting(launch.OWNER_COMMAND))
+    if command:
+        return "command", command
+    wrap, env = started(machine, argv, kept)
+    if wrap:
+        return "wrapper", wrap
+    if env:
+        return "env", env
+    return None
+
+
+def started(machine, argv=None, kept=None, full=False):
+    """(the wrapper's words as run on `machine`: its file in full there, by name elsewhere, its words as
+    wrapper_carry() carries them; the variables' names), each None when not known: from the Claude's Start, else
+    from st["user_start"] (`kept`). With `full`, also (words left out by rule, words left out not told apart)."""
+    if argv is not None:
+        wrap, env, same = getattr(argv, "wrapper", None), getattr(argv, "env", None), True
+        left, unsure = [], []
+        if _words(wrap):
+            wrap, left, unsure = wrapper_carry(wrap, list(argv))
+    else:
+        kept = kept if isinstance(kept, dict) else {}
+        wrap, env = kept.get("wrapper"), kept.get("env")
+        left, unsure = kept.get("left"), kept.get("unsure")
+        left, unsure = (left if _words(left, empty=True) else []), (unsure if _words(unsure, empty=True) else [])
+        same = bool(machine) and kept.get("machine") == machine
+    wrap = (list(wrap) if same else [os.path.basename(wrap[0])] + list(wrap[1:])) if _words(wrap) else None
+    env = list(env) if _words(env, empty=True) and env else None
+    return (wrap, env, left if wrap else [], unsure if wrap else []) if full else (wrap, env)
+
+
+def own_mode(options, channel=None, as_given=False):
+    """The options for the owner's own way (claude_command, a wrapper): no `--permission-mode default` (theirs decides,
+    their wrapper or settings may give another), unless the channel was given another mode in the bot (/permission:
+    st["permission"]), which is then said and wins over the wrapper's (manager 11-21). Never one skipping the
+    questions (owners_options()). `as_given`: the wrapper's own words, a default it was given kept. The mode as one
+    word too (`--permission-mode=plan`: #code-review's low on 6765804e)."""
+    out, i = [], 0
+    while i < len(options):
+        joined = options[i].startswith("--permission-mode=")
+        if joined or (options[i] == "--permission-mode" and i + 1 < len(options)):
+            words = options[i:i + 1] if joined else options[i:i + 2]
+            mode = options[i].split("=", 1)[1] if joined else options[i + 1]
+            if (as_given or mode != "default") and not (isinstance(channel, str) and channel not in ("default", BYPASS)):
+                out += words
+            i += len(words)
+            continue
+        out.append(options[i])
+        i += 1
+    if isinstance(channel, str) and channel not in ("default", BYPASS) and channel in launch.PERMISSIONS:
+        out += ["--permission-mode", channel]
+    return out
+
+
+def user_line(argv, sid, known=None, program="claude", machine=None, kept=None, channel=None):
     """(the line typed into the owner's shell on conversation `sid`, whether it is how that Claude was started).
     From the Claude's own words when they are the owner's (users_options()); else what was kept of the owner's
     way (`known`: st["user_options"], written when the channel left the owner's terminal); else plain, in the
-    default permission mode. Never the bot's settings or a mode that skips the questions (manager 11-20)."""
+    default permission mode. Never the bot's settings or a mode that skips the questions (manager 11-20). The
+    program: owners_way() on `machine` (`kept`: st["user_start"]), else the Claude's own, else `program`; its mode
+    then by own_mode() (`channel`: st["permission"])."""
+    way = owners_way(machine, argv, kept)
     options = users_options(argv)
     program = shlex.quote(program)
-    if options is not None:
+    whole, given = True, False  # (nothing of the owner's way left out; options the wrapper's words as given)
+    if way and way[0] == "wrapper":  # its own words are what the owner gave it (wrapper_carry())
+        _, _, left, unsure = started(machine, argv, kept, full=True)
+        options, program, whole, given = way[1][1:], shlex.quote(way[1][0]), not left and not unsure, True
+    elif options is not None:
         words = kept_words(argv)
         start = 1 if os.path.basename(argv[0]) not in cc_process.INTERPRETERS else \
             next((i + 1 for i, w in enumerate(argv[1:], 1) if not w.startswith("-")), len(argv))
         program = " ".join(shlex.quote(w) for w in words[:start])
+    if way and way[0] == "command":
+        program = way[1]  # (the owner's own words: run as written; the words they gave a wrapper, when one ran it:
+        wrap, _, left, unsure = started(machine, argv, kept, full=True)  # carried, as a wrapper's are; with an exec
+        if wrap:  # wrapper, the Claude's own options given to the command again: a repeat, on purpose (#code-review))
+            options, whole, given = wrap[1:], not left and not unsure, True
+    elif way and way[0] == "env":
+        program = "claude"
     known_ok = isinstance(known, list) and all(isinstance(w, str) for w in known)
     chosen = options if options is not None else owners_options(list(known)) if known_ok else owners_options([])
+    if way and way[0] in ("command", "wrapper"):
+        chosen = own_mode(chosen, channel, as_given=given)
     line = " ".join([program] + [shlex.quote(w) for w in chosen + ["--resume", sid]])
-    return line, options is not None or known_ok
+    return line, (options is not None or known_ok) and whole
 
 
 
@@ -220,6 +440,12 @@ def say(code, **data):
     return messages.move(code, **data)
 
 
+def jsay(job, code, **data):
+    """say(), in a /resume's words (resume_<code>) where it has its own (C-164 C1: nothing "moved")."""
+    own = "resume_" + code
+    return say(own if (job or {}).get("kind") == "resume" and own in messages.MOVE else code, **data)
+
+
 def idle(view):
     """Claude Code at its plain input box, nothing running, nothing in the box (what /exit may be typed into)."""
     return bool(view) and screen.pane_state(view) == "box" and not screen.busy_shown(view) and screen.input_text(view) == ""
@@ -228,6 +454,22 @@ def idle(view):
 def owners(st):
     """Is the channel's Claude the owner's own (an attached pane, not a window the bot opened)?"""
     return bool(st.get("pane")) and not st.get("home") and not st.get("tmux")
+
+
+def machine_of(pane):
+    """The machine a pane is on, by name (the bot's own when it says none)."""
+    return (pane if isinstance(pane, dict) else {}).get("host") or remote.this_machine()
+
+
+def env_said(machine, argv=None, kept=None):
+    """The card's and #audit's line when owners_way() took a bare `claude` for login variables the old Claude had
+    (C-201 n1: names only, never a value), or left out words of the wrapper it could not tell apart (manager
+    11-21: said, with core.claude_command to write); "" else."""
+    way = owners_way(machine, argv, kept)
+    if way and way[0] == "env":
+        return say("env_note", names=", ".join(way[1]))
+    unsure = started(machine, argv, kept, full=True)[3] if way and way[0] in ("command", "wrapper") else []
+    return say("args_note", words=" ".join(shlex.quote(w) for w in unsure)) if unsure else ""
 
 
 def host_of(st):
@@ -241,9 +483,64 @@ def subshell(folder, line):
     return "( cd -- %s && %s )" % (shlex.quote(folder), line)
 
 
+def copy_secs(size):
+    """How long carry() may take for a record of `size` bytes (not known: as one of CAP)."""
+    size = size if isinstance(size, int) and size >= 0 else CAP
+    return COPY_SECS[0] + COPY_SECS[1] * (-(-size // COPY_SECS[2]))
+
+
+async def pipe(out, into):
+    """Pass `out`'s stdout to `into`'s stdin, CHUNK at a time: (out's exit, its stderr, into's exit, its stdout, its
+    stderr, whether `into` ended first). `out` failing: `into` told to end before its stdin closes (its stream
+    never complete); `into` ending first: `out` told to end (no one reads it any more)."""
+    taker_first = False
+    tasks = [asyncio.ensure_future(p) for p in (out.stderr.read(), into.stdout.read(), into.stderr.read())]
+    try:
+        try:
+            while True:
+                chunk = await out.stdout.read(CHUNK)
+                if not chunk:
+                    break
+                into.stdin.write(chunk)
+                await into.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):  # the taker ended first (it says why): the sender ended
+            taker_first = True  # too, else it fills a pipe no one reads and waits there to the time limit (#code-review)
+            try:
+                out.terminate()
+            except (ProcessLookupError, OSError):
+                pass
+            while await out.stdout.read(CHUNK):  # what it had written read off: its pipe closes, wait() returns
+                pass  # at once (not after reap's 5 s: both reviewers on b0d6053f)
+        code_out = await out.wait()
+        if code_out != 0:
+            await ended(into)
+        else:
+            try:
+                into.stdin.close()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        code_in = await into.wait()
+        err_out, said_in, err_in = [(await t).decode("utf-8", "replace") for t in tasks]
+        return code_out, err_out, code_in, said_in, err_in, taker_first
+    finally:
+        for t in tasks:
+            t.cancel()
+
+
+async def ended(proc):
+    """A side of carry() ended: told to (SIGTERM: a taker removes its temporary folder), then killed."""
+    if proc.returncode is None:
+        try:
+            proc.terminate()
+        except (ProcessLookupError, OSError):
+            pass
+        await childwait.reap(proc, secs=5, kill=False)
+
+
 class Mover:
     def __init__(self, bot):
         self.bot = bot
+        self.env_notes = {}  # {channel id: env_said() of its last take_up_users()} for that move's card and #audit
         self.running = set()  # channel ids with a move going now
         self.asked = {}  # token -> job: a confirm card shown (in memory: after a restart its buttons say so)
 
@@ -298,6 +595,7 @@ class Mover:
     def refused(self, ch, st, kind, target, session=None):
         """Why this move is not done, or None. What can be told without asking tmux."""
         name = getattr(ch, "name", "?")
+        say = lambda code, **data: jsay({"kind": kind}, code, **data)  # noqa: E731 (a /resume's own words)
         if not st or st.get("archived") or kinds.channel_kind(st) != kinds.CONVERSATION:
             return say("not_claude", channel=name)
         rec = st.get("where") if isinstance(st.get("where"), dict) else {}
@@ -305,7 +603,7 @@ class Mover:
         if agent != "claude" or ((st.get("pane") or {}).get("agent")):
             return say("adapter", channel=name)
         where = self.server(st)
-        if where == "other" and not (kind in FAR and host_of(st)):
+        if where == "other" and not (kind in FAR + ("resume",) and host_of(st)):
             return say("other_machine" if host_of(st) else "other_server", channel=name)
         mode = getattr(self.bot, "mode", None)
         if callable(mode) and mode(st) != "tmux":
@@ -352,6 +650,11 @@ class Mover:
                 return say("same_machine", channel=name, machine=target)
             if session is not None and not session.startswith(("/", "~")):
                 return say("folder_path", folder=session)
+        elif kind == "resume":  # C-164 C1: another conversation in the owner's own pane
+            if not owners(st):
+                return say("resume_not_owner", channel=name)
+            if not target:
+                return say("resume_usage")
         elif kind == "folder":
             if not target or not target.startswith(("/", "~")):
                 return say("folder_path", folder=target or "")
@@ -374,7 +677,7 @@ class Mover:
         hosts = remote.hosts()
         if found in hosts:
             return found, None
-        return None, say("no_machine", machine=name, machines="、".join([me] + sorted(hosts)))
+        return None, say("no_machine", machine=name, machines=messages.items([me] + sorted(hosts)))
 
     # ------------------------------------------------------------------ entry points
     async def command(self, ch, st, arg, send):
@@ -448,9 +751,9 @@ class Mover:
         return say("ask_to_bot", bot_mode=say("skips_questions") if bot_mode == BYPASS else "`%s`" % bot_mode,
                    mode="`%s`" % mode_in(owners_options(list(options))))
 
-    def ask_view(self, ch, token):
+    def ask_view(self, ch, token, go="button_go"):
         v = discord.ui.View(timeout=None)
-        v.add_item(discord.ui.Button(label=say("button_go"), style=discord.ButtonStyle.primary,
+        v.add_item(discord.ui.Button(label=say(go), style=discord.ButtonStyle.primary,
                                      custom_id="%s:%s:%s:go" % (PREFIX, ch.id, token)))
         v.add_item(discord.ui.Button(label=say("button_no"), style=discord.ButtonStyle.secondary,
                                      custom_id="%s:%s:%s:no" % (PREFIX, ch.id, token)))
@@ -469,7 +772,7 @@ class Mover:
         if not parts or parts[0] != PREFIX or len(parts) not in (2, 4):
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(say("owner_only"), ephemeral=True)
             return True
         ch = interaction.channel
         if ch is None or str(ch.id) != parts[1]:
@@ -480,9 +783,9 @@ class Mover:
             return True
         job = self.asked.pop(parts[2], None)
         if parts[3] == "no" or job is None:
-            await interaction.response.edit_message(content=say("cancelled" if job is not None else "expired"), view=None)
+            await interaction.response.edit_message(content=jsay(job, "cancelled") if job is not None else say("expired"), view=None)
             return True
-        await interaction.response.edit_message(content=say("starting"), view=None)
+        await interaction.response.edit_message(content=jsay(job, "starting"), view=None)
         msg = interaction.message
         st = self.bot.chan(ch)
         why_not = self.refused(ch, st, job.get("kind") or "tmux", job["target"], job.get("folder") if job.get("kind") in FAR else job.get("session"))
@@ -546,7 +849,7 @@ class Mover:
         except Exception:
             traceback.print_exc()
             self.running.discard(str(ch.id))
-            await self.retext(job.get("card"), say("failed", why=say("broke")))
+            await self.retext(job.get("card"), jsay(job, "failed", why=jsay(job, "broke")))
 
     async def go(self, ch, job):
         """A tmux move pressed (or asked by a Claude): now, or after the turn running."""
@@ -558,9 +861,12 @@ class Mover:
             st["move_after"].update(turn=getattr(getattr(rt, "turn", None), "pid", None),
                                     card=[getattr(getattr(card, "channel", None), "id", None), getattr(card, "id", None)])
             self.bot.save()
-            await self.retext(card, say("queued"))
+            await self.retext(card, jsay(job, "queued"))
             return
-        await (self.move_far if job.get("kind") in FAR else self.move_tmux)(ch, st, job)
+        await self.runner(job)(ch, st, job)
+
+    def runner(self, job):
+        return self.resume_attached if job.get("kind") == "resume" else self.move_far if job.get("kind") in FAR else self.move_tmux
 
     def after_turn(self, ch, st, pid=None):
         """A turn of `ch` ended: a move waiting on it goes now (a task of its own). Another turn's end does nothing."""
@@ -578,8 +884,8 @@ class Mover:
             return
         st.pop("move_after", None)
         self.bot.save()
-        await self.retext(await self.card_of(job), say("dropped"))
-        await self.bot.audit(say("audit_dropped", channel=getattr(ch, "name", "?"), by=job.get("by") or say("owner")))
+        await self.retext(await self.card_of(job), jsay(job, "dropped"))
+        await self.bot.audit(jsay(job, "audit_dropped", channel=getattr(ch, "name", "?"), by=job.get("by") or say("owner")))
 
     async def card_of(self, job):
         try:
@@ -600,7 +906,7 @@ class Mover:
                     await self.refused_audit(ch, why_not, job["by"], job.get("why"))
                 await self.retext(job["card"], why_not)
                 return
-            await (self.move_far if far else self.move_tmux)(ch, st, job)
+            await self.runner(job)(ch, st, job)
         except Exception:
             traceback.print_exc()
             self.running.discard(str(ch.id))
@@ -647,7 +953,7 @@ class Mover:
                     where_mod.put(st, name, home=dict(st["home"], session=target))
                 else:
                     where_mod.put(st, name, pane_session=target)
-                st["note_next"] = say("note", where=tmuxio.label(pane), session=target)
+                st["note_next"] = toclaude.NOTE % (toclaude.MOVED_PANE % (target, tmuxio.label(pane)))
                 self.bot.save()
                 await self.bot.audit(self.audit_line(name, now or "?", target, by, why))
                 return say("session_done", channel=name, session=target, old=now or "?")
@@ -657,9 +963,11 @@ class Mover:
     async def stopped(self, ch, card, job, why):
         """A move stopped before anything was sent or opened: the card says why; a Claude's move is in #audit too
         (manager 11-20: every move an agent asked for leaves a line; the owner's own has its card)."""
-        if job.get("by"):
+        if job.get("by") and job.get("kind") == "resume":
+            await self.bot.audit(say("resume_audit_refused", channel=getattr(ch, "name", "?"), why=plain(why), by=job["by"]))
+        elif job.get("by"):
             await self.refused_audit(ch, why, job.get("by"), job.get("why"))
-        return await self.retext(card, say("failed", why=why) + "\n" + say("old_kept"))
+        return await self.retext(card, jsay(job, "failed", why=why) + "\n" + jsay(job, "old_kept"))
 
     async def refused_audit(self, ch, why, by, given):
         await self.bot.audit(say("audit_refused", channel=getattr(ch, "name", "?"), why=plain(why),
@@ -702,17 +1010,22 @@ class Mover:
                         return await self.retext(card, say("failed", why=why) + tail)
                 if owner and users_options(argv) is not None:  # (how the owner starts it: taken back to their tmux so)
                     st["user_options"] = users_options(argv)
+                if owner and argv is not None:
+                    st["user_start"] = start_kept(argv, machine_of(pane))
                 await self.retext(card, say("step_opening"))
+                self.env_notes.pop(ch.id, None)  # (only this move's own take_up_users() says one)
                 ok, why = await self.open_at(ch, st, rt, to, session, sid)
                 if ok:
                     if owner and pane:
                         await routes.unbind_any(cid, pane.get("host"), pane)  # (the owner's pane is theirs again)
                     self.bot.save()
+                    note = self.env_notes.pop(ch.id, "") if to == "user" else ""
                     await self.bot.audit(self.audit_line(name, say("server_" + frm), say("server_" + to) +
                                                          (say("in_session", session=session) if session else ""),
-                                                         job.get("by"), job.get("why")))
+                                                         job.get("by"), job.get("why")) + ("\n" + note if note else ""))
                     return await self.retext(card, say("tmux_done", channel=name, where=say("server_" + to) +
-                                                     (say("in_session", session=session) if session else "")))
+                                                     (say("in_session", session=session) if session else "")) +
+                                             ("\n" + note if note else ""))
                 # the new place did not take it: back where it was
                 await self.retext(card, say("step_back"))
                 if running:
@@ -722,9 +1035,9 @@ class Mover:
                     back = None
                 self.bot.save()
                 tail = say("back_ok") if back is None or back is True else \
-                    say("back_failed_owner", why=back, line=user_line(argv, sid, st.get("user_options"))[0]) if owner else \
+                    say("back_failed_owner", why=back, line=user_line(argv, sid, st.get("user_options"), machine=machine_of(pane), kept=st.get("user_start"), channel=st.get("permission"))[0]) if owner else \
                     say("back_failed", why=back)  # (the bot opens nothing in the owner's pane: 2c1 drill 11-20)
-                if back is True and owner and not user_line(argv, sid, st.get("user_options"))[1]:
+                if back is True and owner and not user_line(argv, sid, st.get("user_options"), machine=machine_of(pane), kept=st.get("user_start"), channel=st.get("permission"))[1]:
                     tail += "\n" + say("back_default")
                 await self.bot.audit(say("audit_failed", channel=name, why=why, back=plain(tail)))
                 return await self.retext(card, say("failed", why=why) + "\n" + tail)
@@ -798,33 +1111,57 @@ class Mover:
             return say("same_folder", folder=found), None
         return None, {"host": host, "folder": found, "socket": None, "claude": None, "login": None}
 
-    async def carry(self, src, src_folder, dst, dst_folder, sid):
-        """The conversation's record copied from (src, src_folder) to (dst, dst_folder): (why not, what was written)."""
-        loop = asyncio.get_running_loop()
+    async def carry(self, src, src_folder, dst, dst_folder, sid, size=None):
+        """The conversation's record copied from (src, src_folder) to (dst, dst_folder), as a stream through the bot
+        (dcremote transcript-send there, transcript-take here or on another machine, each on its own machine,
+        None the bot's): (why not, what was written). Ended past copy_secs(size); one side failing ends the other
+        before its stream is complete (the taker then puts nothing in place: transcripts.unpack_stream())."""
+        err_out, err_in = [], []
+        out = await remote.spawn(src, ["transcript-send", src_folder, sid], err_out)
+        if out is None:
+            return self.side_why(src, None, "", err_out), None
+        into = await remote.spawn(dst, ["transcript-take", dst_folder, sid], err_in)
+        if into is None:
+            await ended(out)
+            return self.side_why(dst, None, "", err_in), None
+        secs = copy_secs(size)
         try:
-            if src:
-                err = []
-                code, out = await remote.dcremote(src, "transcript-out", src_folder, sid, timeout=COPY_SECS, err=err)
-                if code != 0:
-                    return self.remote_why(src, out, err), None
-                data = out.strip()
-            else:
-                data = await loop.run_in_executor(None, transcripts.pack, src_folder, sid)
-            if dst:
-                err = []
-                code, out = await remote.dcremote(dst, "transcript-in", dst_folder, sid, input=data, timeout=COPY_SECS, err=err)
-                if code != 0:
-                    return self.remote_why(dst, out, err), None
-                return None, json.loads(out)
-            return None, await loop.run_in_executor(None, transcripts.unpack, data, dst_folder, sid)
-        except transcripts.Refused as e:
-            return str(e), None
+            code_out, said_out, code_in, said_in, err_tail, taker_first = await asyncio.wait_for(pipe(out, into), secs)
+        except asyncio.TimeoutError:
+            return say("copy_timeout", secs=secs), None
+        finally:
+            await ended(into)  # (the taker first: told to end before the sender, so its stream never completes)
+            await ended(out)
+        if code_in != 0 and taker_first:  # (the sender was ended by us then: the taker's is the reason)
+            return self.side_why(dst, code_in, said_in, err_tail.splitlines()), None
+        if code_out != 0:
+            said = next((l[len("ALT-ERROR "):] for l in reversed(said_out.splitlines()) if l.startswith("ALT-ERROR ")), "")
+            return self.side_why(src, code_out, said, said_out.splitlines()), None
+        if code_in != 0:
+            return self.side_why(dst, code_in, said_in, err_tail.splitlines()), None
+        try:
+            got = json.loads(said_in)
         except ValueError as e:
             return say("copy_broke", what=type(e).__name__), None
+        if not isinstance(got, dict):
+            return say("copy_broke", what=type(got).__name__), None
+        return None, got
 
-    async def too_big(self, src, folder, sid):
-        """Why the record is not carried (its size against the bot machine's free memory), or None. A size not known
-        (no record, an older engine there) is left to the copy itself, which says so."""
+    def side_why(self, host, code, out, err):
+        """Why one side of carry() failed: what it said, an older engine there, not reached; on this machine, its
+        exit."""
+        if host:
+            return self.remote_why(host, out, err)
+        try:
+            said = json.loads(out).get("error")
+        except (ValueError, AttributeError):
+            said = None
+        return said or say("copy_broke", what=" / ".join((err or [])[-2:]) or "exit %s" % code)
+
+    async def room(self, src, folder, sid, dst, dst_folder):
+        """(why the record is not carried, its size): past CAP, or no room for it where it goes (ROOM); refused
+        before anything is touched. A size not known (no record, an older engine there) is left to the copy, which
+        says so, in the longest time; room not known: refused."""
         if src:
             code, out = await remote.dcremote(src, "transcript-size", folder, sid, timeout=60)
             try:
@@ -836,12 +1173,36 @@ class Mover:
                 n = await asyncio.get_running_loop().run_in_executor(None, transcripts.size, folder, sid)
             except transcripts.Refused:
                 n = None
-        if not isinstance(n, int) or n <= BIG:
-            return None
-        free = transcripts.mem_available()
-        if free is None or free >= MEM_TIMES * n:
-            return None
-        return say("too_big", mb=n // (1024 * 1024), free=free // (1024 * 1024))
+        if src:  # its engine sends a stream (transcript-send came with transcript-free): else refused here, before
+            err = []  # the old Claude is ended (manager 11-21, #code-review's low)
+            code, _ = await remote.dcremote(src, "transcript-free", folder, timeout=60, err=err)
+            if code != 0 and remote.unknown_command(code, err):
+                return say("old_engine", machine=src), n
+        if not isinstance(n, int):
+            return None, None
+        machine = dst or remote.this_machine()
+        if n > CAP:
+            path = "~/.claude/projects/%s/%s.jsonl" % (transcripts.encoded(folder), sid)
+            target = "~/.claude/projects/%s/" % transcripts.encoded(dst_folder)
+            return say("over_cap", mb=n // MB, cap=CAP // MB, src=src or remote.this_machine(), path=path,
+                       dst=machine, target=target, folder=dst_folder, sid=sid), n
+        if dst:
+            err = []
+            code, out = await remote.dcremote(dst, "transcript-free", dst_folder, timeout=60, err=err)
+            if code != 0 and remote.unknown_command(code, err):
+                return say("old_engine", machine=dst), n
+            try:
+                free = json.loads(out).get("bytes") if code == 0 else None
+            except (ValueError, AttributeError):
+                free = None
+        else:
+            free = await asyncio.get_running_loop().run_in_executor(None, transcripts.free, dst_folder)
+        need = ROOM[0] * n + ROOM[1]
+        if not isinstance(free, int):
+            return say("room_unknown", machine=machine), n
+        if free < need:
+            return say("no_room", machine=machine, mb=n // MB, need=need // MB, free=free // MB), n
+        return None, n
 
     def remote_why(self, host, out, err):
         try:
@@ -850,7 +1211,7 @@ class Mover:
             said = None
         if said:
             return said
-        if any("不認得" in e for e in err or []):
+        if remote.unknown_command(None, err):
             return say("old_engine", machine=host)
         return say("unreachable", machine=host, why=" / ".join(err or []) or remote.unreachable(host))
 
@@ -870,8 +1231,9 @@ class Mover:
                 why, plan = await self.plan(st, kind, job["target"], job.get("folder"))
                 if why:
                     return await self.stopped(ch, card, job, why)
+                self.env_notes.pop(ch.id, None)
                 to = plan["host"]
-                why = await self.too_big(src, old_cwd, sid)
+                why, size = await self.room(src, old_cwd, sid, to, plan["folder"])
                 if why:  # (refused before anything is touched; #audit for the owner's own move too: manager 11-20)
                     if not job.get("by"):
                         await self.bot.audit(say("audit_too_big", channel=name, why=plain(why)))
@@ -901,8 +1263,10 @@ class Mover:
                         return await self.retext(card, say("failed", why=why) + tail)
                 if owner and users_options(argv) is not None:
                     st["user_options"] = users_options(argv)
+                if owner and argv is not None:
+                    st["user_start"] = start_kept(argv, machine_of(pane))
                 await self.retext(card, say("step_far_copying"))
-                why, wrote = await self.carry(src, old_cwd, to, plan["folder"], sid)
+                why, wrote = await self.carry(src, old_cwd, to, plan["folder"], sid, size)
                 ok = False
                 if why:
                     why = say("not_copied", why=why)
@@ -917,13 +1281,14 @@ class Mover:
                     return await self.retext(card, say("failed", why=why))
                 if ok:  # (the old pane unbound by end_old already)
                     if plan["folder"] != old_cwd:
-                        st["note_next"] = ((st.get("note_next") or "") + say("folder_note", old=old_cwd, new=plan["folder"])).strip()
+                        st["note_next"] = ((st.get("note_next") or "") + toclaude.NOTE % (toclaude.MOVED_FOLDER % (old_cwd, plan["folder"]))).strip()
                     self.bot.save()
                     there = self.far_label(kind, plan)
+                    note = self.env_notes.pop(ch.id, "")
                     await self.bot.audit(say("audit", channel=name, old=self.far_label(kind, {"host": src, "folder": old_cwd}),
                                              new=there, by=say("audit_by", by=job["by"], why=job.get("why") or "")
-                                             if job.get("by") else say("audit_owner")))
-                    done = say("far_done", channel=name, where=there)
+                                             if job.get("by") else say("audit_owner")) + ("\n" + note if note else ""))
+                    done = say("far_done", channel=name, where=there) + ("\n" + note if note else "")
                     if (wrote or {}).get("kept"):
                         done += "\n" + say("kept_before", name=wrote["kept"])
                     return await self.retext(card, done)
@@ -937,9 +1302,9 @@ class Mover:
                     back = None
                 self.bot.save()
                 tail = say("back_ok") if back is None or back is True else \
-                    say("back_failed_owner", why=back, line=user_line(argv, sid, st.get("user_options"))[0]) if owner else \
+                    say("back_failed_owner", why=back, line=user_line(argv, sid, st.get("user_options"), machine=machine_of(pane), kept=st.get("user_start"), channel=st.get("permission"))[0]) if owner else \
                     say("back_failed", why=back)
-                if back is True and owner and not user_line(argv, sid, st.get("user_options"))[1]:
+                if back is True and owner and not user_line(argv, sid, st.get("user_options"), machine=machine_of(pane), kept=st.get("user_start"), channel=st.get("permission"))[1]:
                     tail += "\n" + say("back_default")
                 await self.bot.audit(say("audit_failed", channel=name, why=plain(why), back=plain(tail)))
                 return await self.retext(card, say("failed", why=why) + "\n" + tail)
@@ -962,15 +1327,19 @@ class Mover:
             return await self.take_up_users(ch, st, rt, plan["socket"], tmuxio.session_name(name, ch.id), sid,
                                             host=plan["host"], program=plan["claude"])
         if owner:  # the same pane: its shell runs the line in the new folder, in a subshell (manager 11-20)
-            return await self.take_up_typed(ch, st, rt, pane, subshell(plan["folder"], user_line(argv, sid, st.get("user_options"))[0]), sid)
+            return await self.take_up_typed(ch, st, rt, pane, subshell(plan["folder"], user_line(argv, sid, st.get("user_options"), machine=machine_of(pane), kept=st.get("user_start"), channel=st.get("permission"))[0]), sid)
         if st.get("home"):
             where_mod.put(st, name, pane=None)
         return await self.take_up(ch, st, rt, sid)
 
-    async def take_up_typed(self, ch, st, rt, pane, line, sid):
+    async def take_up_typed(self, ch, st, rt, pane, line, sid, not_ended="typed_not_ended"):
         """`line` typed into the owner's shell in `pane`; up with conversation `sid`, or Ctrl-C'd back to the shell.
         (True, None) / (False, why)."""
         await routes.bind_any(pane, str(ch.id))
+        from .tmux_bridge import CLOSED_KEPT  # a Claude that does not come up still ends with a SessionEnd of `sid`,
+        rt.closed = (list(getattr(rt, "closed", []) or []) + [dict(pane, at=time.time(), session=sid)])[-CLOSED_KEPT:]
+        # (after reopen() bound the pane again: said as "the conversation ended in the terminal" under the card that
+        # said it was taken back, C-164 drill 11-21); its SessionStart, when it does come up, drops the record
         rt.ready.clear()
         rt.ready_sid = None
         st["busy"] = False
@@ -986,7 +1355,7 @@ class Mover:
             await routes.unbind_any(str(ch.id), pane.get("host"), pane)
             if not await self.end_typed(pane):  # still there: nothing typed into it, not taken up back where it was
                 await routes.bind_any(pane, str(ch.id))  # (the channel's pane as before, for the owner to look at)
-                return None, say("typed_not_ended", why=why, secs=EXIT_SECS)
+                return None, say(not_ended, why=why, secs=EXIT_SECS)
             return False, why
         finally:
             rt.opening = None
@@ -1102,10 +1471,9 @@ class Mover:
         return self.daemon_running()
 
     async def claude_line_at(self, pane):
-        """claude_line() for a pane of any machine."""
+        """claude_line() for a pane of any machine (a Start: with how it was started, C-201 n1)."""
         if pane and pane.get("host"):
-            argv = (await self.probe(pane) or {}).get("argv")
-            return list(argv) if isinstance(argv, list) else None
+            return start_of(await self.probe(pane))
         return self.claude_line(pane)
 
     def daemon_running(self):
@@ -1124,23 +1492,13 @@ class Mover:
 
     def claude_line(self, pane):
         """The words of the Claude running under the owner's pane (its flags: permission mode, --add-dir, --model…),
-        None when not told."""
+        as a Start (its wrapper and variables' names too: C-201 n1), None when not told. Read as dcremote move-probe
+        reads it over there (transcripts.probe())."""
         try:
-            procs = cc_process.table()
             root = int(pane.get("pid"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, AttributeError):
             return None
-        todo, seen = [root], set()
-        while todo:
-            pid = todo.pop()
-            if pid in seen:
-                continue
-            seen.add(pid)
-            row = procs.get(pid)
-            if row and pid != root and cc_process.claude_argv(row[1]):
-                return list(row[1])
-            todo.extend(p for p, r in procs.items() if r[0] == pid)
-        return None
+        return start_of(transcripts.probe(root))
 
     def pid_alive(self, pane, owner):
         """The bot's own window: its process is Claude's; still there is not ended. The owner's: the shell stays.
@@ -1174,12 +1532,17 @@ class Mover:
         by the route table), as /attach makes one. (True, None) / (False, why), that window closed again."""
         name = getattr(ch, "name", None)
         why = []
-        line = user_line(None, sid, st.get("user_options"), program=program or cc_health.binary())[0]
+        machine = host or remote.this_machine()
+        line = user_line(None, sid, st.get("user_options"), program=program or cc_health.binary(), machine=machine,
+                         kept=st.get("user_start"), channel=st.get("permission"))[0]
+        by_name = owners_way(machine, None, st.get("user_start")) is not None  # (C-201 n1: found as the owner's
+        self.env_notes[ch.id] = env_said(machine, None, st.get("user_start"))
         if host:  # (that machine's shell is not known here: sh runs the line, then the owner's login shell there)
-            run = ["/bin/sh", "-c", '%s; exec "${SHELL:-/bin/sh}" -l' % line]
+            run = ["/bin/sh", "-c", ('"${SHELL:-/bin/sh}" -lc %s; ' % shlex.quote(line) if by_name else line + "; ") +
+                   'exec "${SHELL:-/bin/sh}" -l']  # shell finds it: by its login PATH, not a non-interactive ssh's)
         else:
             shell = login_shell()
-            run = [shell, "-c", "%s; exec %s -l" % (line, shlex.quote(shell))]
+            run = [shell, "-lc" if by_name else "-c", "%s; exec %s -l" % (line, shlex.quote(shell))]
         addr = await tmuxio.open_window(socket, session, "", st["cwd"], run, host=host, why=why)
         if not addr:
             return False, say("not_opened", why=(why or ["?"])[-1])
@@ -1264,7 +1627,7 @@ class Mover:
             opened(st, rt)
             return True, None
         return False, (say("wrong_conversation", got=(got or "?")[:8]) if up and got else
-                       say("no_id", secs=SID_SECS) if up else (plain(getattr(rt, "ready_why", None) or "").rstrip("。") or say("not_up")))
+                       say("no_id", secs=SID_SECS) if up else (alt_text.without_end(plain(getattr(rt, "ready_why", None) or "")) or say("not_up")))
         # (wait_ready()'s why is small print, a line of its own: "❌ 沒搬成：-# 等了 90 秒…。；…" in drill B)
 
     async def reopen(self, ch, st, rt, old, sid, pane, owner, argv=None):
@@ -1272,7 +1635,7 @@ class Mover:
         where_mod.put(st, getattr(ch, "name", None), **old)
         if owner:  # the owner's shell: the resume line typed into it
             await routes.bind_any(pane, str(ch.id))
-            await tmuxio.tmux("send-keys", "-t", pane["id"], "-l", user_line(argv, sid, st.get("user_options"))[0], **tmuxio.on(pane))
+            await tmuxio.tmux("send-keys", "-t", pane["id"], "-l", user_line(argv, sid, st.get("user_options"), machine=machine_of(pane), kept=st.get("user_start"), channel=st.get("permission"))[0], **tmuxio.on(pane))
             await tmuxio.tmux("send-keys", "-t", pane["id"], "Enter", **tmuxio.on(pane))
             rt.ready.clear()
             ok = await self.bot.tmux.wait_ready(tmuxio.pane(pane), rt)
@@ -1283,6 +1646,135 @@ class Mover:
         if not ok and old.get("home"):
             where_mod.put(st, getattr(ch, "name", None), **old)  # (its record as before: the next message opens it)
         return True if ok else why
+
+
+    # ------------------------------------------------------------------ /resume in the owner's pane (C-164 C1)
+    async def resume_command(self, ch, st, ref, send):
+        """`!resume <id> [--quiet]` in a channel attached to the owner's own pane: the card first, as /move's; pressed,
+        the old Claude ended (/exit at its empty box, its end waited on) and the conversation taken up in the same
+        pane the owner's way (n1); not up: the old conversation taken up again there."""
+        job, why = await self.resume_job(ch, st, ref)
+        if why:
+            return await send(why)
+        token = secrets.token_hex(4)
+        self.asked[token] = job
+        await send(say("resume_ask", channel=getattr(ch, "name", "?"), old=(st.get("session_id") or "?")[:8],
+                       new=job["target"][:8], title=job["title"]), view=self.ask_view(ch, token, "resume_button_go"))
+
+    async def resume_by_agent(self, ch, sender_ch, post):
+        """`altention dc post <channel> --resume <id>` for a channel attached to the owner's own pane: no card to press;
+        the card in the channel and #audit say whose. (ok, what the asker is told)."""
+        st = self.bot.chan(ch)
+        by = getattr(sender_ch, "name", None) or post.get("from_name") or "?"
+        job, why = await self.resume_job(ch, st, post["resume"].strip() + (" --quiet" if post.get("quiet") else ""))
+        if why:
+            await self.bot.audit(say("resume_audit_refused", channel=getattr(ch, "name", "?"), why=plain(why), by=by))
+            return False, why
+        job.update(by=by, why=post.get("why") or "",
+                   card=await self.post(ch, say("resume_starting_by", by=by, why=post.get("why") or "-")))
+        asyncio.ensure_future(self.go_logged(ch, job))
+        return True, say("resume_agent_started", channel=ch.name)
+
+    async def resume_job(self, ch, st, ref):
+        """(the job of a /resume in the owner's pane, None) or (None, why not)."""
+        words = ref.split()
+        quiet = "--quiet" in words
+        s, far, said = await self.bot.resume_pick(ch, st, " ".join(w for w in words if w != "--quiet"))
+        if s is None:
+            return None, said
+        why_not = self.refused(ch, st, "resume", s["id"])
+        if why_not:
+            return None, why_not
+        return {"cid": str(ch.id), "kind": "resume", "target": s["id"], "quiet": quiet, "at": time.time(),
+                "title": (s.get("title") or " ".join((s.get("first") or "").split()))[:40] or "-",
+                "path": s.get("path"), "far": far}, None
+
+    async def resume_attached(self, ch, st, job):
+        """The /resume pressed (or asked by a Claude), the turn done: the old Claude ended as /move ends it, the line
+        of the owner's way with `--resume <new>` typed into their shell; up with that conversation, or the old one
+        typed again (never two Claudes on one conversation). The card edited; #audit."""
+        cid, name = str(ch.id), getattr(ch, "name", "?")
+        card, new = job.get("card"), job["target"]
+        rt = self.bot.tmux.rt(ch)
+        self.running.add(cid)
+        probed = PROBED.set({})
+        try:
+            async with rt.lock:
+                sid = st.get("session_id")
+                old = {k: st.get(k) for k in where_mod.PLACE_FIELDS}
+                pane = await self.pane_of(st)
+                how = await tmuxio.standing(pane) if pane else "gone"
+                if how == "unknown" or (how == "alive" and pane.get("host") and await self.probe(pane) is None):
+                    return await self.stopped(ch, card, job, say("no_probe", machine=(pane or {}).get("host") or "?"))
+                if how != "alive":
+                    return await self.stopped(ch, card, job, say("resume_pane_gone", channel=name))
+                if sid == new:  # (asked again at the time it is done: the card has no end, a turn may have come
+                    return await self.stopped(ch, card, job, say("resume_on_it", new=new[:8]))  # in between)
+                other = next((k for k, c in self.bot.channels_state.items() if k != cid and isinstance(c, dict)
+                              and c.get("session_id") == new), None)
+                if other is not None:  # (taken by another channel since the card: two Claudes on one conversation)
+                    return await self.stopped(ch, card, job, say("resume_taken", new=new[:8], other=other))
+                argv = await self.claude_line_at(pane)
+                machine = machine_of(pane)
+                await self.retext(card, say("resume_step_ending"))
+                ended, why = await self.end_old(ch, st, rt, pane, sid, True)
+                if not ended:
+                    here = pane.get("host") or remote.this_machine()
+                    why = {say("not_idle"): say("resume_not_idle"), say("no_shell"): say("resume_no_shell"),
+                           say("daemon"): say("resume_daemon"),
+                           say("not_ended", secs=EXIT_SECS): say("resume_not_ended", secs=EXIT_SECS),
+                           say("exit_not_sent", machine=here): say("resume_exit_not_sent", machine=here),
+                           say("exit_unknown", machine=pane.get("host"), secs=EXIT_SECS):
+                               say("resume_exit_unknown", machine=pane.get("host"), secs=EXIT_SECS)}.get(why, why)
+                    if why in (say("resume_not_idle"), say("resume_no_shell"), say("resume_daemon")):
+                        return await self.stopped(ch, card, job, why)
+                    if job.get("by"):
+                        await self.bot.audit(say("resume_audit_failed", channel=name, why=plain(why), back="-"))
+                    return await self.retext(card, jsay(job, "failed", why=why))
+                if users_options(argv) is not None:
+                    st["user_options"] = users_options(argv)
+                if argv is not None:
+                    st["user_start"] = start_kept(argv, machine)
+                await self.retext(card, say("resume_step_opening"))
+                line = lambda s: user_line(argv, s, st.get("user_options"), machine=machine, kept=st.get("user_start"),  # noqa: E731
+                                           channel=st.get("permission"))
+                held = list(st.get("history") or [])
+                st["session_id"] = new
+                try:
+                    ok, why = await self.take_up_typed(ch, st, rt, pane, line(new)[0], new, "resume_typed_not_ended")
+                except BaseException:  # (go_logged() says it broke: the channel's conversation as it was)
+                    st["session_id"] = sid
+                    raise
+                if ok:
+                    from . import sessions
+                    sessions.remember(st, sid)
+                    sessions.remember(st, new)
+                    self.bot.save()
+                    note = env_said(machine, argv, st.get("user_start"))
+                    await self.bot.audit(say("resume_audit", channel=name, old=(sid or "?")[:8], new=new[:8],
+                                             by=say("audit_by", by=job["by"], why=job.get("why") or "") if job.get("by")
+                                             else say("audit_owner")) + ("\n" + note if note else ""))
+                    await self.retext(card, say("resume_done", channel=name, new=new[:8], title=job.get("title") or "-")
+                                      + ("\n" + note if note else ""))
+                    await self.bot.resume_show(ch, st, job.get("far"), {"id": new, "path": job.get("path")}, held,
+                                               job.get("quiet"))
+                    return
+                st["session_id"] = sid
+                if ok is None:  # (typed and not ended: left as it is, nothing more typed)
+                    self.bot.save()
+                    await self.bot.audit(say("resume_audit_failed", channel=name, why=plain(why), back="-"))
+                    return await self.retext(card, jsay(job, "failed", why=why))
+                await self.retext(card, say("resume_step_back"))
+                back = await self.reopen(ch, st, rt, old, sid, pane, True, argv)
+                self.bot.save()
+                tail = say("resume_back_ok") if back is True else say("back_failed_owner", why=back, line=line(sid)[0])
+                if back is True and not line(sid)[1]:
+                    tail += "\n" + say("back_default")
+                await self.bot.audit(say("resume_audit_failed", channel=name, why=plain(why), back=plain(tail)))
+                return await self.retext(card, jsay(job, "failed", why=why) + "\n" + tail)
+        finally:
+            self.running.discard(cid)
+            PROBED.reset(probed)
 
 
 class MoveModal(discord.ui.Modal):

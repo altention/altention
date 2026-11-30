@@ -1,0 +1,5 @@
+{
+ "payloads.too_many_components": "出典の行が入りません：コンポーネントがすでに{count:d}個あります（上限{components_most:d}）。1つ減らしてから送ってください",
+ "payloads.too_long": "出典の行が入りません：入れると{units:d}文字になります（上限{content_most:d}）。短くしてから送ってください（切り詰めはしません）",
+ "payloads.not_object": "--json は中身のある JSON オブジェクト（1件のメッセージの payload）にしてください"
+}

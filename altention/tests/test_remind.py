@@ -571,8 +571,8 @@ class TheSecretarysGuide(unittest.TestCase):
     def test_the_template_is_there_and_names_what_exists(self):
         with open(os.path.join(PLANNER, "CLAUDE.template.md"), encoding="utf-8") as f:
             text = f.read()
-        for word in ("⏰", "🌙", "📅", "plan.md", "reminders.json", "印出的第一個檔", "remind.py --check", "--where", "#secretary", "700",
-                     "morning", "evening", "weekly", '"enabled": false', "改時間"):
+        for word in ("⏰", "🌙", "📅", "plan.md", "reminders.json", "the first file", "remind.py --check", "--where", "#secretary",
+                     "700", "morning", "evening", "weekly", '"enabled": false', "change a time"):  # (in English: v0.8.0 C-117 4d2)
             self.assertIn(word, text)
 
     def test_the_messages_and_the_pitch(self):
@@ -592,7 +592,7 @@ class TheSecretarysGuide(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         rel = lines[0].split("`{engine}/", 1)[1].split("`", 1)[0]
         self.assertTrue(os.path.isfile(os.path.join(ENGINE, rel)), rel)
-        for mark in ("⏰", "🌙", "📅", "照 CLAUDE.md", "remind.py --secretary", "#secretary"):
+        for mark in ("⏰", "🌙", "📅", "follow CLAUDE.md", "remind.py --secretary", "#secretary"):
             self.assertIn(mark, lines[0])
 
 

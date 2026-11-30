@@ -1,0 +1,5 @@
+{
+ "payloads.too_many_components": "No room for the source line: it already has {count:d} components (at most {components_most:d}). Remove one and send again",
+ "payloads.too_long": "No room for the source line: with it the message is {units:d} characters (at most {content_most:d}). Make it shorter and send again (nothing is cut)",
+ "payloads.not_object": "--json must be a JSON object with something in it (one message's payload)"
+}

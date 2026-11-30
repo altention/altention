@@ -73,14 +73,15 @@ if ENGINE_HERE not in sys.path:
     sys.path.insert(0, ENGINE_HERE)
 
 from altention import botmove, catalog, config, plugin, plugin_update, sync, update  # noqa: E402
+from altention import text as text_  # noqa: E402
 from altention.dc import card as cards  # noqa: E402
 
 GO_KINDS = ("clean", "commits")  # what go takes on by itself
 ASK_INLINE = 3000                # characters handed to Claude in the button itself (the bot refuses over 6000)
 NOT_THE_BOT_MACHINE = update.NOT_THE_BOT_MACHINE
 LOCK_WAIT = 120                  # seconds the check waits for the git lock (a sync round holds it a while)
-STEPS = (("update", "換到新版"), ("install", "安裝新版需要的東西"), ("plugins", "換插件"), ("reconcile", "補齊頻道和設定"),
-         ("doctor", "系統檢查"))
+STEPS = (("update", "update_go.step_update"), ("install", "update_go.step_install"), ("plugins", "update_go.step_plugins"),
+         ("reconcile", "update_go.step_reconcile"), ("doctor", "update_go.step_doctor"))  # (key, its words' key: steps())
 TIMEOUTS = {"update": 900, "install": 1200, "reconcile": 300, "doctor": 300, "machine": 3600}
 
 
@@ -167,12 +168,12 @@ def check(fetch=True):
     repo = sync.Repo(eng)
     gd = repo.git_dir()
     if gd is None:
-        return found("unreadable", why="讀不到 git 資料")
+        return found("unreadable", why=text_.t("update_go.why_no_git_dir"))
     if any(os.path.exists(os.path.join(gd, n)) for n in ("rebase-merge", "rebase-apply", "index.lock")):
-        return found("busy", why="rebase 做到一半或有 index.lock")
+        return found("busy", why=text_.t("update_go.why_rebase_or_lock"))
     with git_lock(repo) as lock:
         if lock.fd is None:
-            return found("busy", why="git 鎖一直被別人拿著（%d 秒）" % LOCK_WAIT)
+            return found("busy", why=text_.t("update_go.why_lock_held", lock_wait=LOCK_WAIT))
         repo.lock_fd = lock.fd
         rnd = update.Round()
         now = update.release_in(rnd)[0]
@@ -182,34 +183,34 @@ def check(fetch=True):
         if fetch:
             r = repo.git("fetch", "-q", "--tags")
             if r.returncode != 0:
-                return found("offline", now=now, why="fetch 失敗：%s" % (r.stderr.strip() or r.stdout.strip())[:200])
+                return found("offline", now=now, why=text_.t("update_go.why_fetch_failed", error=(r.stderr.strip() or r.stdout.strip())[:200]))
         rel = update.latest_release(rnd)
         head = repo.git("rev-parse", "HEAD", timeout=20).stdout.strip()
         if not rel or not head:
-            return found("none", now=now, why="還沒有任何發佈版本" if not rel else "讀不到 HEAD")
+            return found("none", now=now, why=text_.t("update_go.why_no_release") if not rel else text_.t("update_go.why_no_head"))
         tag, up = rel
         if repo.git("merge-base", "--is-ancestor", up, head, timeout=20).returncode == 0:
-            return found("none", tag=tag, now=now, why="HEAD 已經包含 %s" % tag)
+            return found("none", tag=tag, now=now, why=text_.t("update_go.why_has_tag", tag=tag))
         base = dict(tag=tag, now=now)
         edits = repo.git("status", "--porcelain", "--untracked-files=no", timeout=60)
         if edits.returncode != 0:
-            return found("unreadable", why="git status 失敗：%s" % edits.stderr.strip()[:200], **base)
+            return found("unreadable", why=text_.t("update_go.why_status_failed", error=edits.stderr.strip()[:200]), **base)
         changed = [l[3:].split(" -> ")[-1] for l in edits.stdout.splitlines() if l.strip()]
         if changed:
-            return found("edits", files=changed, why="還沒 commit 的修改：%s" % "、".join(changed[:10]), **base)
+            return found("edits", files=changed, why=text_.t("update_go.why_edits", files=text_.t("update_go.list_sep").join(changed[:10])), **base)
         loose = in_the_way(repo, head, up)
         if loose:
-            return found("untracked", files=loose, why="沒追蹤的檔跟新版要加的檔同名：%s" % "、".join(loose[:10]), **base)
+            return found("untracked", files=loose, why=text_.t("update_go.why_untracked", files=text_.t("update_go.list_sep").join(loose[:10])), **base)
         if repo.git("rev-list", "--count", head, "--not", up, timeout=20).stdout.strip() in ("", "0"):
             return found("clean", **base)
         backs, steps, others = sync.local_commits(repo, up)
         if backs is None:
-            return found("unreadable", why="列不出這台在發佈版本之上的 commit：%s" % others, **base)
+            return found("unreadable", why=text_.t("update_go.why_no_local_commits", error=others), **base)
         if any(looks for _, looks in others) or ((backs or steps) and others):
             return found("mixed", commits=[h[:7] for h in backs + steps] + [h[:7] for h, _ in others],
-                         why="退回 commit 和別的 commit 混在一起", **base)
+                         why=text_.t("update_go.why_mixed"), **base)
         if not others:
-            return found("clean", why="只有機器人自己退回的 commit：換版時留在舊版", **base)
+            return found("clean", why=text_.t("update_go.why_only_rollbacks"), **base)
         subjects = lines(repo.git("log", "--format=%h %s", "%s..HEAD" % up, timeout=20))
         code, why, stuck = sync.try_rebase(repo, up)
         if code:
@@ -221,62 +222,80 @@ def in_the_way(repo, head, up):
     return update.in_the_way(repo, head, up)  # one copy, update.py's (it checks before a move of its own too)
 
 
-PLAIN = {  # one line for the 🆕 card (manager 2026-10-20: plain words; the rest under 看要做什麼)
-    "clean": "這台沒有改過的東西，可以直接更新。",
-    "commits": "這台有你自己改過的地方，先在旁邊試過了，可以跟新版接在一起：按「更新」會直接換，你的修改會留著。",
-    "edits": "這台有你自己改過的檔，按「更新」會請 Claude 帶你處理，不會直接換。",
-    "untracked": "這台有一個檔跟新版要加的檔同名，按「更新」會請 Claude 帶你處理，不會直接換。",
-    "conflict": "這台有你自己改過的地方，新版本也改了同一段，按「更新」會請 Claude 帶你處理，不會直接換。",
-    "mixed": "這台有機器人自己退回的版本，又有你改過的地方，按「更新」會請 Claude 帶你處理，不會直接換。",
-    "detached": "這台的引擎停在一個固定的版本上，按「更新」會請 Claude 帶你處理，不會直接換。",
-    "unreadable": "這台的引擎現在看不出狀態，按「更新」會請 Claude 帶你處理，不會直接換。",
-    "busy": "這台的引擎現在正在做別的事，等一下再按「更新」就可以。",
-    "offline": "現在連不上放新版本的地方，等一下再按「更新」就可以。",
-    "archive": "這台的引擎是從壓縮檔解開的，沒辦法在這裡更新：請下載新版重新解開。",
-    "none": "這台已經是最新的了。",
+PLAIN = {  # one line for the 🆕 card, by kind: words' keys (plain_words(); manager 2026-10-20: plain words)
+    "clean": "update_go.plain_clean",
+    "commits": "update_go.plain_commits",
+    "edits": "update_go.plain_edits",
+    "untracked": "update_go.plain_untracked",
+    "conflict": "update_go.plain_conflict",
+    "mixed": "update_go.plain_mixed",
+    "detached": "update_go.plain_detached",
+    "unreadable": "update_go.plain_unreadable",
+    "busy": "update_go.plain_busy",
+    "offline": "update_go.plain_offline",
+    "archive": "update_go.plain_archive",
+    "none": "update_go.plain_none",
 }
 
-PINNED_GOES = ("這台的引擎停在一個固定的版本上，不會換；按「更新」只換下面可以換的插件。"  # (go_first: E3)
-               "要引擎也更新，到 #chat 跟 Claude 說「引擎停在固定版本了，幫我接回去」。")
+PINNED_GOES = "update_go.pinned_goes"  # (go_first: E3) its words' key
 
-EXPLAIN = {  # what stopped go, for its card: what happened, whether anything is lost, what can be done (C-57 U3;
-    # the person may not be an engineer: no commit, rebase, HEAD, and no "saved", manager 2026-10-19)
-    "edits": "這台有你自己改過的檔%s。為了不蓋掉你的修改，這次先不更新，現在照舊版跑，你的修改都還在。\n"
-             "可以先把你的修改保留下來再更新，更新後你的修改還在：按「請 Claude 幫忙」，Claude 會先問你一次。",
-    "untracked": "新版本要加的檔案%s，這台已經有同名的檔（不是引擎原本就有的）。為了不蓋掉它，這次先不更新，現在照舊版跑，"
-                 "那個檔沒動。\n把那個檔改名或移走，下一輪檢查沒問題了，會貼一張可以按「更新」的新卡；或按「請 Claude 幫忙」。",
-    "conflict": "你自己改過的地方%s，新版本也改了同一段，兩邊要合在一起。為了不蓋掉你的修改，這次先不更新，現在照舊版跑，"
-                "你的修改都還在。\n按「請 Claude 幫忙」：Claude 會先在旁邊合好給你看，你同意了才換上。",
-    "mixed": "這台有機器人自己退回的版本，又有你自己改過的地方，程式不猜哪些要留。這次先不更新，現在照舊版跑，你的東西都還在。\n"
-             "按「請 Claude 幫忙」：Claude 會一項一項問你。",
-    "detached": "這台的引擎停在一個固定的版本上，不在平常更新的那條線上，所以不會更新。現在照這個版本跑，你的東西都沒動。\n"
-                "按「請 Claude 幫忙」：Claude 會帶你回到平常的那條線再更新。",
-    "unreadable": "看不出這台的引擎現在的狀態（細節在「看要做什麼」）。這次先不更新，你的東西都沒動。\n按「請 Claude 幫忙」。",
+EXPLAIN = {  # what stopped go, for its card (explain()): what happened, whether anything is lost, what
+    # can be done (C-57 U3; the person may not be an engineer: no commit, rebase, HEAD, and no "saved", manager 2026-10-19)
+    "edits": "update_go.explain_edits",
+    "untracked": "update_go.explain_untracked",
+    "conflict": "update_go.explain_conflict",
+    "mixed": "update_go.explain_mixed",
+    "detached": "update_go.explain_detached",
+    "unreadable": "update_go.explain_unreadable",
 }
 
 
 def explain(f):
-    words = EXPLAIN[f["kind"]]
-    return words % named(f["files"]) if "%s" in words else words
+    return text_.t(EXPLAIN[f["kind"]], files=named(f["files"]))
+
+
+def plain_words(kind):
+    """The 🆕 card's plain line for a check's kind (an unknown kind: unreadable's), in the language of the call."""
+    return text_.t(PLAIN.get(kind, PLAIN["unreadable"]))
+
+
+def steps():
+    """[(key, words)]: go's steps, in order, their words in the language of the call."""
+    return [(key, text_.t(words)) for key, words in STEPS]
+
+
+def plugin_plain(kind):
+    """Why a plugin does not go with 更新 (PLUGIN_PLAIN), plain words; an unknown kind: the kind itself."""
+    return text_.t(PLUGIN_PLAIN[kind]) if kind in PLUGIN_PLAIN else kind
+
+
+def busy():
+    return text_.t(BUSY_KEY)
+
+
+def __getattr__(name):  # (PEP 562) update_go.BUSY, as ops/install.py reads it: the words when read, not at import
+    if name == "BUSY":
+        return busy()
+    raise AttributeError(name)
 
 
 def named(files):
-    return "（%s）" % "、".join(files[:5] + (["…"] if len(files) > 5 else [])) if files else ""
+    return text_.t("update_go.named_files", files=text_.t("update_go.list_sep").join(files[:5] + (["…"] if len(files) > 5 else []))) if files else ""
 
 
 def technical(f):
     """The check in technical words: for 看要做什麼 and for Claude."""
-    out = ["預檢（altention update check）：%s" % f["kind"]]
+    out = [text_.t("update_go.tech_check", kind=f["kind"])]
     if f.get("now") or f.get("tag"):
-        out.append("這台的發佈版本：%s；最新的：%s" % (f.get("now") or "沒有", f.get("tag") or "沒有"))
+        out.append(text_.t("update_go.tech_versions", now=f.get("now") or text_.t("update_go.none"), newest=f.get("tag") or text_.t("update_go.none")))
     if f.get("why"):
-        out.append("原因：%s" % f["why"])
+        out.append(text_.t("update_go.tech_why", why=f["why"]))
     if f.get("files"):
-        out.append("檔案：" + "、".join(f["files"][:20]))
+        out.append(text_.t("update_go.tech_files") + text_.t("update_go.list_sep").join(f["files"][:20]))
     if f.get("commits"):
-        out.append("這台自己的 commit：\n" + "\n".join("  " + c for c in f["commits"][:20]))
+        out.append(text_.t("update_go.tech_commits") + "\n".join("  " + c for c in f["commits"][:20]))
     if f.get("copy"):
-        out.append("合併用的副本（rebase 停在衝突上）：%s" % f["copy"])
+        out.append(text_.t("update_go.tech_copy", copy=f["copy"]))
     return "\n".join(out)
 
 
@@ -299,7 +318,7 @@ def for_agents(rnd, tag, versions):
             elif part == "for agents" and line.strip():
                 said.append(line)
         if said:
-            parts.append("%s 的 For agents：\n%s" % (v, "\n".join(said)))
+            parts.append(text_.t("update_go.for_agents", version=v, said="\n".join(said)))
     return "\n\n".join(parts)
 
 
@@ -335,7 +354,7 @@ class Say(object):
         try:
             cards.show(self.card_id, text, buttons, details)
         except cards.CardError as e:
-            print("（卡片 %s 沒更新：%s）" % (self.card_id, e), flush=True)
+            print(text_.t("update_go.card_not_updated", card_id=self.card_id, error=e), flush=True)
 
 
 def handed(card_id, text):
@@ -346,42 +365,36 @@ def handed(card_id, text):
     path = os.path.join(work_dir(), "%s-%d.md" % (card_id or "update", time.time()))
     with open(path, "w") as f:
         f.write(text)
-    return "請讀 %s，照 update skill 處理（這台引擎的更新卡住了，要你一步一步帶使用者處理）。" % path
+    return text_.t("update_go.ask_read_file", path=path)
 
 
 def ask_text(f, version, step=None, said=""):
     """For #setup's Claude: what happened, in technical words, and what is asked of it."""
-    head = ("引擎更新卡住了，請照 update skill 帶使用者處理：先用白話講發生什麼、會不會丟東西，問過才動手；"
-            "只用 altention update 的子指令和 setup.py，不自己跑 git。")
-    body = ["要更新到：%s" % version]
+    head = (text_.t("update_go.ask_head"))
+    body = [text_.t("update_go.ask_to", version=version)]
     if step:
-        body.append("停在：%s" % step)
+        body.append(text_.t("update_go.ask_stopped_at", step=step))
     body.append(technical(f))
     if f["kind"] in NEXT:
-        body.append("可以做的：" + NEXT[f["kind"]] % {"v": version})
+        body.append(text_.t("update_go.ask_can_do") + text_.t(NEXT[f["kind"]], version=version))
     if said:
-        body.append("最後的輸出：\n" + said[-2000:])
+        body.append(text_.t("update_go.ask_last_output") + said[-2000:])
     return head + "\n\n" + "\n".join(body)
 
 
 NEXT = {  # for Claude, by kind: the subcommands that take it on (U3; U4 adds the merged copy's apply)
-    "edits": "先問使用者一次要不要把修改保留下來再更新（決定 4）；同意就 `altention update save %(v)s`，"
-             "再 `altention update go %(v)s`。不同意就不動。",
-    "untracked": "先問使用者一次，同意就 `altention update aside %(v)s`（把那幾個檔改名成 <名字>.mine，內容不動），"
-                 "再 `altention update go %(v)s`。不要那個檔、或想放別的地方，照使用者說的做。",
-    "conflict": "使用者自己改過的地方跟新版改到同一段：先講清楚兩邊各改了什麼，問過再合。合併用的副本在上面寫的資料夾"
-                "（rebase 停在衝突上），在那裡用 Edit 把每個衝突的檔合好、拿掉 <<<<<<< ======= >>>>>>> 標記，給使用者看過、"
-                "同意後跑 `altention update apply %(v)s`；它說還有下一段就再合、再跑。沒有副本（上面沒寫）就先跑 "
-                "`altention update go %(v)s` 做一份。",
-    "mixed": "列出每個 commit 是誰的（機器人退回的、使用者自己的），問使用者哪些要留。",
-    "detached": "問使用者要不要回到平常的分支；這要 git，先說明，等 U4 的子指令或請使用者在終端機做。",
+    "edits": "update_go.next_edits",
+    "untracked": "update_go.next_untracked",
+    "conflict": "update_go.next_conflict",
+    "mixed": "update_go.next_mixed",
+    "detached": "update_go.next_detached",
 }
 
 
 def help_buttons(card_id, f, version, step=None, said=""):
-    return [{"id": "ask", "label": "請 Claude 幫忙", "style": "primary", "action": "ask_claude",
+    return [{"id": "ask", "label": text_.t("update_go.button_ask"), "style": "primary", "action": "ask_claude",
              "arg": handed(card_id, ask_text(f, version, step, said))},
-            {"id": "details", "label": "看要做什麼", "style": "secondary", "action": "details"}]
+            {"id": "details", "label": text_.t("update_go.button_details"), "style": "secondary", "action": "details"}]
 
 
 def progress_path():
@@ -395,14 +408,15 @@ def write_progress(d):
     os.replace(progress_path() + ".tmp", progress_path())
 
 
-def board(version, done, now=None, first="✓ 先在旁邊試過了：可以直接換", only_plugins=False):
+def board(version, done, now=None, first=None, only_plugins=False):
     """The ⏳ card: the steps done (✓), the one going (…), the rest (only the plugins': no engine steps)."""
-    out = ["⏳ 正在更新插件…（進度會寫在這張卡上）" if only_plugins else
-           "⏳ 正在更新到 %s…（進度會寫在這張卡上；中途機器人可能會重啟一下）" % version, first]
-    for key, words in STEPS:
+    out = [text_.t("update_go.board_plugins") if only_plugins else
+           text_.t("update_go.board_engine", version=version),
+           first or text_.t("update_go.go_tried") + text_.t("update_go.go_tried_clean")]
+    for key, words in steps():
         if only_plugins and key in ("update", "install"):
             continue
-        out.append(("✓ " if key in done else "… " if key == now else "　 ") + words)
+        out.append(("✓ " if key in done else "… " if key == now else text_.t("update_go.board_step_pending")) + words)
     return "\n".join(out)
 
 
@@ -433,7 +447,7 @@ def run(argv, key, env=None):
             p.communicate(timeout=10)
         except subprocess.TimeoutExpired:
             p.stdout.close()
-        return 124, "%d 秒沒有結束，已中止" % TIMEOUTS[key]
+        return 124, text_.t("update_go.run_timeout", seconds=TIMEOUTS[key])
 
 
 def alerts_since(t):
@@ -457,7 +471,7 @@ def alerts_since(t):
 
 
 GO_LOCK_HELD = "ALT_UPDATE_GO_LOCK"  # "1": a parent holds update-go.lock (go's or undo's install.sh): not taken again
-BUSY = "有一次更新正在跑，等它做完再試；什麼都沒動。"
+BUSY_KEY = "update_go.busy_update"  # busy(); update_go.BUSY still reads as the words (module __getattr__)
 
 
 class go_lock(object):
@@ -504,7 +518,7 @@ def go(version, card_id=None, after_move=False):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         lock.close()
-        say("⏳ 已經有一次更新正在跑，這次就不重複了；那次的進度寫在它自己的卡片上。")
+        say(text_.t("update_go.go_already_running"))
         return 1
     try:
         if after_move:
@@ -518,31 +532,31 @@ def go_first(say, version, card_id):
     resumed = resume(say, card_id)
     if resumed is not None and (resumed != 0 or update.vtuple(update.release_in(update.Round())[0]) >= update.vtuple(version)):
         return resumed  # the steps an interrupted go left are done (or stopped); nothing newer was asked
-    say("⏳ 先在旁邊試一次，不動到現在在跑的…")
+    say(text_.t("update_go.go_trying"))
     f = check()
     tag = f.get("tag") or version
     if f["kind"] == "none" and f.get("now") and update.vtuple(f["now"]) >= update.vtuple(version):
         if bot_machine_here() and any(o["tag"] for o in offers(fetch=True)):  # a card for plugins only (C-61 E3)
             return only_plugins(say, card_id, f["now"], version)
-        say("✅ 這台已經是 %s 了，不用再更新。" % f["now"])
+        say(text_.t("update_go.go_already_there", now=f["now"]))
         return 0
     if f["kind"] == "detached" and f.get("now") and bot_machine_here() and any(
             o["tag"] and o["check"]["kind"] in PLUGIN_GO for o in checked(offers(fetch=True), f["now"])):
         return only_plugins(say, card_id, f["now"], version, pinned=True)  # E3: the plugins move, the engine stays
     if f["kind"] in ("busy", "offline", "archive", "none"):
-        say("❌ 這次沒有更新：%s 你的東西都沒動。" % PLAIN[f["kind"]], details=technical(f))
+        say(text_.t("update_go.go_not_updated", plain=plain_words(f["kind"])), details=technical(f))
         mark_stuck(card_id)
         return 1
     if f["kind"] not in GO_KINDS:
         if f["kind"] == "conflict":  # the copy Claude merges in, under #setup's folder (U4)
             made = make_copy(tag)
             f["copy"], f["files"] = made if made[0] else (None, f["files"])
-        wait = "\n插件等引擎好了再一起換。" if bot_machine_here() and any(o["tag"] for o in offers()) else ""
-        say("📝 還沒更新到 %s：%s%s" % (tag, explain(f), wait), help_buttons(card_id, f, tag), technical(f))
+        wait = text_.t("update_go.go_plugins_wait") if bot_machine_here() and any(o["tag"] for o in offers()) else ""
+        say(text_.t("update_go.go_stopped", tag=tag, explain=explain(f), wait=wait), help_buttons(card_id, f, tag), technical(f))
         mark_stuck(card_id)
         return 1
-    newer = "（你按的是 %s；已經有更新的 %s，直接換到它。）" % (version, tag) if tag != version else ""
-    first = "✓ 先在旁邊試過了：" + ("可以直接換" if f["kind"] == "clean" else "你的修改可以跟新版接在一起，會留著")
+    newer = text_.t("update_go.go_newer", version=version, tag=tag) if tag != version else ""
+    first = text_.t("update_go.go_tried") + (text_.t("update_go.go_tried_clean") if f["kind"] == "clean" else text_.t("update_go.go_tried_commits"))
     write_progress({"card": card_id, "asked": version, "tag": tag, "start": f.get("now"), "first": first,
                     "newer": newer, "done": [], "notes": [], "at": time.time()})
     say(board(tag, [], "update", first) + ("\n" + newer if newer else ""))
@@ -552,14 +566,14 @@ def go_first(say, version, card_id):
     code, out = run([sys.executable, os.path.join(engine(), "altention", "update.py"), "--release"], "update", env)
     now = update.release_in(update.Round())[0]
     if code == update.LOCKED and (not now or update.vtuple(now) < update.vtuple(tag)):
-        say("❌ 這次沒有更新：引擎現在正在做別的事（同步或另一個更新），等一下再按更新就可以。你的東西都沒動。", details=out[-3000:])
+        say(text_.t("update_go.go_locked"), details=out[-3000:])
         mark_stuck(card_id)
         return 1
     if not now or update.vtuple(now) < update.vtuple(tag):
         why = alerts_since(started)
-        plain = why[-1] if why else "換版這一步沒成功，這次沒有更新，現在照舊版跑，你的東西都沒動。"
-        say("❌ 還沒更新到 %s：%s" % (tag, re.sub(r"（細節：.*$", "", plain, flags=re.S)),
-            help_buttons(card_id, f, tag, "換到新版（update.py --release）", out), technical(f) + "\n\n" + out[-3000:])
+        plain = why[-1] if why else text_.t("update_go.go_move_failed")
+        say(text_.t("update_go.go_not_updated_to", tag=tag, plain=re.sub(r"（細節：.*$", "", plain, flags=re.S)),  # i18n: keep (update.py's alert row has no separate detail)
+            help_buttons(card_id, f, tag, text_.t("update_go.step_update_tech"), out), technical(f) + "\n\n" + out[-3000:])
         mark_stuck(card_id)
         return 1
     d = read_progress()
@@ -573,7 +587,7 @@ def go_first(say, version, card_id):
     try:
         os.execv(sys.executable, argv)
     except OSError as e:
-        print("（換不到新版的程式接著做：%s；用這一版做完）" % e, flush=True)
+        print(text_.t("update_go.go_exec_failed", error=e), flush=True)
         return go_on(say, now, card_id)
 
 
@@ -586,15 +600,15 @@ def steps_left(d):
         plugins = bool(plugin_update.enabled(config.settings()))
     except Exception:
         plugins = True
-    return [words for key, words in STEPS if key not in done and (plugins or key != "plugins")]
+    return [words for key, words in steps() if key not in done and (plugins or key != "plugins")]
 
 
 def only_plugins(say, card_id, now, asked, pinned=False):
     """The engine is the newest already (or `pinned` to a fixed version, E3) and plugins have newer releases: go's
     steps from 換插件 on (the record says so: an interrupted one is taken up as any other)."""
     write_progress({"card": card_id, "asked": asked, "tag": now, "start": now, "newer": "", "notes": [],
-                    "first": ("✓ 引擎停在固定的版本 %s（不會自己更新），這次只換插件" if pinned else
-                              "✓ 引擎已經是最新的 %s，這次只換插件") % now, "done": ["update", "install"],
+                    "first": (text_.t("update_go.only_plugins_pinned") if pinned else
+                              text_.t("update_go.only_plugins_newest")) % now, "done": ["update", "install"],
                     "only_plugins": True, "pinned": bool(pinned), "at": time.time()})
     return go_on(say, now, card_id)
 
@@ -616,7 +630,7 @@ def close_old(d, card_id, on_a_card, on_a_terminal):
         try:
             cards.close(old, on_a_card if card_id else on_a_terminal)
         except cards.CardError as e:
-            print("（被中斷的那張卡 %s 沒收掉：%s）" % (old, e), flush=True)
+            print(text_.t("update_go.old_card_not_closed", old=old, error=e), flush=True)
 
 
 def resume(say, card_id):
@@ -630,18 +644,17 @@ def resume(say, card_id):
     if not d.get("done") and d.get("tag") == now and now:  # killed between update.py moving HEAD and the record
         d["done"] = ["update"]  # saying so: the move is there, so it was done (#code-review of e3e4267)
     if "update" not in (d.get("done") or []) or d.get("tag") != now:
-        say("上次沒做完的更新紀錄跟這台現在的版本對不上（紀錄是 %s，這台是 %s），已經刪掉，這次從頭來。"
-            % (d.get("tag") or "?", now or "還沒有發佈版本"))
-        close_old(d, card_id, "這次更新沒做完，已經從頭再更新一次，進度在新的那張卡上。",
-                  "這次更新沒做完，已經在終端機從頭再更新一次。")
+        say(text_.t("update_go.resume_mismatch", recorded=d.get("tag") or "?", now=now or text_.t("update_go.no_release_yet")))
+        close_old(d, card_id, text_.t("update_go.closed_restarted_card"),
+                  text_.t("update_go.closed_restarted_terminal"))
         try:
             os.remove(progress_path())
         except OSError:
             pass
         return None
-    close_old(d, card_id, "這次更新被中斷了，接著做的進度在新的那張卡上。", "這次更新被中斷了，之後在終端機接著做完。")
+    close_old(d, card_id, text_.t("update_go.closed_resumed_card"), text_.t("update_go.closed_resumed_terminal"))
     d["card"] = card_id  # carried on where this go is told (another card, or a terminal)
-    d["first"] = "✓ 上次換到 %s 之後被中斷了，接著把剩下的做完" % now
+    d["first"] = text_.t("update_go.resumed_first", now=now)
     write_progress(d)
     return go_on(say, now, card_id)
 
@@ -650,12 +663,11 @@ def go_on(say, version, card_id):
     """After the move: install, reconcile, doctor; then ✅ (what was installed) or ❌ (where it stopped)."""
     d = read_progress()
     if d.get("card") != card_id or d.get("tag") != version or "update" not in (d.get("done") or []):
-        say("❌ 更新的進度紀錄對不上（%s），剩下的步驟沒有接著做。引擎已經換到新版；"
-            "請跟 Claude 說「跑 ./install.sh 和 doctor」。" % progress_path())
+        say(text_.t("update_go.go_on_mismatch", path=progress_path()))
         return 1
-    first, notes = d.get("first") or "✓ 先在旁邊試過了", d.get("notes") or []
+    first, notes = d.get("first") or text_.t("update_go.go_tried_short"), d.get("notes") or []
     f = found("clean", tag=version, now=d.get("start"))
-    for key, words in STEPS[1:]:
+    for key, words in steps()[1:]:
         if said_taken_back(say, version, card_id, f):
             return 1
         if key in d["done"]:  # an interrupted go taken up (resume): what it did already is not done again
@@ -665,8 +677,7 @@ def go_on(say, version, card_id):
             try:
                 _, d["plugins"] = plugins_step(version, d)
             except Exception as e:  # a line, and on: the engine moved, the rest still to do (#code-review of c0b20b7)
-                d["plugins"] = ["❌ 換插件這一步出錯了（%s: %s），插件沒有換；跟 Claude 說「看一下插件為什麼沒換」。"
-                                % (type(e).__name__, str(e)[:200])]
+                d["plugins"] = [text_.t("update_go.plugins_step_error", name=type(e).__name__, error=str(e)[:200])]
             d["done"].append(key)
             write_progress(d)
             continue
@@ -675,18 +686,17 @@ def go_on(say, version, card_id):
             d["done"].append(key)
             continue
         if key == "install" and code == 2:
-            notes.append("安裝還有幾件事要你動手，跟 Claude 說「跑 ./install.sh，照它說的做」。")
+            notes.append(text_.t("update_go.note_install"))
         elif key == "reconcile" and code == 0:
-            asks = [l for l in out.splitlines() if l.startswith("問 ")]
+            asks = [l for l in out.splitlines() if l == "ALT-RECONCILE ask"]  # (setup.py of this same engine)
             if asks:
-                notes.append("有 %d 件事要你決定，請到 #setup 回答。" % len(asks))
+                notes.append(text_.t("update_go.note_reconcile", n=len(asks)))
         elif key == "doctor" and code != 0:
-            notes.append("系統檢查有沒過的項目，跟 Claude 說「跑 doctor 看看」。")
+            notes.append(text_.t("update_go.note_doctor"))
         elif code != 0:
             d["notes"] = notes
             write_progress(d)
-            say("❌ 引擎已經換到 %s，但「%s」這一步沒做完：%s\n新版已經在跑；按「請 Claude 幫忙」把剩下的做完。"
-                % (version, words, last_line(out)), help_buttons(card_id, f, version, words, out), out[-3000:])
+            say(text_.t("update_go.go_on_step_failed", version=version, words=words, why=last_line(out)), help_buttons(card_id, f, version, words, out), out[-3000:])
             return 1
         d["done"].append(key)
         d["notes"] = notes
@@ -697,7 +707,7 @@ def go_on(say, version, card_id):
     if d.get("only_plugins") and not any(l.startswith("✅") for l in d.get("plugins") or []):
         mark_stuck(card_id)  # 更新 pressed, no plugin moved: posted again once one can go (manager 11-20)
     waiting = d.get("waiting") or []
-    buttons = [{"id": "ask", "label": "請 Claude 幫忙", "style": "primary", "action": "ask_claude",
+    buttons = [{"id": "ask", "label": text_.t("update_go.button_ask"), "style": "primary", "action": "ask_claude",
                 "arg": handed(card_id, plugin_ask(waiting))}] if waiting and card_id else []
     say(text, buttons)
     try:
@@ -709,7 +719,7 @@ def go_on(say, version, card_id):
     return 0
 
 
-OTHER = {"ok": "✅", "person": "📝", "fail": "❌", "unreached": "⚠️", "going": "⏳", "waiting": "　"}
+OTHER = {"ok": "✅", "person": "📝", "fail": "❌", "unreached": "⚠️", "going": "⏳", "waiting": "　"}  # i18n: keep (layout, not words)
 
 
 def others():
@@ -731,17 +741,17 @@ def lead_others(say, text, version, buttons=()):
     rows = others()
     if not rows:
         return
-    state = dict((n, ("waiting", "等著")) for n, _ in rows)
+    state = dict((n, ("waiting", text_.t("update_go.other_waiting"))) for n, _ in rows)
 
     def board():
-        return text + "\n\n其他台：\n" + "\n".join("%s %s：%s" % (OTHER[state[n][0]], n, state[n][1]) for n, _ in rows)
+        return text + text_.t("update_go.others_head") + "\n".join(text_.t("update_go.other_line", icon=OTHER[state[n][0]], name=n, words=state[n][1]) for n, _ in rows)
     plugins = bool(plugin_update.declared())
     for n, m in rows:
-        state[n] = ("going", "更新中…")
+        state[n] = ("going", text_.t("update_go.other_going"))
         say(board(), buttons)
         state[n] = go_there(m, version)
         if plugins and state[n][0] == "ok":  # its plugins to the instance's versions, pulled there first (C-61 E3)
-            state[n] = (state[n][0], state[n][1].rstrip("。") + "；" + follow_there(m))
+            state[n] = (state[n][0], text_.without_end(state[n][1]) + text_.t("text.clause_sep") + follow_there(m))
     say(board(), buttons)
 
 
@@ -750,13 +760,13 @@ def verdict(code, out):
     heads = [l.strip() for l in out.splitlines() if l.strip()[:1] in ("✅", "📝", "❌")]
     last = heads[-1] if heads else ""
     words = re.sub(r"^\S+\s*", "", last)
-    words = (words[:words.index("。") + 1] if "。" in words else words)[:160] or "（沒有說結果）"  # its result, not
-    # the "這版的重點：" that follows it (#code-review-2 of 49b8896)
+    words = text_.first_sentence(words)[:160] or text_.t("update_go.verdict_none")  # its result, not the "這版的重點：" that follows it
+    # (#code-review-2 of 49b8896); in whatever language that machine says it (C-117 2b)
     if code == 0 and last.startswith("✅"):
         return "ok", words
     if last.startswith("📝"):
-        return "person", words + "（到 #setup 跟 Claude 說「引擎更新卡住了，幫我處理」，說是哪一台）"
-    return "fail", words if heads else "沒做完（結束碼 %s）：%s" % (code, last_line(out))
+        return "person", words + text_.t("update_go.verdict_person")
+    return "fail", words if heads else text_.t("update_go.not_finished_code", code=code, why=last_line(out))
 
 
 OLD_ENGINE = "one entry point for the whole system"  # bin/altention's help: an engine from before `altention update`
@@ -768,11 +778,11 @@ def go_there(m, version):
     engine = config.shell_path(config.engine_raw(m))
     code, out, alias = on_machine(m, "%s/bin/altention update go %s" % (engine, version))
     if alias is None:
-        return "unreached", "連不上（%s）" % out[-120:]
+        return "unreached", text_.t("update_go.unreached", error=out[-120:])
     if code == 2 and OLD_ENGINE in out:
         code, out, _ = on_machine(m, "cd %s && python3 altention/update.py --release && ./install.sh" % engine)
-        return ("ok", "已更新（那台的引擎較舊，照舊的方式更新）") if code in (0, 2) else \
-            ("fail", "沒做完（結束碼 %s）：%s" % (code, last_line(out)))
+        return ("ok", text_.t("update_go.updated_old_way")) if code in (0, 2) else \
+            ("fail", text_.t("update_go.not_finished_code", code=code, why=last_line(out)))
     return verdict(code, out)
 
 
@@ -780,13 +790,13 @@ def follow_there(m):
     """Words for machine m's line: its plugins after `altention update follow` there."""
     code, out, alias = on_machine(m, "%s/bin/altention update follow" % config.shell_path(config.engine_raw(m)))
     if alias is None:
-        return "插件：連不上，下一輪它自己跟上"
+        return text_.t("update_go.follow_unreached")
     if code == 2 and "altention update follow" not in out:
-        return "插件：那台的引擎還不會換插件，下一輪它自己跟上"
+        return text_.t("update_go.follow_old_engine")
     bad = [l.strip() for l in out.splitlines() if l.strip().startswith("❌")]
     if not bad and code != 0:
-        bad = ["沒做完（結束碼 %s）：%s" % (code, last_line(out))]
-    return "插件：%s" % ("；".join(re.sub(r"^❌\s*", "", l) for l in bad)[:200] if bad else "都跟上了")
+        bad = [text_.t("update_go.not_finished_code", code=code, why=last_line(out))]
+    return text_.t("update_go.follow_result", result=text_.t("update_go.clause_sep").join(re.sub(r"^❌\s*", "", l) for l in bad)[:200] if bad else text_.t("update_go.follow_all_caught_up"))
 
 
 def on_machine(m, cmd):
@@ -799,7 +809,7 @@ def on_machine(m, cmd):
             last = out.strip()
             continue
         return code, out, alias
-    return 255, last or "沒有可以用的 ssh 位址", None
+    return 255, last or text_.t("update_go.no_ssh_alias"), None
 
 
 def said_taken_back(say, version, card_id, f):
@@ -807,8 +817,8 @@ def said_taken_back(say, version, card_id, f):
     round judges it): said instead of the ✅, the steps left undone (#code-review of a5ae915). True when so."""
     if not update.taken_back(update.Round(), version):
         return False
-    say("❌ 新版 %s 裝上了，但機器人試跑沒過，現在退回舊版在跑；你的東西都沒動。按「請 Claude 幫忙」看是哪裡出問題。" % version,
-        help_buttons(card_id, f, version, "機器人試跑新版（supervisor 退回）"), technical(f))
+    say(text_.t("update_go.taken_back", version=version),
+        help_buttons(card_id, f, version, text_.t("update_go.taken_back_step")), technical(f))
     try:
         os.remove(progress_path())
     except OSError:
@@ -819,7 +829,7 @@ def said_taken_back(say, version, card_id, f):
 def last_line(out):
     """The line that says why (install.sh's "fail <id> <words>": the words), else the last one."""
     got = [l for l in out.splitlines() if l.startswith("fail ")] or [l for l in out.splitlines() if l.strip()]
-    return re.sub(r"^fail \S+ ", "", got[-1])[:300] if got else "（沒有輸出）"
+    return re.sub(r"^fail \S+ ", "", got[-1])[:300] if got else text_.t("update_go.no_output")
 
 
 def step(key):
@@ -830,7 +840,7 @@ def step(key):
     if key == "reconcile":
         if not os.path.exists(os.path.join(eng, "ops", "setup.py")):
             return None, ""
-        return run([sys.executable, os.path.join(eng, "ops", "setup.py"), "reconcile"], key)
+        return run([sys.executable, os.path.join(eng, "ops", "setup.py"), "reconcile", "--codes"], key)
     if key == "doctor":
         return run([sys.executable, os.path.join(eng, "ops", "doctor.py"), config.this_machine()], key)
     raise ValueError(key)
@@ -839,24 +849,23 @@ def step(key):
 def done_text(d, version, notes):
     plugins = d.get("plugins") or []
     if d.get("only_plugins"):
-        text = "%s（%s %s）：\n%s" % ("✅ 插件更新好了" if any(l.startswith("✅") for l in plugins) else "📝 插件這次沒有換",
-                                   "引擎停在固定的版本" if d.get("pinned") else "引擎已經是最新的", version, "\n".join(plugins))
+        text = text_.t("update_go.done_plugins", result=text_.t("update_go.done_plugins_moved") if any(l.startswith("✅") for l in plugins) else text_.t("update_go.done_plugins_none"), engine=text_.t("update_go.done_engine_pinned") if d.get("pinned") else text_.t("update_go.done_engine_newest"), version=version, lines="\n".join(plugins))
         if notes:
             text += "\n\n" + "\n".join(notes)
-        return text + "\n\n想回到更新前的版本：到 #setup 跟 Claude 說「引擎回到更新前」。"
+        return text + text_.t("update_go.undo_hint")
     rnd = update.Round()
     start = d.get("start")
     versions = update.releases_between(rnd, update.vtuple(start) if start else None, version)
     between = [v for v in versions if v != version]
-    text = "✅ 引擎已更新到 %s" % version
+    text = text_.t("update_go.done_engine", version=version)
     if between:
-        text += "（中間的 %s 也一起裝上了）" % "、".join(sorted(between, key=update.vtuple))
-    text += "。" + (d.get("newer") or "") + update.notes_of(rnd, version, versions)
+        text += text_.t("update_go.done_between", versions=text_.t("update_go.list_sep").join(sorted(between, key=update.vtuple)))
+    text += text_.t("update_go.period") + (d.get("newer") or "") + update.notes_of(rnd, version, versions)
     if plugins:
-        text += "\n\n插件：\n" + "\n".join(plugins)
+        text += text_.t("update_go.done_plugins_head") + "\n".join(plugins)
     if notes:
         text += "\n\n" + "\n".join(notes)
-    return text + "\n\n想回到更新前的版本：到 #setup 跟 Claude 說「引擎回到更新前」。"
+    return text + text_.t("update_go.undo_hint")
 
 
 def new_card(tag, if_new=False):
@@ -866,10 +875,10 @@ def new_card(tag, if_new=False):
     others wait under 請 Claude 幫忙. `tag` no newer than this machine's: a card for the plugins alone (none:
     nothing posted). if_new (plugins_round, every round): not posted again while what it offers is the same."""
     if bot_elsewhere():  # the bot's machine tells it, on its own card (U5: one 🆕, not one per machine)
-        print("這台不是機器人那台：有新版由機器人那台貼卡片")
+        print(text_.t("update_go.card_not_bot_machine"))
         return NOT_THE_BOT_MACHINE
     if not bot_machine_here():
-        print("找不到機器人在哪一台，或機器清單上沒有這台的名字：不貼卡片（update.py 改用文字）")
+        print(text_.t("update_go.card_no_bot_machine"))
         return 1
     rnd = update.Round()
     now = update.release_in(rnd)[0]
@@ -878,13 +887,13 @@ def new_card(tag, if_new=False):
     got = offers()  # newer() as the last round's fetch left it (plugins_round fetches, outside the git lock)
     card_id = card_id_of(shown, got)
     if not engine_new and not any(o["tag"] for o in got):
-        print("引擎和插件都沒有新版，不用貼卡片")
+        print(text_.t("update_go.card_nothing_new"))
         return 0
     last = card_state()
     stuck = False
     if if_new and card_id == last.get("base", last.get("id")):
         if not last.get("stuck"):
-            print("跟上次貼的卡片一樣（%s），不重貼" % card_id)
+            print(text_.t("update_go.card_same", card_id=card_id))
             return 0
         stuck = True  # pressed and not updated (its 更新 button gone): posted again once nothing stops it
     fixed = pinned()
@@ -895,44 +904,44 @@ def new_card(tag, if_new=False):
     if engine_new:
         f = check(fetch=False)  # update.py fetched just now
         versions = update.releases_between(rnd, update.vtuple(now) if now else None, tag)
-        text = "🆕 有新版本 %s 可以更新" % tag + ("（這台現在是 %s）。" % now if now else "。")
+        text = text_.t("update_go.card_new", tag=tag) + (text_.t("update_go.card_new_now", now=now) if now else text_.t("update_go.period"))
         text += update.notes_of(rnd, tag, versions)
-        text += "\n\n" + (PINNED_GOES if f["kind"] == "detached" and goes else PLAIN.get(f["kind"], PLAIN["unreadable"]))
+        text += "\n\n" + (text_.t(PINNED_GOES) if f["kind"] == "detached" and goes else plain_words(f["kind"]))
         engine_goes = f["kind"] not in ("archive", "none")
         agents = for_agents(rnd, tag, versions)
         details.append(technical(f) + ("\n\n" + agents if agents else ""))
     elif fixed:  # E3: the engine never moves; what fits it goes, the rest waits as the pin (PLUGIN_PLAIN)
-        text, engine_goes = "🆕 有插件的新版本可以更新（引擎停在固定的版本 %s，不會自己更新）。" % now, False
+        text, engine_goes = text_.t("update_go.card_plugins_pinned", now=now), False
     else:
-        text, engine_goes = "🆕 有插件的新版本可以更新（引擎已經是最新的 %s）。" % now, False
+        text, engine_goes = text_.t("update_go.card_plugins", now=now), False
     if got:
         text += "\n\n" + "\n".join(plugin_lines(got))
         details.append(plugin_technical(got))
-    buttons = [{"id": "go", "label": "更新", "style": "primary", "action": "update_go", "arg": shown}] \
+    buttons = [{"id": "go", "label": text_.t("update_go.button_update"), "style": "primary", "action": "update_go", "arg": shown}] \
         if engine_goes or goes else []
-    buttons += [{"id": "later", "label": "之後再說", "style": "secondary", "action": "later"},
-                {"id": "details", "label": "看要做什麼", "style": "secondary", "action": "details"}]
+    buttons += [{"id": "later", "label": text_.t("update_go.button_later"), "style": "secondary", "action": "later"},
+                {"id": "details", "label": text_.t("update_go.button_details"), "style": "secondary", "action": "details"}]
     if waiting:  # the plugins a person looks at first, all in one: a card takes 5 buttons at most
-        buttons.append({"id": "ask", "label": "請 Claude 幫忙", "style": "secondary", "action": "ask_claude",
+        buttons.append({"id": "ask", "label": text_.t("update_go.button_ask"), "style": "secondary", "action": "ask_claude",
                         "arg": handed(card_id, plugin_ask(waiting))})
     details = "\n\n".join(details)
     base, words = card_id, None
     if stuck:
         # (a pinned engine's 更新 takes the plugins alone, E3: what goes, not its "detached")
         if not ((engine_new and not fixed and f["kind"] in GO_KINDS) or ((not engine_new or fixed) and goes)):
-            print("上次按了「更新」沒換成，原因還在（%s），不重貼" % (f["kind"] if engine_new else "插件"))
+            print(text_.t("update_go.card_stuck_still", cause=f["kind"] if engine_new else text_.t("update_go.cause_plugins")))
             return 0
-        card_id, words = "%s-r%d" % (base, time.time()), STUCK_GONE  # a card of its own: the old one keeps its words
+        card_id, words = "%s-r%d" % (base, time.time()), text_.t(STUCK_GONE)  # a card of its own: the old one keeps its words
     try:
         cards.show(card_id, text, buttons, details[:cards.DETAILS_MAX])
     except cards.CardError as e:
-        print("沒貼成：%s" % e)
+        print(text_.t("update_go.card_not_posted", error=e))
         return 1
     close_older(card_id, tag, base, words)
     return 0
 
 
-STUCK_GONE = "上次沒更新成的原因已經排除了，請看下面那張新卡。"  # (#release 11-02)
+STUCK_GONE = "update_go.stuck_gone"  # (#release 11-02) its words' key
 
 
 def card_state():
@@ -965,10 +974,10 @@ def close_older(card_id, tag, base=None, words=None):
     base = base or card_id
     if old and old != card_id:
         try:
-            cards.close(old, words or ("這張卡的版本已經不是最新的了：有新版本 %s，請看下面那張新卡。" % tag
-                                       if base == "update-%s" % tag else "這張卡已經不是最新的了：要更新的內容變了，請看下面那張新卡。"))
+            cards.close(old, words or (text_.t("update_go.card_older_version", tag=tag)
+                                       if base == "update-%s" % tag else text_.t("update_go.card_older_set")))
         except cards.CardError as e:
-            print("舊的卡片 %s 沒收掉：%s" % (old, e))
+            print(text_.t("update_go.old_card_left", old=old, error=e))
     write_card_state(dict({"id": card_id, "at": time.time()}, **({"base": base} if base != card_id else {})))
 
 
@@ -989,32 +998,27 @@ def stuck_card():
 
 PLUGIN_GO = ("clean",)  # what 更新 takes on by itself (C-61 E3); the rest waits on the card for a person
 PLUGIN_STOP = ("unreachable", "broken", "origin", "edits", "engine", "pinned", "interface")  # `update plugin` does not take these either
-PLUGIN_PLAIN = {  # why a plugin does not go with 更新, for the card (plain words)
-    "unreachable": "這次拿不到這一版",
-    "broken": "新版的設定檔讀不懂",
-    "origin": "這台的插件資料夾不是從設定的地方來的，不動它",
-    "edits": "插件資料夾裡有你自己改過的東西",
-    "engine": "新版要更新的引擎，引擎換好了再換",
-    "pinned": "新版要新版引擎，引擎現在停在固定版本；要換就到 #chat 跟 Claude 說「引擎停在固定版本了，幫我接回去」",
-    "interface": "新版要的引擎介面這版引擎沒有，換了也不會啟用",
-    "test": "新版自己的測試沒過",
-    "perms": "新版會在這台多做一些事，要你看過、同意了才換",
+PLUGIN_PLAIN = {  # why a plugin does not go with 更新, for the card (plugin_plain())
+    "unreachable": "update_go.plugin_plain_unreachable",
+    "broken": "update_go.plugin_plain_broken",
+    "origin": "update_go.plugin_plain_origin",
+    "edits": "update_go.plugin_plain_edits",
+    "engine": "update_go.plugin_plain_engine",
+    "pinned": "update_go.plugin_plain_pinned",
+    "interface": "update_go.plugin_plain_interface",
+    "test": "update_go.plugin_plain_test",
+    "perms": "update_go.plugin_plain_perms",
 }
 PLUGIN_NEXT = {  # for #setup's Claude, by kind: what can be done (update skill's 插件 section)
-    "perms": "把「多了」那幾項用白話講給使用者聽（有 hook 或改寫回覆的要另外再問一次：會看到你的對話內容，決定 4），同意了才 "
-             "`altention update plugin %(n)s %(v)s`。",
-    "test": "說明新版自己的測試沒過（下面是沒過的那幾行），預設不換；使用者知道了還是要換，才 "
-            "`altention update plugin %(n)s %(v)s --anyway`。",
-    "engine": "先更新引擎（卡片上的「更新」，或 `altention update go <引擎的新版>`），再 `altention update plugin %(n)s %(v)s`。",
-    "pinned": "引擎停在固定的版本（detached HEAD），新版插件要更新的引擎、又沒有用 uses 寫清楚它要的介面："
-              "照 CLAUDE.md「引擎停在固定版本了，幫我接回去」那條先問使用者要不要接回去；接回去更新完再 "
-              "`altention update plugin %(n)s %(v)s`。不接回去就留在現在這版。",
-    "interface": "新版的 plugin.json 寫的 uses 這版引擎給不了（下面寫了是哪個介面）：先更新引擎，更新完還是對不上，"
-                 "就留在現在這版，等插件出跟這版引擎相合的版本。",
-    "edits": "插件資料夾裡有使用者自己的修改或同名的檔：先問使用者要留還是不要，不要自己動那個資料夾。",
-    "origin": "那個資料夾不是從實例寫的 source 來的：問使用者，不要自己動它。",
-    "broken": "新版的 plugin.json 讀不懂：這一版先不換，等插件出修好的版本。",
-    "unreachable": "拿不到這一版：等一下再試，或問使用者 source 寫得對不對。",
+    "perms": "update_go.plugin_next_perms",
+    "test": "update_go.plugin_next_test",
+    "engine": "update_go.plugin_next_engine",
+    "pinned": "update_go.plugin_next_pinned",
+    "interface": "update_go.plugin_next_interface",
+    "edits": "update_go.plugin_next_edits",
+    "origin": "update_go.plugin_next_origin",
+    "broken": "update_go.plugin_next_broken",
+    "unreachable": "update_go.plugin_next_unreachable",
 }
 FOLLOW_LIMIT = 600   # seconds a machine's plugins get to follow the instance in one go (setup items: later)
 MOVES_KEPT = 3       # plugin moves remembered for undo
@@ -1049,7 +1053,7 @@ def checked(got, engine_version):
             try:
                 o["check"] = plugin_update.check(o["p"], o["tag"], engine_version, pinned=fixed)
             except Exception as e:
-                o["check"] = {"kind": "broken", "kinds": ["broken"], "why": "檢查出錯：%s: %s" % (type(e).__name__, e),
+                o["check"] = {"kind": "broken", "kinds": ["broken"], "why": text_.t("update_go.check_error", name=type(e).__name__, error=e),
                               "added": []}
     return got
 
@@ -1069,20 +1073,20 @@ def plugin_lines(got):
     for o in got:
         p = o["p"]
         if not o["tag"]:
-            out.append("插件 %s：這次查不到有沒有新版（連不上它的來源），下一輪再看。" % p["name"])
+            out.append(text_.t("update_go.plugin_unknown", name=p["name"]))
             continue
         kind = (o["check"] or {}).get("kind", "clean")
-        out.append("插件 %s：%s → %s%s" % (p["name"], p["version"], o["tag"], "" if kind in PLUGIN_GO else
-                                       "（不會跟著「更新」一起換：%s）" % PLUGIN_PLAIN.get(kind, kind)))
+        out.append(text_.t("update_go.plugin_line", name=p["name"], version=p["version"], tag=o["tag"], waits="" if kind in PLUGIN_GO else
+                                       text_.t("update_go.plugin_waits", why=plugin_plain(kind))))
         try:
             notes = plugin_update.notes(p, o["tags"], update.notes_language())
         except Exception:
             notes = []
         many = len(notes) > 1
         for t, points, _cut in notes[:3]:
-            out += ["・%s%s" % ("%s：" % t if many else "", point) for point in points]
+            out += [text_.t("update_go.plugin_point", release=text_.t("update_go.plugin_point_release", release=t) if many else "", point=point) for point in points]
         if len(notes) > 3:
-            out.append("・（更早的 %d 版沒列出，完整的在它的 CHANGELOG.md）" % (len(notes) - 3))
+            out.append(text_.t("update_go.plugin_more_notes", n=len(notes) - 3))
     return out
 
 
@@ -1090,23 +1094,20 @@ def plugin_technical(got):
     out = []
     for o in got:
         c = o["check"] or {}
-        out.append("插件 %s：%s → %s；檢查：%s%s" % (o["p"]["name"], o["p"]["version"], o["tag"] or "（查不到）",
-                                             "、".join(c.get("kinds") or [c.get("kind") or "沒做"]),
-                                             "；%s" % c["why"] if c.get("why") else ""))
-        out += ["  多了：%s" % a for a in c.get("added") or []]
+        out.append(text_.t("update_go.plugin_tech", name=o["p"]["name"], version=o["p"]["version"], tag=o["tag"] or text_.t("update_go.tag_unknown"), kinds=text_.t("update_go.list_sep").join(c.get("kinds") or [c.get("kind") or text_.t("update_go.check_not_done")]), why=text_.t("update_go.plugin_tech_why", why=c["why"]) if c.get("why") else ""))
+        out += [text_.t("update_go.plugin_added", added=a) for a in c.get("added") or []]
     return "\n".join(out)
 
 
 def plugin_ask(got):
     """For #setup's Claude: the plugins that wait for a person, each with what can be done."""
-    head = ("插件的更新要使用者看過才換，請照 update skill 的「插件」一節帶使用者處理：先用白話說新版會多做什麼、"
-            "會不會丟東西，問過才動手；只用 altention update 的子指令，不自己動插件的資料夾。")
+    head = (text_.t("update_go.plugin_ask_head"))
     body = []
     for o in got:
         c = o["check"]
-        body.append("插件 %s：%s → %s，檢查是 %s：%s" % (o["p"]["name"], o["p"]["version"], o["tag"], c["kind"], c["why"]))
-        body += ["  多了：%s" % a for a in c.get("added") or []]
-        body.append("  可以做的：" + PLUGIN_NEXT.get(c["kind"], PLUGIN_NEXT["broken"]) % {"n": o["p"]["name"], "v": o["tag"]})
+        body.append(text_.t("update_go.plugin_ask_line", name=o["p"]["name"], version=o["p"]["version"], tag=o["tag"], kind=c["kind"], why=c["why"]))
+        body += [text_.t("update_go.plugin_added", added=a) for a in c.get("added") or []]
+        body.append(text_.t("update_go.plugin_ask_can_do") + text_.t(PLUGIN_NEXT.get(c["kind"], PLUGIN_NEXT["broken"]), name=o["p"]["name"], version=o["tag"]))
     return head + "\n\n" + "\n".join(body)
 
 
@@ -1115,14 +1116,14 @@ def push_instance():
     pushed or nothing to push, else why (the sync pushes it within its next round)."""
     inst = config.instance_dir()
     if not inst:
-        return "這台沒有實例"
+        return text_.t("update_go.no_instance")
     repo = sync.Repo(inst)
     try:
         with sync.locked(repo):
             ok, why = sync.push(repo)
     except sync.Busy as e:
         return str(e)
-    return "" if ok else why or "push 失敗"
+    return "" if ok else why or text_.t("update_go.push_failed")
 
 
 def moves_path():
@@ -1165,7 +1166,7 @@ def move_plugins(todo, mark=None, deadline=None):
     for n in names:
         if n in plugin_update.blocked_by(failed, names):
             failed.append(n)
-            lines.append("❌ 插件 %s：沒換，它要用的插件這次沒換成。" % n)
+            lines.append(text_.t("update_go.move_blocked", name=n))
             continue
         o = by[n]
         try:
@@ -1174,10 +1175,10 @@ def move_plugins(todo, mark=None, deadline=None):
             ok, why = False, "%s: %s" % (type(e).__name__, e)
         if ok:
             moved[n] = (o["p"]["version"], o["tag"])
-            lines.append("✅ 插件 %s：%s → %s%s" % (n, o["p"]["version"], o["tag"], "（%s）" % why if why else ""))
+            lines.append(text_.t("update_go.move_ok", name=n, version=o["p"]["version"], tag=o["tag"], note=text_.t("update_go.paren_why", why=why) if why else ""))
         else:
             failed.append(n)
-            lines.append("❌ 插件 %s：沒換成，還是 %s（%s）" % (n, o["p"]["version"], why))
+            lines.append(text_.t("update_go.move_failed", name=n, version=o["p"]["version"], why=why))
     if not moved:
         return lines, moved
     ok, why = plugin_update.set_versions(dict((n, t) for n, (_, t) in moved.items()))
@@ -1185,12 +1186,12 @@ def move_plugins(todo, mark=None, deadline=None):
         for n, (was, tag) in moved.items():
             plugin_update.switch(dict(by[n]["p"], version=tag), was)
         lines = [l for l in lines if not l.startswith("✅")] + [
-            "❌ 插件 %s：放回 %s 了，實例記不下新版本（%s）。" % (n, was, why) for n, (was, _) in sorted(moved.items())]
+            text_.t("update_go.move_put_back", name=n, was=was, why=why) for n, (was, _) in sorted(moved.items())]
         return lines, {}
     note_move(mark, dict((n, w) for n, (w, _) in moved.items()), dict((n, t) for n, (_, t) in moved.items()))
     unpushed = push_instance()
     if unpushed:
-        lines.append("（實例還沒推出去：%s；別台等同步推出去之後才跟上。）" % unpushed)
+        lines.append(text_.t("update_go.move_unpushed", unpushed=unpushed))
     return lines, moved
 
 
@@ -1206,8 +1207,7 @@ def plugins_step(version, d):
     lines = []
     for o in got:
         if o not in todo:
-            lines.append("— 插件 %s：%s" % (o["p"]["name"], "這次查不到有沒有新版" if not o["tag"] else "%s 這次沒換：%s，按「請 Claude 幫忙」"
-                                         % (o["tag"], PLUGIN_PLAIN.get(o["check"]["kind"], o["check"]["kind"]))))
+            lines.append(text_.t("update_go.step_plugin_waits", name=o["p"]["name"], why=text_.t("update_go.step_plugin_unknown") if not o["tag"] else text_.t("update_go.step_plugin_not_moved", tag=o["tag"], why=plugin_plain(o["check"]["kind"]))))
     mark = update.BEFORE % version if not d.get("only_plugins") and (update.BEFORE % version) in update.befores() else None
     moved_lines, _ = move_plugins(todo, mark, time.time() + FOLLOW_LIMIT) if todo else ([], {})
     d["waiting"] = [o for o in got if o not in todo and o["tag"]]
@@ -1217,7 +1217,7 @@ def plugins_step(version, d):
 def follow_here():
     with go_lock() as held:
         if not held:
-            print("❌ " + BUSY)
+            print("❌ " + busy())
             return 1
         return _follow_here()
 
@@ -1233,14 +1233,14 @@ def _follow_here():
             with sync.locked(repo):
                 code, note, held = sync.update_instance(repo)
             if code or held:
-                print("實例這次沒拉到最新的（%s）：照這台現有的設定換。" % (held or note))
+                print(text_.t("update_go.follow_not_pulled", why=held or note))
         except sync.Busy as e:
-            print("實例這次沒拉到最新的（%s）：照這台現有的設定換。" % e)
+            print(text_.t("update_go.follow_not_pulled", why=e))
     got = plugin_update.follow(deadline=time.time() + FOLLOW_LIMIT)
     for n, ok, why in got:
-        print(("✅ 插件 %s：%s" if ok else "❌ 插件 %s：%s") % (n, why or "換好了"))
+        print((text_.t("update_go.follow_ok") if ok else text_.t("update_go.follow_failed")) % (n, why or text_.t("update_go.follow_moved")))
     if not got:
-        print("插件都已經是實例寫的版本。")
+        print(text_.t("update_go.follow_all_there"))
     return 0 if all(ok for _, ok, _ in got) else 1
 
 
@@ -1257,11 +1257,11 @@ def plugins_round(deadline, tell=None):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         lock.close()
-        return ["插件：有一次更新正在跑，這一輪不動"]
+        return [text_.t("update_go.round_busy")]
     said = []
     try:
         for n, ok, why in plugin_update.follow(deadline=deadline, backoff=True):  # a round: a silent source waits
-            said.append("插件 %s %s" % (n, "跟上實例的版本" if ok else "沒跟上：%s" % why))
+            said.append(text_.t("update_go.round_follow", name=n, result=text_.t("update_go.round_caught_up") if ok else text_.t("update_go.round_not_caught_up", why=why)))
         said += catalog_look(deadline)
         if not bot_machine_here():
             if tell:
@@ -1279,8 +1279,7 @@ def plugins_round(deadline, tell=None):
             lines, moved = move_plugins(go_now, None, deadline)
             said += [l.lstrip("✅❌ ") for l in lines]
             if moved:
-                update.send("✅ 插件已更新：%s。\n\n想回到更新前的版本：到 #setup 跟 Claude 說「引擎回到更新前」。"
-                            % "、".join("%s %s → %s" % (n, w, t) for n, (w, t) in sorted(moved.items())))
+                update.send(text_.t("update_go.round_moved", moves=text_.t("update_go.list_sep").join("%s %s → %s" % (n, w, t) for n, (w, t) in sorted(moved.items()))))
         if tell or any(o not in go_now and o["tag"] for o in got) or stuck_card():
             tag = tell or available_tag() or now
             if tag:
@@ -1289,7 +1288,7 @@ def plugins_round(deadline, tell=None):
                 if tell and code == 0:
                     said.append(update.TOLD + tell)
                 elif not tell:
-                    said.append("插件有新版：" + " ".join(out.getvalue().split())[:160])
+                    said.append(text_.t("update_go.round_new") + " ".join(out.getvalue().split())[:160])
         return said
     finally:
         lock.close()
@@ -1304,7 +1303,7 @@ def catalog_look(deadline):
     try:
         state, words = catalog.refresh(deadline=min(deadline, time.time() + CATALOG_LIMIT))
     except Exception as e:  # the list is a convenience: the round goes on
-        return ["官方插件清單這一輪出錯（%s: %s）" % (type(e).__name__, str(e)[:120])]
+        return [text_.t("update_go.catalog_error", name=type(e).__name__, error=str(e)[:120])]
     return [words] if words and state != "same" else []
 
 
@@ -1318,10 +1317,10 @@ def catalog_news():
             return []
         if update.send(catalog.news_text(new)):
             catalog.mark_told(n for n, _ in new)
-            return ["官方插件清單多了：%s（已在 #update 說）" % "、".join(n for n, _ in new)]
-        return ["官方插件清單多了：%s（#update 沒送出去，下一輪再說）" % "、".join(n for n, _ in new)]
+            return [text_.t("update_go.catalog_new_told", names=text_.t("update_go.list_sep").join(n for n, _ in new))]
+        return [text_.t("update_go.catalog_new_unsent", names=text_.t("update_go.list_sep").join(n for n, _ in new))]
     except Exception as e:
-        return ["官方插件清單的新插件這一輪沒說（%s: %s）" % (type(e).__name__, str(e)[:120])]
+        return [text_.t("update_go.catalog_news_error", name=type(e).__name__, error=str(e)[:120])]
 
 
 def available_tag():
@@ -1350,7 +1349,7 @@ class redirect_out(object):
 def one_plugin(name, version, anyway=False, hooks_ok=False):
     with go_lock() as held:
         if not held:
-            print(BUSY)
+            print(busy())
             return 1
         return _one_plugin(name, version, anyway, hooks_ok)
 
@@ -1360,43 +1359,38 @@ def _one_plugin(name, version, anyway=False, hooks_ok=False):
     perms is theirs to say, decision 4; a failed test only with --anyway, manager 2026-10-20). The bot's machine
     only (it writes the instance's version); the others follow it."""
     if not bot_machine_here():
-        print("這要在機器人那台跑（實例的版本由那台改，別台會跟著換）；這台什麼都沒動。")
+        print(text_.t("update_go.one_not_bot_machine"))
         return 2
     p = next((x for x in plugin_update.enabled() if x["name"] == name), None)
     if p is None:
-        print("實例沒有用 source 寫的插件 %s；什麼都沒動。" % name)
+        print(text_.t("update_go.one_unknown", name=name))
         return 1
     if p["version"] == version:
-        print("插件 %s 已經是 %s 了，不用換。" % (name, version))
+        print(text_.t("update_go.one_already", name=name, version=version))
         return 0
     plugin_update.newer(p, fetch=True, deadline=time.time() + FOLLOW_LIMIT)
     c = plugin_update.check(p, version, update.release_in(update.Round())[0], pinned=pinned())
     if c["kind"] in PLUGIN_STOP:
-        print("插件 %s 這次沒換到 %s：%s。你的東西都沒動。（細節：%s）" % (name, version, PLUGIN_PLAIN[c["kind"]], c["why"]))
+        print(text_.t("update_go.one_stopped", name=name, version=version, plain=plugin_plain(c["kind"]), why=c["why"]))
         return 1
     if "test" in c["kinds"] and not anyway:
-        print("插件 %s 的 %s 自己的測試沒過，這次不換；你的東西都沒動。\n%s\n知道了還是要換：altention update plugin %s %s --anyway"
-              % (name, version, c["why"], name, version))
+        print(text_.t("update_go.one_test_failed", name=name, version=version, why=c["why"]))
         return 1
     if c.get("watchers") and not hooks_ok:  # seeing the conversations is asked on its own (manager 11-02, 6b)
-        print("插件 %s 的 %s 多了會看到你對話內容的東西（%s），要先問過你才換；這次沒換，留在 %s，你的東西都沒動。\n"
-              "問過、同意了再換：altention update plugin %s %s --hooks-ok"
-              % (name, version, "、".join(c["watchers"]), p["version"], name, version))
+        print(text_.t("update_go.one_watchers", name=name, version=version, watchers=text_.t("update_go.list_sep").join(c["watchers"]), current=p["version"]))
         return 1
     ok, said = plugin_update.switch(p, version, deadline=time.time() + FOLLOW_LIMIT)
     if not ok:
-        print("插件 %s 沒換到 %s：%s" % (name, version, said))
+        print(text_.t("update_go.one_switch_failed", name=name, version=version, why=said))
         return 1
     ok, why = plugin_update.set_versions({name: version})
     if not ok:
         plugin_update.switch(dict(p, version=version), p["version"])
-        print("插件 %s 放回 %s 了：實例記不下新版本（%s）。" % (name, p["version"], why))
+        print(text_.t("update_go.one_put_back", name=name, version=p["version"], why=why))
         return 1
     note_move(None, {name: p["version"]}, {name: version})
     unpushed = push_instance()
-    print("插件 %s 已經換到 %s%s。%s想回到換之前：到 #setup 跟 Claude 說「引擎回到更新前」。" % (
-        name, version, "（%s）" % said if said else "",
-        "別台會在下一輪自己跟上。" if not unpushed else "實例還沒推出去（%s），別台等同步推出去之後才跟上。" % unpushed))
+    print(text_.t("update_go.one_moved", name=name, version=version, note=text_.t("update_go.paren_note", note=said) if said else "", others=text_.t("update_go.others_follow") if not unpushed else text_.t("update_go.others_unpushed", unpushed=unpushed)))
     return install_after(name, version, c) if c.get("added") else 0
 
 
@@ -1407,23 +1401,21 @@ def install_after(name, version, c):
     0 when the install here went through."""
     code, out = step("install")
     if code == 0:
-        print("這台已經跑完一次安裝，新版多的（%s）裝好了。" % "；".join(c["added"])[:300])
+        print(text_.t("update_go.install_done", added=text_.t("update_go.clause_sep").join(c["added"])[:300]))
     elif code == 2:  # done, with things left to a person (go's steps and standby read 2 so too)
-        print("這台已經跑完一次安裝，新版多的（%s）裝好了；另外有要你處理的事：\n%s"
-              % ("；".join(c["added"])[:300], "\n".join((out or "").strip().splitlines()[-8:])))
+        print(text_.t("update_go.install_done_todo", added=text_.t("update_go.clause_sep").join(c["added"])[:300], output="\n".join((out or "").strip().splitlines()[-8:])))
     else:
-        print("這台的安裝沒跑完（結束碼 %s），新版多的可能還沒裝上：\n%s\n跟 Claude 說「看一下安裝為什麼沒過」。"
-              % (code, "\n".join((out or "").strip().splitlines()[-8:])))
+        print(text_.t("update_go.install_failed", code=code, output="\n".join((out or "").strip().splitlines()[-8:])))
     there = []
     try:
         entry = (config.settings().get("plugins") or {}).get(name) or {}
         d = plugin.load(os.path.join(plugin_update.folder_of(name), "plugin.json"))
         there = [m for m in plugin.machines_for(name, entry, d) if m != config.this_machine()]
     except Exception as e:  # the list is the person's to read: say it was not worked out, not that there is none
-        print("（看不出別台有沒有用 %s：%s；有的話那台要跑一次安裝）" % (name, e))
+        print(text_.t("update_go.install_others_unknown", name=name, error=e))
     if there:
-        print("別台跟上 %s 之後，也要各跑一次安裝，新版多的才會裝上：\n%s" % (version, "\n".join(
-            "- %s 要跑一次安裝：python3 ~/altention/engine/ops/apply.py %s" % (m, m) for m in there)))
+        print(text_.t("update_go.install_others", version=version, lines="\n".join(
+            text_.t("update_go.install_other_line", machine=m) for m in there)))
     return 0 if code in (0, 2) else 1
 
 
@@ -1435,23 +1427,23 @@ def undo_plugins(move):
     for n, was in sorted(move["from"].items()):
         p = by.get(n)
         if p is None or p["version"] != move["to"].get(n):
-            kept.append("%s（實例寫的已經不是 %s 了）" % (n, move["to"].get(n)))
+            kept.append(text_.t("update_go.undo_kept_changed", name=n, version=move["to"].get(n)))
             continue
         ok, why = plugin_update.switch(p, was)
         if ok:
             back[n] = was
         else:
-            kept.append("%s（%s）" % (n, why))
+            kept.append(text_.t("update_go.undo_kept_why", name=n, why=why))
     if back:
         ok, why = plugin_update.set_versions(back)
         if not ok:
             for n, was in back.items():
                 plugin_update.switch(dict(by[n], version=was), move["to"][n])
-            return "插件沒退回：實例記不下（%s），插件都還是新版。" % why
+            return text_.t("update_go.undo_plugins_failed", why=why)
         push_instance()
     write_moves([m for m in plugin_moves() if m != move])
-    return "%s%s" % ("插件退回了：%s。" % "、".join("%s %s" % kv for kv in sorted(back.items())) if back else "",
-                     "沒退回的插件：%s。" % "、".join(kept) if kept else "")
+    return "%s%s" % (text_.t("update_go.undo_plugins_back", plugins=text_.t("update_go.list_sep").join("%s %s" % kv for kv in sorted(back.items()))) if back else "",
+                     text_.t("update_go.undo_plugins_kept", plugins=text_.t("update_go.list_sep").join(kept)) if kept else "")
 
 
 def aside(version):
@@ -1462,7 +1454,7 @@ def aside(version):
     repo = sync.Repo(engine())
     with git_lock(repo) as lock:
         if lock.fd is None:
-            print("引擎現在正在做別的事，等一下再試；你的檔都沒動。")
+            print(text_.t("update_go.busy_files"))
             return 1
         repo.lock_fd = lock.fd
         head = repo.git("rev-parse", "HEAD", timeout=20).stdout.strip()
@@ -1471,11 +1463,11 @@ def aside(version):
             repo.git("fetch", "-q", "--tags")
             up = repo.git("rev-parse", "-q", "--verify", "%s^{commit}" % version, timeout=20).stdout.strip()
         if not head or not up:
-            print("讀不到 %s（或這台的版本），什麼都沒動。先跑 altention update check。" % version)
+            print(text_.t("update_go.aside_no_version", version=version))
             return 1
         loose = in_the_way(repo, head, up)
         if not loose:
-            print("沒有擋住 %s 的同名檔，不用做。" % version)
+            print(text_.t("update_go.aside_nothing", version=version))
             return 0
         added = set(lines(repo.git("ls-tree", "-r", "--name-only", up, timeout=60)))
         eng, moved = engine(), []
@@ -1488,12 +1480,11 @@ def aside(version):
             try:
                 os.rename(src, os.path.join(eng, new))  # a name nothing has (looked at just above, under the lock)
             except OSError as e:
-                print("%s 改不了名（%s）；%s" % (rel, e, ("已經改好的：%s。" % "、".join("%s → %s" % m for m in moved)) if moved
-                                                 else "什麼都沒動。"))
+                print(text_.t("update_go.aside_rename_failed", path=rel, error=e, done=(text_.t("update_go.aside_renamed_so_far", moves=text_.t("update_go.list_sep").join("%s → %s" % m for m in moved))) if moved
+                                                 else text_.t("update_go.nothing_changed")))
                 return 1
             moved.append((rel, new))
-    print("已經把擋住新版的檔改名了，內容都沒動：%s。接著更新：altention update go %s"
-          % ("、".join("%s → %s" % m for m in moved), version))
+    print(text_.t("update_go.aside_done", moves=text_.t("update_go.list_sep").join("%s → %s" % m for m in moved), version=version))
     return 0
 
 
@@ -1504,33 +1495,32 @@ def save(version):
     repo = sync.Repo(engine())
     with git_lock(repo) as lock:
         if lock.fd is None:
-            print("引擎現在正在做別的事，等一下再試；你的修改都沒動。")
+            print(text_.t("update_go.busy_edits"))
             return 1
         repo.lock_fd = lock.fd
         if repo.git("symbolic-ref", "-q", "HEAD", timeout=20).returncode != 0:
-            print("這台的引擎停在一個固定的版本上，這樣保留不了；你的修改都沒動。（細節：detached HEAD）")
+            print(text_.t("update_go.save_detached"))
             return 1
         edits = repo.git("status", "--porcelain", "--untracked-files=no", timeout=60)
         files = [l[3:].split(" -> ")[-1] for l in edits.stdout.splitlines() if l.strip()]
         if edits.returncode != 0:
-            print("看不出這台改過哪些檔，沒有動。（細節：git status：%s）" % edits.stderr.strip()[:200])
+            print(text_.t("update_go.save_status_failed", error=edits.stderr.strip()[:200]))
             return 1
         if not files:
-            print("這台沒有你自己改過、還沒保留的檔，不用做。")
+            print(text_.t("update_go.save_nothing"))
             return 0
         r = repo.git(*(sync.ident_args(repo) + ["commit", "-q", "-a", "-m", "local edits before %s" % version]), timeout=120)
         if r.returncode != 0:
-            print("保留不了你的修改，什麼都沒動，你的修改都還在。（細節：git commit：%s）"
-                  % (r.stderr.strip() or r.stdout.strip())[:300])
+            print(text_.t("update_go.save_failed", error=(r.stderr.strip() or r.stdout.strip())[:300]))
             return 1
-    print("已經把你改過的檔%s保留下來了，更新後你的修改還在。接著更新：altention update go %s" % (named(files), version))
+    print(text_.t("update_go.save_done", files=named(files), version=version))
     return 0
 
 
 def undo():
     with go_lock() as held:
         if not held:
-            print(BUSY)
+            print(busy())
             return 1
         return _undo()
 
@@ -1549,19 +1539,18 @@ def _undo():
         by = dict((p["name"], p) for p in plugin_update.enabled())
         auto = sorted(n for n in last["from"] if (by.get(n) or {}).get("update") == "release")
         if auto:
-            print("插件 %s 設成有新版就自己更新，回去之後下一輪又會換上新版。要停在更新前：先跟 Claude 說「插件 %s 改成只通知」，再回去。"
-                  % ("、".join(auto), auto[0]))
+            print(text_.t("update_go.undo_plugin_auto", names=text_.t("update_go.list_sep").join(auto), name=auto[0]))
             return 1
         print(undo_plugins(last))
         return 0
     mode = update.update_mode()[0]
     if mode in ("release", "branch"):
-        print("這台設成有新版就自己更新，回去之後下一輪又會換上新版。要停在更新前：先跟 Claude 說「引擎改成只通知」，再回去。")
+        print(text_.t("update_go.undo_engine_auto"))
         return 1
     repo = sync.Repo(engine())
     with git_lock(repo) as lock:
         if lock.fd is None:
-            print("引擎現在正在做別的事，等一下再試；你的東西都沒動。")
+            print(text_.t("update_go.busy"))
             return 1
         repo.lock_fd = lock.fd
         rnd = update.Round()
@@ -1570,40 +1559,35 @@ def _undo():
         known = sorted((update.vtuple(n[len(update.BEFORE % ""):]), n) for n in marks if n in there
                        and update.RELEASE_TAG.match(n[len(update.BEFORE % ""):]))
         if not known:
-            print("沒有更新前的記號可以回去（換版時才會留，最多留 %d 個）；你的東西都沒動。" % update.BEFORE_KEPT)
+            print(text_.t("update_go.undo_no_mark", before_kept=update.BEFORE_KEPT))
             return 1
         name = known[-1][1]
         rec = marks[name]
         head = repo.git("rev-parse", "HEAD", timeout=20).stdout.strip()
         if repo.git("symbolic-ref", "-q", "HEAD", timeout=20).returncode != 0:
-            print("這台的引擎停在一個固定的版本上，這樣回不去；你的東西都沒動。（細節：detached HEAD）")
+            print(text_.t("update_go.undo_detached"))
             return 1
         if head != rec.get("after"):
-            print("更新之後這台的引擎又有變動，直接回去會丟掉那些變動，這次先不回去，你的東西都沒動。"
-                  "請 Claude 帶你處理。（細節：%s 之後是 %s，現在是 %s）" % (name, str(rec.get("after"))[:12], head[:12]))
+            print(text_.t("update_go.undo_moved_since", name=name, after=str(rec.get("after"))[:12], head=head[:12]))
             return 1
         restored = ""
         if not botmove.reads_new(name, engine()):  # C-110 (manager 2026-11-03, A): that version reads the bot's old
             # settings file alone: written back first, read back; not written, not gone back to
             ok, restored = botmove.restore_old()
             if not ok:
-                print("這次先不回去，你的東西都沒動：%s。" % restored)
+                print(text_.t("update_go.undo_restore_failed", restored=restored))
                 return 1
         repo.git("update-index", "-q", "--refresh", timeout=60)  # a file rewritten as it was is no edit (stat only)
         r = repo.git("reset", "-q", "--keep", name, timeout=120)
         if r.returncode != 0:
-            print("你自己改過的檔，跟要回去的版本改到同一個檔，這次先不回去，你的修改都還在。（細節：%s）"
-                  % (r.stderr.strip() or r.stdout.strip())[:300])
+            print(text_.t("update_go.undo_reset_failed", error=(r.stderr.strip() or r.stdout.strip())[:300]))
             return 1
         back = update.release_in(rnd)[0]
         update.drop_before(rnd, name)
         restart = update.after_move(rnd, head, rec["before"])
     update.install_pending()
     code, out = run([os.path.join(engine(), "install.sh")], "install", holder_env())
-    print("已經回到更新前的版本%s，你自己改過的檔都還在。%s%s%s%s" % (
-        "（%s）" % back if back else "", "機器人會自己重啟換回這個版本。" if restart else "", restored,
-        "" if code in (0, 2) else "但安裝這一步沒做完：%s；跟 Claude 說「跑 ./install.sh」。" % last_line(out),
-        undo_plugins(last) if last and last.get("mark") == name else ""))
+    print(text_.t("update_go.undo_done", version=text_.t("update_go.paren_version", version=back) if back else "", restart=text_.t("update_go.undo_restart") if restart else "", restored=restored, install="" if code in (0, 2) else text_.t("update_go.undo_install_failed", why=last_line(out)), plugins=undo_plugins(last) if last and last.get("mark") == name else ""))
     return 0
 
 
@@ -1621,14 +1605,14 @@ def in_copy(path, *args, timeout=300, env=None):
                               universal_newlines=True, timeout=timeout, stdin=subprocess.DEVNULL,
                               env=dict(os.environ, GIT_EDITOR="true", **(env or {})))
     except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(args, 124, "", "git %s：%d 秒沒有回應" % (args[0], timeout))
+        return subprocess.CompletedProcess(args, 124, "", text_.t("update_go.git_timeout", command=args[0], timeout=timeout))
 
 
 def remove_copy(repo, path, version):
     """The copy of `version` removed, and its record. Only the folder copy_path(version) is ever removed: a record
     that names another (edited by hand, broken) has nothing deleted (#code-review of ea426b3). True when removed."""
     if os.path.realpath(path) != os.path.realpath(copy_path(version)):
-        print("合併副本的紀錄指到別的資料夾（%s），不是 %s：那個資料夾不動，也不刪。" % (path, copy_path(version)))
+        print(text_.t("update_go.copy_elsewhere_kept", path=path, expected=copy_path(version)))
         return False
     if os.path.isdir(path):
         in_copy(path, "rebase", "--abort")
@@ -1653,7 +1637,7 @@ def make_copy(version):
     repo = sync.Repo(engine())
     with git_lock(repo) as lock:
         if lock.fd is None:
-            return None, "git 鎖一直被別人拿著"
+            return None, text_.t("update_go.lock_held")
         repo.lock_fd = lock.fd
         path = copy_path(version)
         remove_copy(repo, path, version)
@@ -1662,7 +1646,7 @@ def make_copy(version):
         up = repo.git("rev-parse", "-q", "--verify", "%s^{commit}" % version, timeout=20).stdout.strip()
         r = repo.git("worktree", "add", "-q", "--detach", path, head, timeout=120)
         if r.returncode != 0 or not up:
-            return None, "做不了副本：%s" % (r.stderr.strip() or "讀不到 %s" % version)[:200]
+            return None, text_.t("update_go.copy_failed", error=(r.stderr.strip() or text_.t("update_go.cannot_read_version", version=version))[:200])
         in_copy(path, *(sync.ident_args(repo) + ["rebase", "-q", up]))
         with open(copy_record_path() + ".tmp", "w") as f:
             json.dump({"version": version, "path": path, "head": head, "up": up, "at": time.time()}, f)
@@ -1690,7 +1674,7 @@ def apply(version):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         lock.close()
-        print("已經有一次更新正在跑，等它做完再換上；什麼都還沒換。")
+        print(text_.t("update_go.apply_busy"))
         return 1
     try:
         return applied(version)
@@ -1706,16 +1690,15 @@ def applied(version):
         rec = {}
     path = rec.get("path")
     if rec.get("version") != version or not path or not os.path.isdir(path):
-        print("沒有 %s 的合併副本：先跑 altention update go %s（撞到你改過的地方時會做一份）。你的東西都沒動。" % (version, version))
+        print(text_.t("update_go.apply_no_copy", version=version))
         return 1
     if os.path.realpath(path) != os.path.realpath(copy_path(version)):  # a record edited or broken: nothing taken from there
-        print("合併副本的紀錄指到別的資料夾（%s），不是 %s：沒有換，那個資料夾也不動。重新跑 altention update go %s 再做一份。"
-              % (path, copy_path(version), version))
+        print(text_.t("update_go.apply_copy_elsewhere", path=path, expected=copy_path(version), version=version))
         return 1
     repo = sync.Repo(engine())
     with git_lock(repo) as lock:
         if lock.fd is None:
-            print("引擎現在正在做別的事，等一下再試；你的東西都沒動。")
+            print(text_.t("update_go.busy"))
             return 1
         repo.lock_fd = lock.fd
         rnd = update.Round()
@@ -1723,8 +1706,7 @@ def applied(version):
         head = repo.git("rev-parse", "HEAD", timeout=20).stdout.strip()
         if head != rec.get("head"):
             remove_copy(repo, path, version)
-            print("副本做好之後，這台的引擎又有變動，這份副本不能用了（已經刪掉）；你的東西都沒動。"
-                  "重新跑 altention update go %s 再做一份。" % version)
+            print(text_.t("update_go.apply_moved_since", version=version))
             return 1
         while rebasing(path):
             left = []
@@ -1736,7 +1718,7 @@ def applied(version):
                 except OSError:
                     pass  # deleted on purpose: add -A takes that
             if left:
-                print("這些檔還沒合好（還有 <<<<<<< 或 >>>>>>> 標記）：%s。合好再跑一次；什麼都還沒換。" % "、".join(left))
+                print(text_.t("update_go.apply_markers_left", files=text_.t("update_go.list_sep").join(left)))
                 return 1
             in_copy(path, "add", "-A")
             r = in_copy(path, *(sync.ident_args(repo) + ["rebase", "--continue"]))
@@ -1744,10 +1726,10 @@ def applied(version):
                     and in_copy(path, "diff", "--cached", "--quiet").returncode == 0:
                 r = in_copy(path, "rebase", "--skip")  # merged to what the new version has already: nothing left of it
             if rebasing(path) and stuck_in(path):
-                print("這一段合好了；下一段還有要合的檔：%s。合好再跑一次；什麼都還沒換。" % "、".join(stuck_in(path)))
+                print(text_.t("update_go.apply_next_part", files=text_.t("update_go.list_sep").join(stuck_in(path))))
                 return 1
             if r.returncode != 0 and rebasing(path):
-                print("副本裡的合併接不下去，什麼都還沒換。（細節：%s）" % (r.stderr.strip() or r.stdout.strip())[:300])
+                print(text_.t("update_go.apply_rebase_failed", error=(r.stderr.strip() or r.stdout.strip())[:300]))
                 return 1
         if lines(in_copy(path, "status", "--porcelain")):  # changed after its commits were made: a fix after a
             # failed check (#code-review-2 of ea426b3; manager: amend), taken into the last one, then checked
@@ -1757,17 +1739,17 @@ def applied(version):
             r = in_copy(path, *(sync.ident_args(repo) + (["commit", "-q", "-m", "local edits merged into %s" % version]
                                                          if on_release else ["commit", "-q", "--amend", "--no-edit"])))
             if r.returncode != 0:
-                print("副本裡改好的地方收不進去，什麼都還沒換。（細節：%s）" % (r.stderr.strip() or r.stdout.strip())[:300])
+                print(text_.t("update_go.apply_commit_failed", error=(r.stderr.strip() or r.stdout.strip())[:300]))
                 return 1
         new = in_copy(path, "rev-parse", "HEAD").stdout.strip()
         up = rec.get("up")
         if not new or in_copy(path, "merge-base", "--is-ancestor", up, new).returncode != 0:
-            print("副本不在 %s 上面，沒有換；你的東西都沒動。" % version)
+            print(text_.t("update_go.apply_not_on_release", version=version))
             return 1
         changed = lines(repo.git("diff", "--name-only", "--diff-filter=d", head, new, timeout=60))
         why = update.check_tree(rnd, new, sorted(set(changed) | set(update.ALWAYS)))
         if why:
-            print("合好的版本沒通過檢查，沒有換，你的東西都沒動；副本留著：在副本裡改好再跑一次 apply。（細節：%s）" % why)
+            print(text_.t("update_go.apply_check_failed", why=why))
             return 1
         start = update.release_in(rnd)[0]
         before = update.mark_before(rnd, head, version)
@@ -1775,8 +1757,7 @@ def applied(version):
         r = repo.git("reset", "-q", "--keep", new, timeout=120)
         if r.returncode != 0:
             update.drop_before(rnd, before)
-            print("換不上：你自己改過、還沒保留的檔跟合好的版本改到同一個檔，這次先不換，你的修改都還在。（細節：%s）"
-                  % (r.stderr.strip() or r.stdout.strip())[:300])
+            print(text_.t("update_go.apply_reset_failed", error=(r.stderr.strip() or r.stdout.strip())[:300]))
             return 1
         update.note_after(before, head, new)
         update.after_move(rnd, head, new)
@@ -1784,7 +1765,7 @@ def applied(version):
     update.install_pending()
     card_id = "update-%s" % version if bot_machine_here() else None
     write_progress({"card": card_id, "asked": version, "tag": version, "start": start, "done": ["update"], "notes": [],
-                    "first": "✓ 你的修改和新版合好了，已經換上", "newer": "", "at": time.time()})
+                    "first": text_.t("update_go.apply_first"), "newer": "", "at": time.time()})
     return go_on(Say(card_id), version, card_id)
 
 
@@ -1797,7 +1778,7 @@ def main(argv):
         if "--json" in argv:
             print(json.dumps(f, ensure_ascii=False, indent=1))
         else:
-            print(PLAIN.get(f["kind"], PLAIN["unreadable"]))
+            print(plain_words(f["kind"]))
             print(technical(f))
         return 0 if f["kind"] in GO_KINDS + ("none",) else 1
     if argv[:1] == ["card"] and len(argv) == 2 and update.RELEASE_TAG.match(argv[1]):
@@ -1831,7 +1812,7 @@ def main(argv):
                 break
         if not rest:
             if card_id and not bot_machine_here():
-                print("這台不是機器人那台：--card 只在機器人那台用（同一張卡只由一台寫）。不帶 --card 就只印在這裡。")
+                print(text_.t("update_go.main_card_not_bot"))
                 return 2
             return go(argv[1], card_id, after)
     print(__doc__)

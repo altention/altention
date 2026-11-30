@@ -1,0 +1,5 @@
+{
+ "notify.failed": "altention dc notify：{error}",
+ "notify.wait_range": "altention dc notify：--wait 要給 1 到 {wait_most:d} 的秒數",
+ "notify.no_message": "altention dc notify：沒有訊息"
+}

@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+"""i18n: the words written into the code, held to a count that only goes down (v0.8.0 language switching, C-117
+stage 1a; instance docs/refactor/i18n-stage1-plan.md).
+
+  i18n check [--root DIR]        each file's count against altention/locale/hardcoded.json: a file with more than
+                                 it holds fails, the new lines and how to fix them printed
+  i18n scan [--root DIR] [FILE…] the counted strings, one per line (file:line kind text)
+  i18n shrink [--root DIR]       lower the counts to what is found now (never raises one; a file at 0 is dropped)
+  i18n moved FROM TO [--root DIR] sentences that moved from FROM to TO: TO may hold what FROM no longer does
+  i18n missing [--root DIR] [LANG] the keys of zh-TW's table a language (en, ja) has no words for
+  i18n init [--root DIR]         write the counts found now; only when there is no hardcoded.json
+  i18n extract plan FILE --area AREA [--out PLAN]   a file's words as a plan to give keys and translations to
+  i18n extract apply PLAN        the words of the plan's entries with a key moved into the table (stage 3: one tool,
+                                 so every batch's diff looks alike; tools/i18n_extract.py says how)
+
+What is counted, per file the engine runs (git's files; tests, docs and the developers' tools aside):
+- "text": string literals with Chinese or Japanese characters in Python (docstrings aside; an f-string once), and
+  lines with them in shell scripts (comment lines aside);
+- "match": those of them compared or matched (==, in, startswith, split, re…): code deciding by the words, which
+  breaks when they are said in another language (design section 2).
+- "missing" (v0.8.0 1b, manager 11-20): the keys of the table of words (altention/locale/zh-TW) that en has no
+  words for; it only goes down too, so a new sentence comes with its English (zh-TW stands in for a missing one, so
+  nothing else would show it). ja's are listed by `missing`; en and ja both at 0 is a release condition of v0.8.0.
+- plugin.json (manager 12-01, after an English installation's plugin list came out in Chinese): each field a
+  person reads (the words altention/plugin.py WORD_FIELDS and WORD_LISTS name) written in Chinese or Japanese
+  has its words in the other languages in "i18n" (its English with no Chinese or Japanese in it). Not counted:
+  every plugin.json of the engine has them, so one without fails check.
+- "skills": the SKILL.md files of the engine whose description (frontmatter) is written in Chinese or Japanese
+  (short quoted examples of what a person says, in any language, aside). Claude
+  Code has one SKILL.md for every language, so it is written in English (Claude speaks the installation's language
+  anyway); the count only goes down.
+A line ending in "# i18n: keep" is not counted: old words that must stay readable (the legacy patterns), never new
+sentences for people.
+
+A count that went down needs no change to hardcoded.json (so branches never have to touch that shared file);
+`shrink` is run at the end of each stage. Exit status: 0 fine, 1 a count went up (or init with a file there), 2
+wrong usage. Standard library only, Python 3.8.
+"""
+import ast
+import json
+import os
+import re
+import subprocess
+import sys
+
+ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+COUNTS = os.path.join("altention", "locale", "hardcoded.json")
+CJK = re.compile(r"[\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uff00-\uffef]")
+KEEP = re.compile(r"#\s*i18n:\s*keep\b")
+MATCH_CALLS = {"startswith", "endswith", "find", "rfind", "index", "rindex", "count", "search", "match", "fullmatch",
+               "findall", "finditer", "sub", "subn", "split", "rsplit", "compile", "partition", "rpartition",
+               "removeprefix", "removesuffix", "replace", "strip", "lstrip", "rstrip"}
+# not for people (the table of words itself is altention/locale/, left out by SKIP_PARTS)
+LEFT_OUT = ("tools/", "dcbot/deploy.sh", "dcbot/deploy_candidate.py", "ops/release.py")
+TABLES = ()
+SKIP_PARTS = {"tests", "docs", "locale", "__pycache__", "node_modules", ".venv"}
+
+HOW = """How to fix (words for people are not written into the code from v0.8.0 on):
+- A sentence the person reads: give it a key and put it in the table of words, then say it with
+  altention.text.t("<key>", field=...) (tn() for a count, items() for a list). The table:
+  altention/locale/zh-TW/<area>.json, <area> being the key's first part; its English in
+  altention/locale/en/<area>.json. The bot's codes: "dcbot.<group>.<code>" in the same tables (area dcbot),
+  said with bot/messages.py words().
+- Words only Claude or a log reads (errors, progress for an agent): write them in English; they are not counted.
+- Code deciding by the words (==, in, startswith, re…) of something another program printed: compare a code or a
+  machine line (ALT-…), not the sentence.
+- Old words that must stay readable (a pattern of what older versions wrote): end the line with "# i18n: keep" and
+  say why in review.
+- An existing sentence that only moved from another file: tools/i18n moved <from> <to>."""
+
+
+def engine_files(root):
+    r = subprocess.run(["git", "-C", root, "ls-files"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                       universal_newlines=True, timeout=60)
+    if r.returncode == 0 and r.stdout.strip():
+        names = r.stdout.splitlines()
+    else:  # an exported tree
+        names = []
+        for dp, dn, fn in os.walk(root):
+            dn[:] = sorted(d for d in dn if d != ".git")
+            names += [os.path.relpath(os.path.join(dp, f), root) for f in sorted(fn)]
+    return [n for n in names if counted(n)]
+
+
+def counted(rel):
+    rel = rel.replace(os.sep, "/")
+    if any(rel.startswith(p) for p in LEFT_OUT) or rel in TABLES:
+        return False
+    parts = rel.split("/")
+    return not (set(parts[:-1]) & SKIP_PARTS) and not parts[-1].startswith("test_")
+
+
+def kind_of(root, rel):
+    if rel.endswith(".py"):
+        return "py"
+    if rel.endswith(".sh"):
+        return "sh"
+    if "." in os.path.basename(rel):
+        return None
+    try:
+        with open(os.path.join(root, rel), "rb") as f:
+            first = f.readline(200)
+    except OSError:
+        return None
+    if first.startswith(b"#!"):
+        return "py" if b"python" in first else "sh" if re.search(rb"\b(ba)?sh\b", first) else None
+    return None
+
+
+def docstrings(tree):
+    found = set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.body:
+            b = n.body[0]
+            if isinstance(b, ast.Expr) and isinstance(b.value, ast.Constant) and isinstance(b.value.value, str):
+                found.add(id(b.value))
+    return found
+
+
+def matched(node, parents):
+    """True when the string is used to compare or match (it, or the expression it is in)."""
+    q = parents.get(id(node))
+    for _ in range(6):
+        if q is None:
+            return False
+        if isinstance(q, ast.Compare):
+            return True
+        if isinstance(q, ast.Call):
+            name = q.func.attr if isinstance(q.func, ast.Attribute) else getattr(q.func, "id", "")
+            return name in MATCH_CALLS
+        if isinstance(q, (ast.stmt, ast.Lambda)):
+            return False
+        q = parents.get(id(q))
+    return False
+
+
+def scan_py(source):
+    """[(line, match, text)] of a Python source; None when it does not parse."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    lines = source.splitlines()
+    docs, parents, rows, seen = docstrings(tree), {}, [], set()
+    for n in ast.walk(tree):
+        for c in ast.iter_child_nodes(n):
+            parents[id(c)] = n
+    for n in ast.walk(tree):
+        if not (isinstance(n, ast.Constant) and isinstance(n.value, str) and CJK.search(n.value)) or id(n) in docs:
+            continue
+        node = n
+        up = parents.get(id(n))
+        if isinstance(up, ast.JoinedStr):  # an f-string: once
+            if id(up) in seen:
+                continue
+            seen.add(id(up))
+            node = up
+        end = getattr(node, "end_lineno", None) or node.lineno
+        if any(KEEP.search(lines[i - 1]) for i in range(node.lineno, end + 1) if 0 < i <= len(lines)):
+            continue
+        rows.append((node.lineno, matched(node, parents), n.value))
+    return sorted(rows, key=lambda r: r[0])
+
+
+def scan_sh(source):
+    rows = []
+    for i, line in enumerate(source.splitlines(), 1):
+        if CJK.search(line) and not line.lstrip().startswith("#") and not KEEP.search(line):
+            rows.append((i, False, line.strip()))
+    return rows
+
+
+UNREADABLE = "unreadable"
+
+
+def scan(root, names=None, unreadable=None):
+    """{file: [(line, match, text)]} of the counted files (or `names`) that have any. A Python file that does not
+    parse is put in the list `unreadable` (its words cannot be counted: check fails on it, #code-review of 89937227)."""
+    out = {}
+    for rel in names if names is not None else engine_files(root):
+        kind = kind_of(root, rel)
+        if kind is None:
+            continue
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                source = f.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        rows = scan_py(source) if kind == "py" else scan_sh(source)
+        if rows is None:
+            if unreadable is not None:
+                unreadable.append(rel)
+            continue
+        if rows:
+            out[rel] = rows
+    return out
+
+
+LOCALE = os.path.join("altention", "locale")
+LANGUAGES = ("zh-TW", "en", "ja")
+# the fields of plugin.json a person reads: altention/plugin.py WORD_FIELDS, WORD_LISTS, word_at()'s own two (this
+# tool is standard library only; test_i18n_tool checks they are the same as plugin.py's)
+WORD_FIELDS = ("title", "description", "pitch", "keep", "lose")
+WORD_LISTS = (("guide", "id", ("title", "why", "do", "ask")), ("needs", "name", ("hint", "why", "ask", "size", "for")),
+              ("secrets", "name", ("label",)), ("asks", "key", ("question",)),
+              ("activity.pages", "id", ("title", "file_button")))
+PLUGIN_FILES = ("plugin.json", "core.plugin.json")
+RATCHETED = ("en",)  # the languages whose missing keys only go down (manager 11-20); ja: listed, 0 at the release
+
+
+def table_keys(root, language):
+    """[key] of a language's table (every area file), in file order; [] when it has none."""
+    folder = os.path.join(root, LOCALE, language)
+    out = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if name.endswith(".json"):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                out += [k for k, v in json.load(f).items() if isinstance(v, str) and v]
+    return out
+
+
+def missing(root, language):
+    have = set(table_keys(root, language))
+    return [k for k in table_keys(root, "zh-TW") if k not in have]
+
+
+def plugin_words(d):
+    """[(field, words)] of plugin.json `d`: each field a person reads, as plugin.words() names it."""
+    out = [(f, d.get(f)) for f in WORD_FIELDS if d.get(f)]
+    for name, key, fields in WORD_LISTS:
+        holder = d
+        for part in name.split("."):
+            holder = holder.get(part) if isinstance(holder, dict) else None
+        for item in holder if isinstance(holder, list) else []:
+            if isinstance(item, dict) and isinstance(item.get(key), str):
+                out += [("%s.%s.%s" % (name, item[key], f), item[f]) for f in fields if item.get(f)]
+    if isinstance(d.get("offer"), dict) and d["offer"].get("cost"):
+        out.append(("offer.cost", d["offer"]["cost"]))
+    return out
+
+
+def has_cjk(words):
+    return bool(CJK.search(words if isinstance(words, str) else json.dumps(words, ensure_ascii=False)))
+
+
+def untranslated(root):
+    """[(file, field, language)] of each field of an engine plugin.json written in Chinese or Japanese that has no
+    words in another language (in English: none without Chinese or Japanese); (file, None, why) for one that does
+    not read."""
+    out = []
+    for rel in engine_files(root):
+        if os.path.basename(rel) not in PLUGIN_FILES:
+            continue
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError) as e:
+            out.append((rel, None, str(e)))
+            continue
+        if not isinstance(d, dict):
+            continue
+        own = d.get("language") if d.get("language") in LANGUAGES else "zh-TW"
+        i18n = d.get("i18n") if isinstance(d.get("i18n"), dict) else {}
+        for field, words in plugin_words(d):
+            if not has_cjk(words):
+                continue
+            for language in LANGUAGES:
+                if language == own:
+                    continue
+                said = (i18n.get(language) or {}).get(field) if isinstance(i18n.get(language), dict) else None
+                kind_ok = isinstance(said, str) and said.strip() if isinstance(words, str) else isinstance(said, list) and said
+                if not kind_ok or (language == "en" and has_cjk(said)):
+                    out.append((rel, field, language))
+    return out
+
+
+QUOTED = re.compile(r'「[^」\n]{0,80}」|\\?"[^"\n]{0,40}\\?"')
+
+
+def written_in_cjk(description):
+    """Whether a description is written in Chinese or Japanese: what a person may say quoted as an example
+    (「幫我裝完 <插件>」, "幫我安裝", up to 40 characters; the long quotes YAML puts around the whole are no example)
+    aside, Chinese or Japanese words are left, or no English at all."""
+    rest = QUOTED.sub("", re.sub(r"^\s*description\s*:\s*", "", description))
+    return has_cjk(rest) or not re.search(r"[A-Za-z]{3}", rest)
+
+
+def skill_descriptions(root):
+    """[file] of the engine's SKILL.md files whose description (frontmatter) has Chinese or Japanese words."""
+    out = []
+    for rel in engine_files(root):
+        if os.path.basename(rel) != "SKILL.md":
+            continue
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        lines = text.split("\n")
+        if not lines or lines[0].strip() != "---":
+            continue
+        said, inside = [], False
+        for line in lines[1:]:
+            if line.strip() == "---":
+                break
+            if re.match(r"description\s*:", line):
+                inside = True
+            elif re.match(r"[A-Za-z_-]+\s*:", line):
+                inside = False
+            if inside:
+                said.append(line)
+        if written_in_cjk("\n".join(said)):
+            out.append(rel)
+    return out
+
+
+def tally(found):
+    return dict((f, {"text": len(rows), "match": sum(1 for r in rows if r[1])}) for f, rows in found.items())
+
+
+def read_counts(root, part="files"):
+    with open(os.path.join(root, COUNTS)) as f:
+        d = json.load(f)
+    return d.get(part) or {}
+
+
+def write_counts(root, files, held_missing=None, held_skills=None):
+    path = os.path.join(root, COUNTS)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    body = {"why": "Chinese or Japanese words still written into the code, per file: they only go down "
+                   "(tools/i18n --help; v0.8.0 C-117).",
+            "files": dict((f, files[f]) for f in sorted(files) if files[f]["text"] or files[f]["match"])}
+    if held_missing is None and os.path.exists(path):
+        held_missing = read_counts(root, "missing")
+    if held_missing:
+        body["missing"] = held_missing
+    if held_skills is None and os.path.exists(path):
+        held_skills = read_counts(root, "skills")
+    if held_skills:
+        body["skills"] = held_skills
+    with open(path + ".tmp", "w") as f:
+        json.dump(body, f, ensure_ascii=False, indent=1)
+        f.write("\n")
+    os.replace(path + ".tmp", path)
+
+
+def over(root):
+    """[(file, what, now, held, rows)] of each count above what hardcoded.json holds; (file, UNREADABLE, …) for a
+    Python file that does not parse."""
+    unreadable = []
+    held, found = read_counts(root), scan(root, unreadable=unreadable)
+    bad = [(f, UNREADABLE, 0, 0, []) for f in unreadable]
+    held_missing = read_counts(root, "missing")
+    for language in RATCHETED:
+        gone = missing(root, language)
+        if len(gone) > held_missing.get(language, 0):
+            bad.append(("%s/%s" % (LOCALE, language), "missing", len(gone), held_missing.get(language, 0),
+                        [(0, False, k) for k in gone]))
+    words = untranslated(root)
+    if words:
+        bad.append(("plugin.json", "plugin", len(words), 0, words))
+    skills = skill_descriptions(root)
+    if len(skills) > (read_counts(root, "skills") or 0):
+        bad.append(("SKILL.md", "skills", len(skills), read_counts(root, "skills") or 0, skills))
+    for f, rows in sorted(found.items()):
+        now = tally({f: rows})[f]
+        h = held.get(f) or {"text": 0, "match": 0}
+        for what in ("text", "match"):
+            if now[what] > h.get(what, 0):
+                bad.append((f, what, now[what], h.get(what, 0), [r for r in rows if what == "text" or r[1]]))
+    return bad
+
+
+def added_lines(root, rel):
+    """The line numbers of `rel` that differ from the upstream (origin/main, else HEAD), None when git cannot say."""
+    for base in ("origin/main", "HEAD"):
+        r = subprocess.run(["git", "-C", root, "diff", "-U0", base, "--", rel], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, universal_newlines=True, timeout=60)
+        if r.returncode == 0:
+            got = set()
+            for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", r.stdout, re.M):
+                start, n = int(m.group(1)), int(m.group(2) or 1)
+                got.update(range(start, start + n))
+            untracked = subprocess.run(["git", "-C", root, "ls-files", "--error-unmatch", "--", rel],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode
+            return None if untracked else got
+    return None
+
+
+def missing_at(root, rev, language):
+    """missing() as it was in commit `rev` (from git), None when git cannot say."""
+    tables = {}
+    for lang in ("zh-TW", language):
+        r = subprocess.run(["git", "-C", root, "ls-tree", "--name-only", rev, "%s/%s/" % (LOCALE, lang)],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=60)
+        if r.returncode != 0:
+            return None
+        keys = []
+        for path in sorted(r.stdout.split()):
+            if path.endswith(".json"):
+                got = subprocess.run(["git", "-C", root, "show", "%s:%s" % (rev, path)], stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, universal_newlines=True, timeout=60)
+                try:
+                    keys += [k for k, v in json.loads(got.stdout).items() if isinstance(v, str) and v]
+                except ValueError:
+                    return None
+        tables[lang] = keys
+    have = set(tables[language])
+    return [k for k in tables["zh-TW"] if k not in have]
+
+
+def new_missing(root, language, now):
+    """The keys of `now` (missing in `language`) that were not missing upstream (origin/main, else HEAD); None when
+    git cannot say (#code-review of a81fde96: the last ones in file order need not be the new ones)."""
+    for base in ("origin/main", "HEAD"):
+        before = missing_at(root, base, language) if root else None
+        if before is not None:
+            before = set(before)
+            return [k for k in now if k not in before]
+    return None
+
+
+def check_words(bad, root=None):
+    out = []
+    for f, what, now, held, rows in bad:
+        if what == "missing":
+            out.append("%s: %d keys of zh-TW's table have no words in %s, %d allowed (%s). Give the new ones their "
+                       "English words in %s/%s/<area>.json (the words: #release):" % (f, now, f.rsplit("/", 1)[1], held,
+                                                                                   COUNTS, LOCALE, f.rsplit("/", 1)[1]))
+            language = f.rsplit("/", 1)[1]
+            new = new_missing(root, language, [k for _, _, k in rows])
+            if new and len(new) <= 20:
+                out += ["  new since upstream: %s" % k for k in new]
+            else:
+                out.append("  (tools/i18n missing %s lists them all)" % language)
+            continue
+        if what == "plugin":
+            out.append("plugin.json: %d fields a person reads are written in Chinese or Japanese with no words in another "
+                       "language. Add them to the file's \"i18n\": {\"en\": {\"<field>\": \"…\"}, \"ja\": {…}} (fields as "
+                       "plugin.words() names them; the words: #release):" % now)
+            out += ["  %s: does not read (%s)" % (f, language) if field is None else "  %s  %s  (%s)" % (f, field, language)
+                    for f, field, language in rows]
+            continue
+        if what == "skills":
+            out.append("SKILL.md: %d skills of the engine have Chinese or Japanese words in their description, %d allowed "
+                       "(%s \"skills\"). Claude Code has one SKILL.md for every language: write the description in "
+                       "English (Claude speaks the installation's language anyway):" % (now, held, COUNTS))
+            out += ["  " + f for f in rows]
+            continue
+        if what == UNREADABLE:
+            out.append("%s: does not parse as Python, so its words cannot be counted: fix the syntax" % f)
+            continue
+        name = "strings with Chinese/Japanese words" if what == "text" else "of them compared or matched"
+        out.append("%s: %d %s, %d allowed (%s)" % (f, now, name, held, COUNTS))
+        new = added_lines(root, f) if root else None
+        shown = [r for r in rows if r[0] in new] if new else []
+        if shown:
+            out.append("  on lines changed since origin/main:")
+        for line, _, text in shown or rows:
+            out.append("  %s:%d  %s" % (f, line, text.replace("\n", "\\n")[:100]))
+    return "\n".join(out) + "\n\n" + HOW
+
+
+def main(argv):
+    args = list(argv)
+    root = ENGINE
+    if "--root" in args:
+        i = args.index("--root")
+        if i + 1 >= len(args):
+            print("--root takes a folder", file=sys.stderr)
+            return 2
+        root = os.path.abspath(args[i + 1])
+        del args[i:i + 2]
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if args else 2
+    cmd, rest = args[0], args[1:]
+    if cmd == "extract":
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import types
+        import i18n_extract
+        return i18n_extract.main(rest, root, types.SimpleNamespace(CJK=CJK, KEEP=KEEP, matched=matched, docstrings=docstrings))
+    if cmd == "scan":
+        for f, rows in sorted(scan(root, rest or None).items()):
+            for line, m, text in rows:
+                print("%s:%d %s %s" % (f, line, "match" if m else "text", text.replace("\n", "\\n")[:100]))
+        return 0
+    if cmd == "init" and not rest:
+        if os.path.exists(os.path.join(root, COUNTS)):
+            print("%s is there already: it only goes down (tools/i18n shrink)" % COUNTS, file=sys.stderr)
+            return 1
+        write_counts(root, tally(scan(root)), dict((l, len(missing(root, l))) for l in RATCHETED),
+                     len(skill_descriptions(root)))
+        print("written: %s" % COUNTS)
+        return 0
+    if not os.path.exists(os.path.join(root, COUNTS)):
+        print("no %s (tools/i18n init writes it)" % COUNTS, file=sys.stderr)
+        return 2
+    if cmd == "missing" and len(rest) <= 1:
+        for language in rest or ("en", "ja"):
+            gone = missing(root, language)
+            print("%s: %d missing" % (language, len(gone)))
+            for k in gone:
+                print("  " + k)
+        return 0
+    if cmd == "check" and not rest:
+        bad = over(root)
+        if bad:
+            print(check_words(bad, root))
+            return 1
+        print("ok: no file has more words written into the code than %s holds; every plugin.json has its other "
+              "languages" % COUNTS)
+        return 0
+    if cmd == "shrink" and not rest:
+        held, now = read_counts(root), tally(scan(root))
+        new = {}
+        for f, h in held.items():
+            n = now.get(f) or {"text": 0, "match": 0}
+            new[f] = dict((w, min(h.get(w, 0), n[w])) for w in ("text", "match"))
+        held_missing = read_counts(root, "missing")
+        write_counts(root, new, dict((l, min(n, len(missing(root, l)))) for l, n in held_missing.items()),
+                     min(read_counts(root, "skills") or 0, len(skill_descriptions(root))))
+        print("text: %d → %d, match: %d → %d" % (sum(h.get("text", 0) for h in held.values()),
+                                                 sum(h["text"] for h in new.values()),
+                                                 sum(h.get("match", 0) for h in held.values()),
+                                                 sum(h["match"] for h in new.values())))
+        return 0
+    if cmd == "moved" and len(rest) == 2:
+        src, dst = rest
+        held, now = read_counts(root), tally(scan(root))
+        h_src, h_dst = held.get(src) or {}, dict(held.get(dst) or {"text": 0, "match": 0})
+        n_src = now.get(src) or {"text": 0, "match": 0}
+        n_dst = now.get(dst) or {"text": 0, "match": 0}
+        moved = {}
+        for w in ("text", "match"):
+            free = max(0, h_src.get(w, 0) - n_src[w])
+            need = max(0, n_dst[w] - h_dst.get(w, 0))
+            moved[w] = min(free, need)
+        if not any(moved.values()):
+            print("nothing to move: %s holds no fewer than allowed, or %s needs nothing more" % (src, dst), file=sys.stderr)
+            return 1
+        held[src] = dict((w, h_src.get(w, 0) - moved[w]) for w in ("text", "match"))
+        held[dst] = dict((w, h_dst.get(w, 0) + moved[w]) for w in ("text", "match"))
+        write_counts(root, held)
+        print("moved from %s to %s: text %d, match %d" % (src, dst, moved["text"], moved["match"]))
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

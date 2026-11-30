@@ -5,12 +5,27 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from altention import config as altconfig  # noqa: E402
+from altention import config as altconfig, text as alt_text  # noqa: E402
+
 
 # what to do when a machine has no crontab command: install.sh's todo and doctor's fix say the same
 # and when cron is there but its daemon is not running: only the second half
-START_CRON = "讓 cron 的服務開著（systemctl enable --now cron 或 cronie；WSL 等沒有 systemd 的：sudo service cron start）"
-INSTALL_CRON = "先裝 cron（Debian/Ubuntu：sudo apt install cron；Fedora：sudo dnf install cronie；Arch：sudo pacman -S cronie），" + START_CRON
+def start_cron():
+    return alt_text.t("common.start_cron")
+
+
+def install_cron():
+    return alt_text.t("common.install_cron", start=start_cron())
+
+
+def __getattr__(name):
+    """START_CRON and INSTALL_CRON as before (install.py, doctor.py, tests), looked up in the language of the moment
+    they are asked for."""
+    if name == "START_CRON":
+        return start_cron()
+    if name == "INSTALL_CRON":
+        return install_cron()
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 def cron_running(run=subprocess.run):
@@ -95,10 +110,10 @@ def local_head_status():
         r = subprocess.run(["git", "-C", root, "rev-parse", "--short", "HEAD"], stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
-        return "", "讀不到 git：%s" % e
+        return "", alt_text.t("common.git_unreadable", error=e)
     if r.returncode != 0 or not r.stdout.strip():
-        first = next((x.strip() for x in r.stderr.splitlines() if x.strip()), "結束碼 %d" % r.returncode)
-        return "", "讀不到 git：%s" % first[:200]
+        first = next((x.strip() for x in r.stderr.splitlines() if x.strip()), alt_text.t("common.exit_code", returncode=r.returncode))
+        return "", alt_text.t("common.git_unreadable", error=first[:200])
     return r.stdout.strip(), ""
 
 

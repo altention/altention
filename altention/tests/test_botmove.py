@@ -196,6 +196,7 @@ class Waits(Rig):
         code, line = self.move()
         self.assertEqual((code, self.done), (0, False))
         self.assertEqual(line, botmove.t("botmove.copied"))
+        self.assertEqual(line.code, "copied")
         self.assertEqual(self.stored("discord-token"), TOKEN)
         self.assertEqual(self.settings()["dcbot"]["model"], "sonnet")
         with open(self.old()) as f:
@@ -203,12 +204,47 @@ class Waits(Rig):
         self.assertIsNone(botmove.pending(), "nothing for a person to do: doctor quiet")
         commits = self.git("rev-list", "--count", "HEAD")
         code, line = self.move()
-        self.assertEqual((code, line, self.done), (0, botmove.t("botmove.copied"), False), "again: the same, said the same")
+        self.assertEqual((code, line, self.done), (0, botmove.t("botmove.waiting"), False),
+                         "again: nothing new written, said as waiting (manager 11-21)")
+        self.assertEqual(line.code, "waiting")
         self.assertEqual(self.git("rev-list", "--count", "HEAD"), commits, "no second commit")
+        self.assertIsNone(botmove.pending(), "still nothing for a person to do")
+        told = []
+        with mock.patch.object(botmove, "tell_audit", told.append), contextlib.redirect_stdout(io.StringIO()):
+            code, line, _done = botmove.move(tell=True)
+        self.assertEqual((line.code, told), ("waiting", []), "a waiting line is not posted to #audit again")
         self.proven = True
         code, line = self.move()
         self.assertEqual((code, line, self.done), (0, botmove.t("botmove.moved"), True))
+        self.assertEqual(line.code, "moved")
         self.assertFalse(os.path.exists(self.old()))
+
+    def test_only_the_secrets_new_is_a_copy_not_a_wait(self):
+        """#code-review low 1: the settings already in plugins.json (synced from elsewhere, the same values), the
+        store still empty: the secrets written now make it a copy (changed), not a wait."""
+        self.proven = False
+        self.put_old()
+        self.move()
+        for name in ("discord-token", "owner-id", "guild-id"):
+            os.remove(self.secret(name))
+        code, line = self.move()
+        self.assertEqual((code, line.code, self.done), (0, "copied", False))
+        self.assertEqual(self.stored("discord-token"), TOKEN)
+
+    def test_audit_gets_the_copy_and_the_delete_not_the_waits(self):
+        """manager 11-21: install's #audit keeps the first real copy and the final delete; only the repeated wait
+        goes."""
+        self.proven = False
+        self.put_old()
+        told = []
+        with mock.patch.object(botmove, "tell_audit", told.append), contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(3):
+                botmove.move(tell=True)
+            self.proven = True
+            botmove.move(tell=True)
+            botmove.move(tell=True)  # nothing left: nothing said
+        self.assertEqual(told, [botmove.t("botmove.copied"), botmove.t("botmove.moved")])
+        self.assertEqual([getattr(x, "code", None) for x in told], ["copied", "moved"])
 
     def test_another_machine_has_no_supervisor_to_wait_for(self):
         self.here, self.proven = False, False

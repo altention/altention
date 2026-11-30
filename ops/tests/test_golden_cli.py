@@ -29,7 +29,7 @@ ENGINE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 # §11.1: every command takes -h/--help (stdout, nothing done, 0); wrong usage is 2 (C-150: all of chapter 11's and the
 # cron entries; a new command joins here, and the file says it). A .py is run by this Python; "-m x" as a module.
 HELP = (["bin/altention", "--help"], ["bin/altention", "-h"], ["bin/altention", "dc", "post", "--help"],
-        ["bin/altention", "dc", "read", "--help"], ["bin/altention", "dc", "notify", "--help"], ["bin/home-git", "--help"],
+        ["bin/altention", "dc", "read", "--help"], ["bin/altention", "dc", "notify", "--help"], ["bin/altention", "language", "--help"], ["bin/home-git", "--help"],
         ["dcbot/tools/dcctl", "--help"], ["dcbot/tools/dcremote", "--help"], ["tools/lint", "--help"],
         ["tools/golden", "--help"],
         ["bin/altention", "doctor", "--help"], ["bin/altention", "apply", "--help"], ["bin/altention", "plugins", "--help"],
@@ -41,7 +41,7 @@ HELP = (["bin/altention", "--help"], ["bin/altention", "-h"], ["bin/altention", 
         ["bin/home-pull", "--help"], ["tools/privacy-scan", "--help"], ["planner/remind.py", "--help"],
         ["altention/cron_update.py", "--help"], ["altention/cron_sync.py", "--help"], ["altention/cron_schedule.py", "--help"],
         ["usage/collect.py", "--help"], ["status/boards.py", "--help"])
-WRONG = (["bin/altention", "no-such-command"], ["bin/altention", "dc", "no-such-command"], ["tools/golden", "no-such"],
+WRONG = (["bin/altention", "no-such-command"], ["bin/altention", "dc", "no-such-command"], ["bin/altention", "language", "x"], ["tools/golden", "no-such"],
          ["altention/cron_update.py", "--now"], ["altention/cron_sync.py", "x"], ["altention/cron_schedule.py", "--nope"],
          ["usage/collect.py", "--nope"], ["status/boards.py", "--nope"], ["bin/home-pull", "--nope"])
 

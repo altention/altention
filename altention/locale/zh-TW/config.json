@@ -1,0 +1,6 @@
+{
+ "config.pointer_unreadable": "讀不了 {pointer}：{error}",
+ "config.no_instance": "實例資料夾不存在：{path}（由 {named_by} 指定）",
+ "config.broken": "{path} 存在但讀不出來（不是 JSON 物件）；不會改用別的設定",
+ "config.newer_format": "altention: {path} 的格式是 {format}，比這版引擎認得的 {known} 新；照樣讀，新的欄位會被忽略"
+}

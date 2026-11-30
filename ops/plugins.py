@@ -9,10 +9,12 @@
   python3 ops/plugins.py questions --backup [--json] # back up now or later, and which ones (C-25, after the instance)
   python3 ops/plugins.py show [machine]     # where each plugin stands on a machine (default: this one)
   python3 ops/plugins.py show --json        # the same as JSON
-  python3 ops/plugins.py apply [--write] [--allow-time 插件/項目]… [--moved-from 舊引擎資料夾]…
+  python3 ops/plugins.py apply [--write] [--codes] [--allow-time 插件/項目]… [--moved-from 舊引擎資料夾]…
                                             # without --write: what would change (nothing is written);
                                             # with --write: plan's result written into this machine's crontab and
-                                            # settings.json (ops/applycore.py: markers, missing items; backup first)
+                                            # settings.json (ops/applycore.py: markers, missing items; backup first);
+                                            # --codes: also "ALT-CHANGE <code> <item>" for each change (ops/install.py)
+  python3 ops/plugins.py list --codes        # also "ALT-PROBLEM <words>" for each problem (ops/setup.py reads it)
   python3 ops/plugins.py list --catalog      # also the official list's left-out repositories and why (C-81)
   python3 ops/plugins.py list --catalog-now  # look at the official list now (at most once every 10 minutes), then list
   python3 ops/plugins.py add <插件> [vX.Y.Z] [--yes [--hooks-ok]]
@@ -48,6 +50,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from altention import config, plugin, text as alt_text  # noqa: E402
+from altention.connectors.claude_code import launch  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import applycore  # noqa: E402
 import plancore  # noqa: E402
@@ -56,7 +59,7 @@ def placements(machine):
     """(rows, problems, unknown) for `machine` as this engine and instance see it: where each plugin runs, and the
     plugins that cannot be placed (ops/apply.py does nothing on a machine with any of those: manager 2026-10-06)."""
     rows, problems = plugin.on_this_machine(machine)
-    unknown = ["%s：不知道（%s）" % (n, r) for n, _, _, w, r in rows if w == "unknown"]
+    unknown = [alt_text.t("plugins.unknown_placement", plugin=n, reason=r) for n, _, _, w, r in rows if w == "unknown"]
     return rows, problems, unknown
 
 
@@ -68,7 +71,7 @@ def show(machine=None, as_json=False, out=sys.stdout):
     except Exception:
         listed = {}
     if listed and machine not in listed:
-        out.write("機器清單上沒有 %s（有：%s）\n" % (machine, "、".join(sorted(listed))))
+        out.write(alt_text.t("plugins.show_not_listed", machine=machine, listed=alt_text.items(sorted(listed))))
         return 1
     rows, problems, unknown = placements(machine)
     problems = named + problems
@@ -80,24 +83,56 @@ def show(machine=None, as_json=False, out=sys.stdout):
     else:
         out.write("== %s\n" % machine)
         for name, _, _, where, reason in rows:
-            words = PLACE_WORDS["blocked_plugin"] if where == "blocked" and not plugin.blocked_by_engine(reason) \
-                else PLACE_WORDS.get(where, "")
-            out.write("%-8s %-9s%s%s\n" % (name, where, words, "：" + reason if reason else ""))
+            place = _place_words()
+            words = place["blocked_plugin"] if where == "blocked" and not plugin.blocked_by_engine(reason) \
+                else place.get(where, "")
+            out.write("%-8s %-9s%s%s\n" % (name, where, words, alt_text.t("plugins.colon_sep") + reason if reason else ""))
         for p in problems:
-            out.write("問題：%s\n" % p)
+            out.write(alt_text.t("plugins.problem_line", problem=p))
         for u in unknown:
             out.write("%s\n" % u)
     return 1 if problems or unknown else 0
 
 
-LABEL = {"same": "一致", "time differs": "時間不同", "paused": "暫停中", "missing": "少了", "extra": "多的",
-         "unclaimed": "沒認領", "duplicate": "重複", "short": "不足", "elsewhere": "不在這台", "replaced": "換掉舊的",
-         "moved": "搬家前的舊路徑", "gone": "舊資料夾不在", "turned off": "實例關掉", "held": "設定不能用，不動",
-         "gated": "等安裝步驟做完",
-         "hook off": "插件在這台關掉了"}
-PLACE_WORDS = {"on": "開著", "off": "不在這台跑（放在別台）", "disabled": "在這台刻意關掉（disabled_on）",
-               "draft": "草稿（實例還沒寫）", "blocked": "不啟用（這版引擎沒有它要的介面）",
-               "blocked_plugin": "不啟用（提供它所需介面的插件沒開，或版本不對）", "unknown": "不知道"}  # C-85 (f): one word each, as doctor says them
+def _label():
+    """plan's word for each status (looked up when said: the installation's language)."""
+    t = alt_text.t
+    return {"same": t("plugins.label_same"),
+            "time differs": t("plugins.label_time_differs"),
+            "paused": t("plugins.label_paused"),
+            "missing": t("plugins.label_missing"),
+            "extra": t("plugins.label_extra"),
+            "unclaimed": t("plugins.label_unclaimed"),
+            "duplicate": t("plugins.label_duplicate"),
+            "short": t("plugins.label_short"),
+            "elsewhere": t("plugins.label_elsewhere"),
+            "replaced": t("plugins.label_replaced"),
+            "moved": t("plugins.label_moved"),
+            "gone": t("plugins.label_gone"),
+            "turned off": t("plugins.label_turned_off"),
+            "held": t("plugins.label_held"),
+            "gated": t("plugins.label_gated"),
+            "hook off": t("plugins.label_hook_off")}
+
+
+def _place_words():
+    t = alt_text.t
+    return {"on": t("plugins.place_on"),
+            "off": t("plugins.place_off"),
+            "disabled": t("plugins.place_disabled"),
+            "draft": t("plugins.place_draft"),
+            "blocked": t("plugins.place_blocked"),
+            "blocked_plugin": t("plugins.place_blocked_plugin"),
+            "unknown": t("plugins.place_unknown")}  # C-85 (f): one word each, as doctor says them
+
+
+_WORDS = {"LABEL": _label, "PLACE_WORDS": _place_words}  # plugins.LABEL etc.: the words of now (module __getattr__)
+
+
+def __getattr__(name):
+    if name in _WORDS:
+        return _WORDS[name]()
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 def unlisted(machine):
@@ -108,8 +143,7 @@ def unlisted(machine):
     except Exception:
         return ""  # an unreadable list: each plugin is unknown already
     if known and machine not in known:
-        return ("這台（%s）不在機器清單上（%s）：認不出自己的名字時什麼都不比對、不寫；檢查 ~/.config/altention/host 或清單的"
-                " hostname 欄位" % (machine, "、".join(sorted(known))))
+        return (alt_text.t("plugins.unlisted", machine=machine, listed=alt_text.items(sorted(known))))
     return ""
 
 
@@ -139,16 +173,16 @@ def gather():
         lines = [t for t in (plancore.text(l) for l in plancore.raw_lines(raw)) if t is not None]
         cron, paused, unreadable = plancore.installed_cron(lines, engine)
         for line in unreadable:
-            problems.append("crontab 裡我們的一行讀不懂（引號不成對？），這一行不比對：%s" % line)
+            problems.append(alt_text.t("plugins.cron_line_unreadable", line=line))
     except plancore.Unknown as e:  # not read is not "no lines": nothing about cron is compared, or ever written
-        problems.append("%s：cron 不比對（不知道）" % e)
+        problems.append(alt_text.t("plugins.cron_not_compared", error=e))
         raw, cron, paused, want = None, [], [], [w for w in want if w["kind"] != "cron"]
     try:
         text, cc = plancore.read_settings_raw()  # one read: parsed and compared from the same bytes
         theirs = plancore.external_hooks(rows, settings or {})  # C-61 E5: the external plugins' own hooks
         hooks = plancore.installed_hooks(cc, engine, theirs)
     except (plancore.Unknown, OSError) as e:  # an unreadable settings.json is not "no hooks"
-        problems.append("%s：hook 不比對（不知道）" % e)
+        problems.append(alt_text.t("plugins.hook_not_compared", error=e))
         cc, text, hooks, want, theirs = None, None, [], [w for w in want if w["kind"] != "hook"], {}
     try:
         known = set(config.inventory().get("machines") or {})
@@ -172,48 +206,47 @@ def plan(out=sys.stdout):
     missing, extra or unclaimed. Exit 1 when anything differs, or something could not be read or placed."""
     machine, rows, problems, want, unknown, lines, cron, paused, text, cc, hooks, engine, away = gather()
     result = compared(want, cron, hooks, paused, away, engine, cc, rows)
-    out.write("== %s 的 plan（只讀，什麼都沒改）\n" % machine)
+    out.write(alt_text.t("plugins.plan_head", machine=machine))
     counts = {}
     for status, w, text_, note in result:
         counts[status] = counts.get(status, 0) + 1
         what = "%s/%s %s" % (w["plugin"], w["name"], w["kind"]) if w else (
-            "（看起來像舊的，但對不上任何宣告的項目：當成別人的，不會動）" if status == "unclaimed" else
-            "（引擎搬家前的舊路徑：apply 會拿掉，這個插件的新行另外寫上）" if status == "moved" else
-            "（像是引擎搬家前的行，但舊資料夾已經不在：apply 加 --moved-from <資料夾> 才會換）" if status == "gone" else
-            "（帶我們的標記，但沒有插件要它）")
-        out.write("%-4s %s%s\n" % (LABEL[status], what, "  標記：%s" % note if note else ""))
+            alt_text.t("plugins.plan_unclaimed") if status == "unclaimed" else
+            alt_text.t("plugins.plan_moved") if status == "moved" else
+            alt_text.t("plugins.plan_gone") if status == "gone" else
+            alt_text.t("plugins.plan_extra"))
+        out.write("%-4s %s%s\n" % (_label()[status], what, alt_text.t("plugins.plan_marker", note=note) if note else ""))
         if status == "time differs" and w and w.get("override"):
-            out.write("     （時間是實例設定的 plugins.%s.schedules.%s：apply 會改）\n" % (w["plugin"], w["name"]))
+            out.write(alt_text.t("plugins.plan_time_override", plugin=w["plugin"], name=w["name"]))
         if status == "gated":
             out.write("     %s\n" % alt_text.t("plugin.gated", step=w["step"]))
         if status != "same":
             if w and w["text"]:
-                out.write("     要的：%s\n" % w["text"])
+                out.write(alt_text.t("plugins.plan_wanted", text=w["text"]))
             if text_:
-                out.write("     現在：%s\n" % text_)
+                out.write(alt_text.t("plugins.plan_now", text=text_))
     items, odd_items = plancore.settings_wanted(rows)
     unknown = unknown + odd_items
     if cc is not None:
         for name, key, least, now in plancore.settings_short(cc, items):
             counts["short"] = counts.get("short", 0) + 1
-            out.write("%-4s %s/%s setting  要的：至少 %d，現在：%s\n" % (LABEL["short"], name, key, least,
-                                                                     "沒有" if now is None else now))
-        unknown = unknown + [("%s/%s" % (n, k), "settings.json 裡的值不是數字，不比對") for n, k in plancore.settings_odd(cc, items)]
+            out.write("%-4s %s\n" % (_label()["short"], alt_text.t("plugins.plan_setting_short", name=name, item=key, least=least, now=alt_text.t("plugins.none") if now is None else now)))
+        unknown = unknown + [("%s/%s" % (n, k), alt_text.t("plugins.setting_not_number_skip")) for n, k in plancore.settings_odd(cc, items)]
     for name, reason in unknown:
-        out.write("不知道 %s：%s（不比對，不會加也不會拿掉）\n" % (name, reason))
+        out.write(alt_text.t("plugins.plan_unknown", name=name, reason=reason))
     for p in problems:
-        out.write("問題：%s\n" % p)
+        out.write(alt_text.t("plugins.problem_line", problem=p))
     differ = sum(v for k, v in counts.items() if k not in ("same", "paused", "unclaimed", "held", "gated"))  # on purpose / not ours / unknown / waiting
-    out.write("合計：%s\n" % "、".join("%s %d" % (LABEL[k], v) for k, v in sorted(counts.items())))
+    out.write(alt_text.t("plugins.plan_total", counts=alt_text.items("%s %d" % (_label()[k], v) for k, v in sorted(counts.items()))))
     if unlisted(machine):
-        verdict = "不知道（這台不在機器清單上；上面列的不比對）"
+        verdict = alt_text.t("plugins.verdict_unlisted")
     elif problems and not differ:
-        verdict = "不知道（有讀不出來或判斷不了的，見上面的問題）"
+        verdict = alt_text.t("plugins.verdict_problems")
     elif not differ and not unknown:
-        verdict = "零差異"
+        verdict = alt_text.t("plugins.verdict_none")
     else:
-        verdict = "有 %d 項不同%s" % (differ, "、%d 個插件不知道" % len(unknown) if unknown else "")
-    out.write("內容：%s\n" % verdict)
+        verdict = alt_text.t("plugins.verdict_differ", differ=differ, unknown=alt_text.t("plugins.verdict_unknown", count=len(unknown)) if unknown else "")
+    out.write(alt_text.t("plugins.plan_verdict", verdict=verdict))
     return 1 if differ or unknown or problems else 0
 
 
@@ -296,10 +329,15 @@ def report():
     if cc is not None:
         for name, key, least, now in plancore.settings_short(cc, items):
             (out["core"] if name == "core" else out["add"]).append(
-                {"status": "short", "plugin": name, "name": key, "kind": "setting", "wanted": "至少 %d" % least,
-                 "installed": "沒有" if now is None else str(now)})
-        odd_items = odd_items + [("%s/%s" % (n, k), "settings.json 裡的值不是數字") for n, k in plancore.settings_odd(cc, items)]
+                {"status": "short", "plugin": name, "name": key, "kind": "setting", "wanted": alt_text.t("plugins.at_least", least=least),
+                 "installed": alt_text.t("plugins.none") if now is None else str(now)})
+        odd_items = odd_items + [("%s/%s" % (n, k), alt_text.t("plugins.setting_not_number")) for n, k in plancore.settings_odd(cc, items)]
     out["unknown"] = [[n, r] for n, r in unknown + odd_items]
+    bad = [(n, r) for n, r in unknown if isinstance(r, plancore.Unusable)]
+    out["unusable"] = [[n, r.code, r.detail] for n, r in bad]  # i18n 2b: what doctor reads (unknown keeps them too, in
+    # words, for a doctor of before); three fields each: a doctor of 3df2265d takes no more (#code-review-2)
+    out["unusable_words"] = [str(r) for _n, r in bad]  # each one's entry in unknown, in order: doctor leaves out exactly
+    # those, not every reason of the same item (#code-review-2 nit)
     out["disabled"] = sorted(n for n, _f, _d, where, _r in rows if where == "disabled")
     out["blocked"] = sorted([n, r] for n, _f, _d, where, r in rows if where == "blocked")  # C-94: [name, why]
     marked = len([h for h in cron if h[3]])
@@ -308,32 +346,35 @@ def report():
     # the guard counts widely, as before: kept ones too (manager 2026-10-09); an item the instance turned off is not loose
     loose = len([r for r in out["remove"] if r["status"] != "turned off"]) + len(out["kept"])
     if loose > REMOVALS_MAX or (marked and loose * MARKED_SHARE > marked):
-        why.append("沒有插件要的我們的行有 %d 項（apply 會拿掉 %d、留著 %d；這台帶記號的有 %d 行）"
-                   % (loose, len(out["remove"]), len(out["kept"]), marked))
+        why.append(alt_text.t("plugins.refuse_loose", loose=loose, removed=len(out["remove"]), kept=len(out["kept"]), marked=marked))
     placed = [where for n, _f, _d, where, _r in rows if n != "core"]
     if placed and all(w in ("off", "unknown") for w in placed):
-        why.append("這台所有的插件都是 off 或不知道")
+        why.append(alt_text.t("plugins.refuse_all_off"))
     try:
         config.settings()
     except Exception as e:
-        why.append("實例設定讀不到（%s）" % type(e).__name__)
+        why.append(alt_text.t("plugins.refuse_settings", error=type(e).__name__))
     try:
         inv = config.inventory()
         listed = inv.get("machines") or {}
         if inv and machine not in listed:  # no machines.json at all is the one-machine install (config.machines())
-            why.append("機器清單讀不到這台（%s）" % machine)
+            why.append(alt_text.t("plugins.refuse_not_listed", machine=machine))
     except Exception as e:
-        why.append("機器清單讀不到（%s）" % type(e).__name__)
+        why.append(alt_text.t("plugins.refuse_list", error=type(e).__name__))
     if raw is None or cc is None:
-        why.append("crontab 或 settings.json 讀不出來")
+        why.append(alt_text.t("plugins.refuse_unread"))
     if why:
-        out["refuse"] = "mass-removal：" + "；".join(why)
+        out["refuse"] = alt_text.t("plugins.refuse_mass_removal") + alt_text.t("plugins.semicolon_sep").join(why)
     return out
 
 
 PLACED = "placements.json"  # C-85 (c): what each plugin was here at the last apply --write, for its channels' notices
-TURNED = {"disabled": "關掉了", "off": "不在這台跑了（放在別台）", "draft": "變成草稿了（實例沒寫它）",
-          "blocked": "停了（這版引擎沒有它要的介面）"}
+def _turned():
+    t = alt_text.t
+    return {"disabled": t("plugins.turned_disabled"),
+            "off": t("plugins.turned_off"),
+            "draft": t("plugins.turned_draft"),
+            "blocked": t("plugins.turned_blocked")}
 
 
 def notify(channel, text):
@@ -369,11 +410,11 @@ def announce(rows, machine, settings, out=sys.stdout):
                 continue
             channels = [config.setting(c["setting"]) for c in d.get("channels", []) if isinstance(c, dict) and c.get("setting")]
             channels = list(dict.fromkeys(str(c) for c in channels if c))
-            title = d.get("title") or name
+            title = plugin.words(d, "title") or name
             own = bool(channels)  # none to say it in (a rewrite of every channel's replies, say): the notification
             channels = channels or ["@notify"]  # channel says it, in words without 「這裡」 (L3 off/on run)
             if where == "on":
-                text = "%s 在 %s 打開了，這裡會再開始更新。" % (title, machine) if own else \
+                text = alt_text.t("plugins.notify_on_here", title=title, machine=machine) if own else \
                     alt_text.t("plugins.notify_on", title=title, machine=machine)
             else:
                 others = []
@@ -383,27 +424,26 @@ def announce(rows, machine, settings, out=sys.stdout):
                                   {n: w for n, _f2, _d2, w, _r2 in plugin.on_this_machine(m)[0]}.get(name) == "on"]
                     except Exception:
                         others = []
-                turned = TURNED.get(where, "停了")
+                turned = _turned().get(where) or alt_text.t("plugins.turned_stopped")
                 if not own:
                     text = alt_text.t("plugins.notify_off_others", title=title, machine=machine, turned=turned,
-                                      others="、".join(others)) if others else \
+                                      others=alt_text.items(others)) if others else \
                         alt_text.t("plugins.notify_off", title=title, machine=machine, turned=turned)
                 else:
-                    text = "%s 在 %s %s，%s" % (title, machine, turned,
-                                              "它在 %s 的部分不會再更新；%s 照常。" % (machine, "、".join(others)) if others
-                                              else "這裡不會再更新。")
+                    text = alt_text.t("plugins.notify_off_here", title=title, machine=machine, turned=turned, then=alt_text.t("plugins.notify_off_part", machine=machine, others=alt_text.items(others)) if others
+                                              else alt_text.t("plugins.notify_off_no_more"))
             sent = all([notify(c, text) for c in channels])
-            out.write("- %s：%s（%s）\n" % ("說了" if sent else "沒說出去，下次 apply 再說", text, "、".join(channels)))
+            out.write(alt_text.t("plugins.notice_line", said=alt_text.t("plugins.notice_sent") if sent else alt_text.t("plugins.notice_not_sent"), text=text, channels=alt_text.items(channels)))
             if not sent:
                 keep[name] = was
     try:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         applycore.private_write(path, json.dumps(keep, ensure_ascii=False, sort_keys=True).encode("utf-8"))
     except Exception as e:
-        out.write("記不下這次各插件的狀態（%s）：下次 apply 會再比一次\n" % e)
+        out.write(alt_text.t("plugins.placed_not_saved", error=e))
 
 
-def apply(write=False, allow_time=(), out=sys.stdout, hold=(), moved_from=()):
+def apply(write=False, allow_time=(), out=sys.stdout, hold=(), moved_from=(), codes=False):
     """Without `write`: what would change, nothing written. With it: plan's result written into this machine's crontab
     and settings.json under applycore's rules and guards, each step said on its own (one may be written and the
     other not); nothing is written when anything could not be read."""
@@ -411,7 +451,12 @@ def apply(write=False, allow_time=(), out=sys.stdout, hold=(), moved_from=()):
     applycore.MACHINE[0] = machine
     applycore.clean_if_free()
     result = compared(want, cron, hooks, paused, away, engine, cc, rows, moved_from)
-    out.write("== %s 的 apply%s\n" % (machine, "" if write else "（只看，不寫；要寫加 --write）"))
+    out.write(alt_text.t("plugins.apply_head", machine=machine, dry="" if write else alt_text.t("plugins.apply_dry")))
+
+    def why(words):  # a reason nothing (or not all) was written; --codes: also as a line for a program (ops/install.py)
+        out.write(words + "\n")
+        if codes:
+            out.write("%s %s\n" % (applycore.WHY, " ".join(words.split())))
     # --hold: not a byte of these changes, neither added nor marked nor retimed (#code-review-2 2026-10-06), until
     # ops/apply.py finds no other machine runs it or the installer can place the plugin again
     held = lambda w: w is not None and (w["plugin"] in hold or (  # noqa: E731
@@ -420,14 +465,14 @@ def apply(write=False, allow_time=(), out=sys.stdout, hold=(), moved_from=()):
     result = [r for r in result if r not in held_back]  # left out: its installed line stays exactly as it is
     for r in held_back:
         if r[0] != "same" or r[3] not in (applycore.MARK + r[1]["plugin"], applycore.MARK + plancore.marker(r[1])):  # what would have changed
-            out.write("- 先不動（--hold）：%s/%s\n" % (r[1]["plugin"], r[1]["name"]))
+            out.write(alt_text.t("plugins.apply_held", plugin=r[1]["plugin"], name=r[1]["name"]))
     for p in problems:
-        out.write("問題：%s\n" % p)
+        why(alt_text.t("plugins.problem", problem=p))
     if raw is None or cc is None:
-        out.write("crontab 或 settings.json 讀不出來：什麼都不寫\n")
+        why(alt_text.t("plugins.apply_unread"))
         return 1
     if unlisted(machine):
-        out.write("這台不在機器清單上：什麼都不寫\n")
+        why(alt_text.t("plugins.apply_unlisted"))
         return 1
     lines = plancore.raw_lines(raw)
     new_lines, cron_actions, removed, kept = applycore.new_crontab(lines, result, rows, allow_time, applycore.read_overrides())
@@ -435,7 +480,7 @@ def apply(write=False, allow_time=(), out=sys.stdout, hold=(), moved_from=()):
     items, odd_items = plancore.settings_wanted(rows)
     new_cc, setting_actions, raised = applycore.raise_settings(new_cc, plancore.settings_short(cc, items))
     hook_actions += setting_actions
-    unknown = unknown + odd_items + [("%s/%s" % (n, k), "settings.json 裡的值不是數字") for n, k in plancore.settings_odd(cc, items)]
+    unknown = unknown + odd_items + [("%s/%s" % (n, k), alt_text.t("plugins.setting_not_number")) for n, k in plancore.settings_odd(cc, items)]
     try:
         settings = config.settings()
     except Exception:
@@ -445,17 +490,20 @@ def apply(write=False, allow_time=(), out=sys.stdout, hold=(), moved_from=()):
     preview = applycore.create_missing(files, machine, dry_run=True, defaults=defaults)
     for a in cron_actions + hook_actions + preview:
         out.write("- %s\n" % a)
+    if codes:  # --codes: what changes, for a program (ops/install.py); the files made: once they are (below)
+        for line in applycore.codes(cron_actions + hook_actions + ([] if write else preview)):
+            out.write(line + "\n")
     for name, reason in unknown:
-        out.write("不動 %s：不知道（%s）\n" % (name, reason))
-    if new_lines == lines and new_cc == cc and not [p for p in preview if p.startswith("建空")]:
-        out.write("沒有要改的\n")
+        out.write(alt_text.t("plugins.apply_unknown", name=name, reason=reason))
+    if new_lines == lines and new_cc == cc and not [p for p in preview if getattr(p, "code", None) == "make-file"]:
+        out.write(alt_text.t("plugins.apply_nothing"))
         if write:  # the crontab is as asked: its intervals and overrides noted all the same (#code-review-2 on bcc099a:
             try:   # intervals.json gone or stale was never written back while nothing had to change)
                 with applycore.one_at_a_time():
                     applycore.note_overrides(result, lines, engine)
                     applycore.note_intervals(lines, engine)
             except Exception as e:
-                out.write("記不下間隔（%s）：update.py 和同步照 45 分鐘算\n" % e)
+                out.write(alt_text.t("plugins.intervals_not_saved", error=e))
             announce(rows, machine, settings, out)
         return 0
     if not write:
@@ -463,33 +511,35 @@ def apply(write=False, allow_time=(), out=sys.stdout, hold=(), moved_from=()):
     try:
         with applycore.one_at_a_time():
             backup = applycore.make_backup(raw, text)
-            out.write("備份：%s\n" % backup)
+            out.write(alt_text.t("plugins.apply_backup", backup=backup))
             try:
                 wrote = applycore.write_crontab(raw, new_lines, removed, kept, backup)
                 if wrote:
                     applycore.note_added({w["plugin"] for st, w, _t, _n in result if st in ("missing", "replaced") and w["kind"] == "cron"})
                 applycore.note_overrides(result, new_lines, engine)  # also when nothing changed: the lines are as asked
                 applycore.note_intervals(new_lines, engine)  # what update.py and the sync count rounds by (C-37 C)
-                out.write("crontab：%s\n" % ("寫好了（重讀確認過）" if wrote else "沒有要改的"))
+                out.write(alt_text.t("plugins.apply_crontab", result=alt_text.t("plugins.written_checked") if wrote else alt_text.t("plugins.nothing_to_change")))
             except applycore.Refused as e:
-                out.write("crontab：沒寫（%s）；settings.json 也就不寫了\n" % e)
+                why(alt_text.t("plugins.apply_crontab_refused", error=e))
                 return 1
             try:
                 with applycore.home_lock():
                     wrote_cc = applycore.write_settings(text, cc, new_cc, added, backup, raised)
-                out.write("settings.json：%s\n" % ("寫好了（重讀確認過）" if wrote_cc else "沒有要改的"))
+                out.write(alt_text.t("plugins.apply_settings", result=alt_text.t("plugins.written_checked") if wrote_cc else alt_text.t("plugins.nothing_to_change")))
                 if wrote_cc:
                     applycore.note_hooks_removed(result)
             except (applycore.Refused, OSError) as e:
-                out.write("settings.json：沒寫（%s）\n" % e)
+                why(alt_text.t("plugins.apply_settings_refused", error=e))
                 if wrote:
-                    out.write("注意：crontab 已經改了、settings.json 沒改。要退回 crontab：python3 ops/plugins.py restore %s\n"
-                              % os.path.basename(backup))
+                    out.write(alt_text.t("plugins.apply_half_written", backup=os.path.basename(backup)))
                 return 1
-            for line in applycore.create_missing(files, machine, defaults=defaults):
+            made = applycore.create_missing(files, machine, defaults=defaults)
+            for line in made:
                 out.write("- %s\n" % line)
+            for line in applycore.codes(made) if codes else ():
+                out.write(line + "\n")
     except applycore.Refused as e:  # the lock, or the backup
-        out.write("沒寫：%s\n" % e)
+        why(alt_text.t("plugins.apply_refused", error=e))
         return 1
     announce(rows, machine, settings, out)  # after the lock: a notice may take a while, apply's writes are done
     return 0
@@ -533,9 +583,9 @@ def backups(out=sys.stdout):
     except OSError:
         stamps = []
     for s in stamps:
-        out.write("%s：%s\n" % (s, "、".join(sorted(os.listdir(os.path.join(root, s))))))
+        out.write(alt_text.t("plugins.backup_line", stamp=s, files=alt_text.items(sorted(os.listdir(os.path.join(root, s))))))
     if not stamps:
-        out.write("沒有備份\n")
+        out.write(alt_text.t("plugins.no_backups"))
     return 0
 
 
@@ -546,25 +596,26 @@ def _ordered(plugins):
 
 def schedule_words(it):
     """How plugins.py list says one schedule item: its time now and where that comes from (C-37)."""
-    where = "plugin.json" if it.get("source") != "instance" else "實例設定 %s" % (it.get("from") or ("core.schedules" if it.get("core") else
-                                                                                     "plugins.<名>.schedules"))
+    where = "plugin.json" if it.get("source") != "instance" else alt_text.t("plugins.schedule_from_settings", where=it.get("from") or ("core.schedules" if it.get("core") else
+                                                                                     alt_text.t("plugins.schedules_path")))
     if it.get("unknown"):
-        return "實例的設定不能用（%s），apply 不動它現在的行" % it["unknown"]
+        return alt_text.t("plugins.schedule_unusable", why=it["unknown"])
     if it.get("enabled") is False:
-        return "關掉了（%s）" % where
+        return alt_text.t("plugins.schedule_off", where=where)
     w = it.get("when")
     if isinstance(w, dict) and "every" in w:
-        text = "每 %s" % w["every"] + ("（各機器錯開）" if w.get("offset") == "machine" else "")
+        text = alt_text.t("plugins.schedule_every", every=w["every"]) + (alt_text.t("plugins.schedule_offset") if w.get("offset") == "machine" else "")
     elif isinstance(w, dict) and "at" in w:
         days = w.get("days", "daily")
-        text = "%s %s" % ("每天" if days in ("daily", None) else "每週 " + ",".join(days), w["at"]) + (
-            "（機器的時區）" if it.get("timezone") == "machine" else "")
+        text = "%s %s" % (alt_text.t("plugins.schedule_daily") if days in ("daily", None) else alt_text.t("plugins.schedule_weekly") + ",".join(days), w["at"]) + (
+            alt_text.t("plugins.schedule_machine_tz") if it.get("timezone") == "machine" else "")
     else:
         text = str(w)
-    return "%s（%s）" % (text, where)
+    return alt_text.t("plugins.schedule_where", when=text, where=where)
 
 
-NOTHING = "不會在這台多做什麼（沒有排程、hook、改寫回覆、skill、安裝指令、資料、頻道、要的系統工具）"
+def _nothing():
+    return alt_text.t("plugins.does_nothing")
 
 
 def does_here(d):
@@ -572,9 +623,13 @@ def does_here(d):
     system tools it needs (never installed)."""
     from altention import plugin_update
     said = plugin_update.added({}, d)
-    tools = [n.get("name") for n in d.get("needs") or [] if isinstance(n, dict) and n.get("name")]
+    needs = [n for n in d.get("needs") or [] if isinstance(n, dict) and n.get("name")]
+    tools = [n["name"] for n in needs if n.get("optional") is not True]
     if tools:
-        said.append("要這些系統工具（不會自己裝）：%s" % "、".join(tools))
+        said.append(alt_text.t("plugins.needs_tools", tools=alt_text.items(tools)))
+    tools = [n["name"] for n in needs if n.get("optional") is True]  # (not said to be needed: v0.8.0 ja review 6)
+    if tools:
+        said.append(alt_text.t("plugin_update.needs_tools_optional", tools=alt_text.items(tools)))
     return said
 
 
@@ -587,7 +642,8 @@ def engine_release():
         return None
 
 
-NONE_YET = "目前還沒有可以裝的官方插件"  # the list was read and has none: not a fault
+def _none_yet():
+    return alt_text.t("plugins.none_yet")  # the list was read and has none: not a fault
 
 
 def catalog_part(listed, settings, out, left_out=False):
@@ -596,28 +652,29 @@ def catalog_part(listed, settings, out, left_out=False):
     from altention import plugin_update
     named = set(((settings or {}).get("plugins") or {}).keys()) if isinstance((settings or {}).get("plugins"), dict) else set()
     if listed is None:
-        out.write("官方插件清單還沒抓到（要連得上 GitHub；python3 ops/plugins.py list --catalog-now 現在抓）\n")
+        out.write(alt_text.t("plugins.catalog_not_fetched"))
         return
     at = float(listed.get("at") or 0)
     old = int((time.time() - at) // 86400) if at else None
     rows = [(n, e) for n, e in sorted(listed["plugins"].items()) if n not in named]
-    out.write("可以裝的（官方清單，%s%s；實例還沒寫的才列）：%s\n" % (
-        time.strftime("%m-%d", time.localtime(at)) + " 抓的" if at else "還沒抓完",
-        "，%d 天前的清單" % old if old and old >= 30 else "",
-        "" if rows else "沒有" if listed["plugins"] else NONE_YET))
+    out.write(alt_text.t("plugins.catalog_head",
+                         fetched=alt_text.t("plugins.fetched_on", date=time.strftime("%m-%d", time.localtime(at)))
+                         if at else alt_text.t("plugins.not_fetched_yet"),
+                         age=alt_text.t("plugins.catalog_age", days=old) if old and old >= 30 else "",
+                         rows="" if rows else alt_text.t("plugins.none") if listed["plugins"] else _none_yet()))
     now = engine_release()
     for n, e in rows:
         d = e.get("plugin") or {}
-        out.write("  %-8s %-7s %s：%s\n" % (n, e.get("version"), d.get("title", n), d.get("pitch") or d.get("description", "")))
+        out.write("  %-8s %-7s %s\n" % (n, e.get("version"), alt_text.t("plugins.title_pitch", title=(plugin.words(d, "title") or n), pitch=plugin.words(d, "pitch") or plugin.words(d, "description") or "")))
         said = does_here(d)
-        out.write("    會做的事：%s\n" % ("；".join(said) if said else NOTHING))
+        out.write(alt_text.t("plugins.catalog_does", does=alt_text.t("plugins.semicolon_sep").join(said) if said else _nothing()))
         if not plugin_update._engine_ok(d.get("engine"), now):
-            out.write("    要引擎 %s，這台是 %s：先更新引擎\n" % (d.get("engine"), now))
+            out.write(alt_text.t("plugins.catalog_engine_old", needs=d.get("engine"), now=now))
         else:
-            out.write("    裝：到 #setup 跟 Claude 說「裝 %s」\n" % n)
+            out.write(alt_text.t("plugins.catalog_how", plugin=n))
     if left_out:
         for x in listed.get("left_out") or []:
-            out.write("  沒收：%s %s：%s\n" % (x.get("repo"), x.get("version", ""), x.get("why")))
+            out.write(alt_text.t("plugins.catalog_left_out", repo=x.get("repo"), version=x.get("version", ""), why=x.get("why")))
 
 
 machines_for = plugin.machines_for  # C-77 G3a: moved to the core, where secret_store needs it too
@@ -649,79 +706,76 @@ def add(name, version=None, yes=False, hooks_ok=False, out=sys.stdout, again=Non
     from altention import catalog, plugin_update
     listed = catalog.load()
     if listed is None:
-        out.write("官方插件清單還沒抓到（要連得上 GitHub）：python3 ops/plugins.py list --catalog-now\n")
+        out.write(alt_text.t("plugins.add_no_catalog"))
         return 1
     e = listed["plugins"].get(name)
     if not e:
-        out.write("官方清單沒有 %s%s\n" % (name, "（清單裡有：%s）" % "、".join(sorted(listed["plugins"])) if listed["plugins"] else "（%s）" % NONE_YET))
+        out.write(alt_text.t("plugins.add_not_listed", name=name, listed=alt_text.t("plugins.catalog_has", plugins=alt_text.items(sorted(listed["plugins"]))) if listed["plugins"] else alt_text.t("plugins.in_parens", words=_none_yet())))
         return 1
     try:
         block = config.settings().get("plugins")
     except Exception as ex:
-        out.write("實例設定讀不出來（%s）\n" % ex)
+        out.write(alt_text.t("plugins.settings_unreadable_line", error=ex))
         return 2
     if isinstance(block, dict) and name in block:
-        out.write("實例已經寫了插件 %s：不用裝（要換版本，在 #update 或跟 #setup 說）\n" % name)
+        out.write(alt_text.t("plugins.add_already", name=name))
         return 1
     tag = version or e["version"]
     if tag != e["version"]:  # another version than the list's newest: it must be one of the tags
         if not plugin_update._tag_key(version):
-            out.write("版本要寫成 vX.Y.Z，收到 %r\n" % version)
+            out.write(alt_text.t("plugins.add_bad_version", version=version))
             return 1
         try:
             there = catalog.tags(name)
         except catalog.Unreached as ex:
-            out.write("連不上 %s（%s）：等一下再試\n" % (e["repo"], ex))
+            out.write(alt_text.t("plugins.add_unreached", repo=e["repo"], error=ex))
             return 2
         if version not in there:
-            out.write("%s 沒有 %s 這一版（有：%s）\n" % (name, version, "、".join(there[:8]) or "沒有"))
+            out.write(alt_text.t("plugins.add_no_such_version", name=name, version=version, versions=alt_text.items(there[:8]) or alt_text.t("plugins.none")))
             return 1
     d = e.get("plugin") or {}
     if tag != e["version"]:
         try:
             got, why = catalog.entry(name, tag)
         except catalog.Unreached as ex:
-            out.write("連不上 GitHub（%s）：等一下再試\n" % ex)
+            out.write(alt_text.t("plugins.add_github_unreached", error=ex))
             return 2
         if not got:
-            out.write("%s %s 不能裝：%s\n" % (name, tag, why))
+            out.write(alt_text.t("plugins.add_unusable", name=name, tag=tag, why=why))
             return 1
         d = got["plugin"]
     now = engine_release()
     if not plugin_update._engine_ok(d.get("engine"), now):
-        out.write("%s %s 要引擎 %s，這台是 %s：先更新引擎再裝\n" % (name, tag, d.get("engine"), now))
+        out.write(alt_text.t("plugins.add_engine_old", name=name, tag=tag, needs=d.get("engine"), now=now))
         return 1
     hooks = plugin_update.watchers({}, d)  # its hooks and a rewrite of replies: they see the conversations
     if not yes:
         said = does_here(d)
-        out.write("官方插件 %s（%s %s）：%s\n" % (d.get("title", name), name, tag, d.get("pitch") or d.get("description", "")))
-        out.write("裝了之後會在用它的機器上：\n" if said else "裝了之後%s\n" % NOTHING)
+        out.write(alt_text.t("plugins.add_head", title=(plugin.words(d, "title") or name), name=name, tag=tag, pitch=plugin.words(d, "pitch") or plugin.words(d, "description") or ""))
+        out.write(alt_text.t("plugins.add_will") if said else alt_text.t("plugins.add_will_nothing", nothing=_nothing()))
         for s in said:
             out.write("  - %s\n" % s)
-        out.write("用它的機器：%s\n" % ("每一台" if d.get("machines", "all") == "all" else "機器人那台"))
+        out.write(alt_text.t("plugins.add_machines", machines=alt_text.t("plugins.machines_all") if d.get("machines", "all") == "all" else alt_text.t("plugins.machines_bot")))
         if hooks:
-            out.write("它會看到你的對話內容（%s）：這一點要另外問過，同意了才加 --hooks-ok\n" % "、".join(hooks))
-        out.write("要裝：%s %s %s --yes%s\n" % (again or "python3 %s add" % os.path.abspath(__file__), name, tag,
-                                               " --hooks-ok" if hooks else ""))
+            out.write(alt_text.t("plugins.add_sees_talk", hooks=alt_text.items(hooks)))
+        out.write(alt_text.t("plugins.add_command", command=again or "python3 %s add" % os.path.abspath(__file__), name=name, tag=tag, hooks_ok=" --hooks-ok" if hooks else ""))
         return 0
     if hooks and not hooks_ok:
-        out.write("%s 會看到你的對話內容（%s），要另外問過使用者，同意了再加 --hooks-ok：沒有裝\n" % (name, "、".join(hooks)))
+        out.write(alt_text.t("plugins.add_needs_hooks_ok", name=name, hooks=alt_text.items(hooks)))
         return 1
     source = re.sub(r"\.git$", "", e["repo"]) + ".git"
     ok, why = plugin_update.declare(name, source, tag)
     if not ok:
-        out.write("沒有裝：%s\n" % why)
+        out.write(alt_text.t("plugins.add_not_installed", why=why))
         return 1
     from altention import update_go
     unpushed = update_go.push_instance()
-    out.write("寫進實例了：plugins.%s = {source: %s, version: %s}%s\n" % (
-        name, source, tag, "" if not unpushed else "（實例還沒推出去：%s；同步下一輪會推）" % unpushed))
+    out.write(alt_text.t("plugins.add_written", name=name, source=source, tag=tag, unpushed="" if not unpushed else alt_text.t("plugins.add_unpushed", unpushed=unpushed)))
     if again is None:
-        out.write("接著：這台跑 ./install.sh，最後 python3 ops/doctor.py\n")
+        out.write(alt_text.t("plugins.add_next"))
     others = users_elsewhere(d)
     if others:
-        out.write("別台用到它的：%s。它們下一輪更新時會 clone，但排程和 hook 要那台跑 apply 才會裝上；要現在裝：%s\n" % (
-            "、".join(others), "；".join(("%s %s %s" % (apply_cmd, name, m)) if apply_cmd else
+        out.write(alt_text.t("plugins.add_others", machines=alt_text.items(others), commands=alt_text.t("plugins.semicolon_sep").join(("%s %s %s" % (apply_cmd, name, m)) if apply_cmd else
                                         "python3 %s %s" % (os.path.join(plugin.ENGINE, "ops", "apply.py"), m) for m in others)))
     return 0
 
@@ -734,35 +788,35 @@ def lose(name, out=sys.stdout):
     plugins, problems = plugin.discover()
     found = {n: (f, d) for n, f, d in plugins}
     if name == "core":
-        out.write("核心不能關。\n")
+        out.write(alt_text.t("plugins.lose_core"))
         return 1
     if name not in found:
-        out.write("沒有叫 %s 的插件（有：%s）\n" % (name, "、".join(sorted(n for n in found if n != "core"))))
+        out.write(alt_text.t("plugins.lose_no_plugin", name=name, plugins=alt_text.items(sorted(n for n in found if n != "core"))))
         return 1
     _f, d = found[name]
-    title = d.get("title") or name
-    out.write("關掉%s（%s）會少掉：%s\n" % (title, name, d.get("lose") or "（plugin.json 沒寫）"))
-    users = sorted(found[n][1].get("title") or n for n in found if any(
+    title = plugin.words(d, "title") or name
+    out.write(alt_text.t("plugins.lose_head", title=title, name=name, lose=plugin.words(d, "lose") or alt_text.t("plugins.lose_unsaid")))
+    users = sorted(plugin.words(found[n][1], "title") or n for n in found if any(
         isinstance(x, dict) and x.get("plugin") == name for x in found[n][1].get("requires", [])))
     if users:
-        out.write("要靠它的也會停：%s\n" % "、".join(users))
+        out.write(alt_text.t("plugins.lose_users", users=alt_text.items(users)))
     try:
         settings = config.settings()
     except Exception:
         settings = {}
     items, _said = plugin.effective_schedules(name, d, settings or {})
     if items and name != "core":
-        out.write("停掉的排程：%s\n" % "、".join("%s（%s）" % (it.get("name"), schedule_words(it)) for it in items))
+        out.write(alt_text.t("plugins.lose_schedules", schedules=alt_text.items(alt_text.t("plugins.schedule_name_when", name=it.get("name"), when=schedule_words(it)) for it in items)))
     if d.get("hooks"):
-        out.write("拿掉的 hook：%s（它不再看到 Claude 的對話）\n" % "、".join(
-            "%s%s" % (h.get("event"), "（%s）" % h["matcher"] if h.get("matcher") else "") for h in d["hooks"]))
+        out.write(alt_text.t("plugins.lose_hooks", hooks=alt_text.items(
+            "%s%s" % (h.get("event"), alt_text.t("plugins.hook_matcher", matcher=h["matcher"]) if h.get("matcher") else "") for h in d["hooks"])))
     if d.get("channels"):
-        out.write("不再更新的頻道：%s\n" % "、".join("#%s" % c.get("name") for c in d["channels"] if isinstance(c, dict)))
-    out.write("它的資料留著，再打開就接著用。\n")
+        out.write(alt_text.t("plugins.lose_channels", channels=alt_text.items("#%s" % c.get("name") for c in d["channels"] if isinstance(c, dict))))
+    out.write(alt_text.t("plugins.lose_data_kept"))
     return 0
 
 
-def list_all(out=sys.stdout, left_out=False):
+def list_all(out=sys.stdout, left_out=False, codes=False):
     """One line per plugin, in _ordered's order; under each, its "pitch" (what it does for the user, for the install's
     questions) and the plugins it needs. Drafts (external plugins the instance does not declare, C-61 E1) next, under
     「草稿」, with what to write to turn one on; last the official list's plugins the instance does not name (C-81),
@@ -775,36 +829,35 @@ def list_all(out=sys.stdout, left_out=False):
         settings = config.settings()
     except Exception as e:
         settings = None
-        problems = problems + ["實例設定讀不出來（%s）：排程只列 plugin.json 寫的" % e]
+        problems = problems + [alt_text.t("plugins.list_settings_unreadable", error=e)]
     for name, folder, d in _ordered(plugins):
-        out.write("%-8s %-4s %s（%s）\n" % (name, d.get("machines", "all"), d["title"], folder))
+        out.write("%-8s %-4s %s\n" % (name, d.get("machines", "all"), alt_text.t("plugins.title_folder", title=plugin.words(d, "title"), folder=folder)))
         needs = [x["plugin"] for x in d.get("requires", [])]
-        if d.get("pitch") or needs:
-            out.write("  %s%s\n" % (d.get("pitch", ""), "（需要：%s）" % "、".join(needs) if needs else ""))
+        if plugin.words(d, "pitch") or needs:
+            out.write("  %s%s\n" % ((plugin.words(d, "pitch") or ""), alt_text.t("plugins.list_needs", needs=alt_text.items(needs)) if needs else ""))
         items, said = plugin.effective_schedules(name, d, settings or {})
         for it in items:
             if name == "core" and it.get("name") not in plugin.CORE_OVERRIDABLE:
                 continue  # the core's other lines cannot be changed from the instance
-            out.write("  排程 %s：%s\n" % (it.get("name"), schedule_words(dict(it, core=name == "core"))))
+            out.write(alt_text.t("plugins.list_schedule", name=it.get("name"), when=schedule_words(dict(it, core=name == "core"))))
             if it.get("unknown"):
-                said = said + ["%s（apply 不動 %s/%s 現在的行）" % (it["unknown"], name, it.get("name"))]
+                said = said + [alt_text.t("plugins.list_schedule_unusable", why=it["unknown"], name=name, item=it.get("name"))]
         problems = problems + said
     if drafts:
-        out.write("草稿（實例還沒寫它：不裝、不排程、不問設定）：\n")
+        out.write(alt_text.t("plugins.list_drafts"))
         for name, folder, d in drafts:
             there = ((listed or {}).get("plugins") or {}).get(name)
-            out.write("  %-8s %s（%s）%s\n" % (name, d["title"], folder,
-                                              "：官方清單有這個插件（%s），寫 source 就能裝" % there["version"] if there else ""))
-        out.write("  要開：實例 plugins.json 寫 \"plugins\": {\"<名稱>\": {\"source\": \"<git 網址>\", \"version\": \"vX.Y.Z\"}}"
-                  "（只在這台、不 clone 的寫 {\"local\": true}）\n")
+            out.write("  %-8s %s\n" % (name, alt_text.t("plugins.draft_line", title=plugin.words(d, "title"), folder=folder, listed=alt_text.t("plugins.draft_listed", version=there["version"]) if there else "")))
+        out.write(alt_text.t("plugins.list_draft_how", name=alt_text.t("plugins.placeholder_name"),
+                             url=alt_text.t("plugins.placeholder_git_url")))
     try:
         rows = plugin.on_this_machine()[0]
     except Exception:
         rows = []
     for name, words in plugin.external_notes(rows, settings):
-        out.write("提醒：%s：%s\n" % (name, words))
+        out.write(alt_text.t("plugins.list_note", name=name, words=words))
     for name, words in plugin.optional_lines(rows):  # plugin.format 2: said, not a problem
-        out.write("%s：%s\n" % (name, words))
+        out.write(alt_text.t("plugins.name_words", name=name, words=words))
     for name, folder, d, where, why in rows:
         if where == "blocked":  # C-94
             out.write(alt_text.t("plugins.list_blocked", plugin=name, why=why) + "\n")
@@ -812,18 +865,25 @@ def list_all(out=sys.stdout, left_out=False):
             out.write(alt_text.t("plugins.list_no_uses", plugin=name) + "\n")
     for name, folder, d in _ordered(plugins) + drafts:
         for where, todo in plugin.retired(d):
-            out.write("提醒：%s 的 plugin.json 還寫著 %s，引擎已經不讀了（%s）\n" % (name, where, todo))
+            out.write(alt_text.t("plugins.list_retired", name=name, where=where, todo=todo))
     for name, folder, d in plugins:  # an instance entry miswritten (only "version", say): install leaves it as it is
         bad = plugin.source_of(plugin.instance_entry(name, settings))[1] if settings is not None and \
             plugin.external(folder) else None  # and says todo; said here too (#release 11-02)
         if bad:
-            problems = problems + ["實例設定裡 plugins.%s 寫錯了：%s" % (name, bad)]
+            problems = problems + [alt_text.t("plugins.list_entry_wrong", name=name, bad=bad)]
+    bad = launch.owner_command_problem(((settings or {}).get("core") or {}).get(launch.OWNER_COMMAND.split(".")[1])) \
+        if isinstance((settings or {}).get("core"), dict) else None  # (C-201 n1: the bot's moves read it)
+    if bad:
+        problems = problems + [alt_text.t("plugins.claude_command_" + bad[0], machine=bad[1])]
     catalog_part(listed, settings, out, left_out)
     for p in problems:
-        out.write("問題：%s\n" % p)
+        out.write(alt_text.t("plugins.problem_line", problem=p))
+        if codes:  # --codes: also for a program (ops/setup.py), in whatever language the words are (C-117 2b)
+            out.write("ALT-PROBLEM %s\n" % " ".join(str(p).split()))
     return 1 if problems else 0
 
 
+_ENDS = ("。", ".", "？", "?", "！", "!")  # i18n: keep (how a plugin.json pitch may end, in any language)
 SECRETARY = "planner"  # asked in setup_questions with its times, not among the per-plugin questions (owner 2026-10-16)
 
 
@@ -832,25 +892,25 @@ def questions(plugins):
     skill passes them on word for word (Claude left out progress's need when it wrote them itself, 2026-10-15).
     Words from plugin.json: "title", "pitch", "keep" (what keeping it gives) and "lose" (what is missing without it);
     the sentences on needs are written here, with titles, from "requires"."""
-    title = {n: d.get("title") or n for n, _, d in plugins}
+    title = {n: plugin.words(d, "title") or n for n, _, d in plugins}
     needs = {n: [x["plugin"] for x in d.get("requires", [])] for n, _, d in plugins}
     asked = []
     for name, _, d in _ordered(plugins):
         if name in ("core", SECRETARY):
             continue
-        mine = "、".join(title.get(x, x) for x in needs[name])
-        users = "、".join(title[n] for n, _, _ in _ordered(plugins) if name in needs[n])
-        pitch = d.get("pitch", "").strip()
-        q = "%s：%s" % (title[name], pitch) if pitch else title[name]
-        q += "" if q.endswith("。") else "。"
+        mine = alt_text.items(title.get(x, x) for x in needs[name])
+        users = alt_text.items(title[n] for n, _, _ in _ordered(plugins) if name in needs[n])
+        pitch = (plugin.words(d, "pitch") or "").strip()
+        q = alt_text.t("plugins.question_title_pitch", title=title[name], pitch=pitch) if pitch else title[name]
+        q += "" if q.endswith(_ENDS) else alt_text.t("plugins.sentence_end")
         if mine:
-            q += "注意：要靠%s；保留%s，%s也會一起保留。" % (mine, title[name], mine)
-        q += "要保留嗎？之後想開，跟 Claude 說一聲就好。"
-        keep = d.get("keep") or "%s照常運作" % title[name]
-        lose = "少了%s" % title[name] + ("，" + d["lose"] if d.get("lose") else "")
+            q += alt_text.t("plugins.question_needs", needs=mine, title=title[name])
+        q += alt_text.t("plugins.question_keep")
+        keep = plugin.words(d, "keep") or alt_text.t("plugins.question_keep_default", title=title[name])
+        lose = alt_text.t("plugins.question_lose", title=title[name]) + (alt_text.t("plugins.comma_sep") + plugin.words(d, "lose") if plugin.words(d, "lose") else "")
         asked.append({"plugin": name, "header": title[name], "question": q, "multiSelect": False, "options": [
-            {"label": "保留", "description": keep + ("（%s也會一起保留）" % mine if mine else "")},
-            {"label": "關掉", "description": lose + ("；%s也要靠它" % users if users else "")}]})
+            {"label": alt_text.t("plugins.option_keep"), "description": keep + (alt_text.t("plugins.option_keep_needs", needs=mine) if mine else "")},
+            {"label": alt_text.t("plugins.option_off"), "description": lose + (alt_text.t("plugins.option_off_users", users=users) if users else "")}]})
     return asked
 
 
@@ -858,11 +918,11 @@ def first_question(plugins):
     """The question asked before questions(): keep every optional plugin or turn some off, naming them by title in
     the same order (Claude wrote the list itself once, mixing names and titles, 2026-10-15). Single choice: a
     multi-select left empty counts as not answered."""
-    titles = "、".join(q["header"] for q in questions(plugins))
+    titles = alt_text.items(q["header"] for q in questions(plugins))
     return {"key": "plugins", "values": ["keep", "some"],
-            "header": "選用功能", "question": "選用的功能（%s）要全部保留，還是關掉一些？" % titles, "multiSelect": False,
-            "options": [{"label": "全部保留（建議）", "description": "所有功能都裝上"},
-                        {"label": "關掉一些", "description": "接著一個一個問"}]}
+            "header": alt_text.t("plugins.first_header"), "question": alt_text.t("plugins.first_question", titles=titles), "multiSelect": False,
+            "options": [{"label": alt_text.t("plugins.first_keep"), "description": alt_text.t("plugins.first_keep_desc")},
+                        {"label": alt_text.t("plugins.first_some"), "description": alt_text.t("plugins.first_some_desc")}]}
 
 
 def secretary_question(plugins, again=False, gone=False):
@@ -873,24 +933,23 @@ def secretary_question(plugins, again=False, gone=False):
     d = next((d for n, _, d in plugins if n == SECRETARY), None)
     if d is None:
         return None
-    title = d.get("title") or SECRETARY
-    pitch = d.get("pitch", "").strip()
-    lose = "少了%s" % title + ("，" + d["lose"] if d.get("lose") else "")
+    title = plugin.words(d, "title") or SECRETARY
+    pitch = (plugin.words(d, "pitch") or "").strip()
+    lose = alt_text.t("plugins.secretary_lose", title=title) + (alt_text.t("plugins.comma_sep") + plugin.words(d, "lose") if plugin.words(d, "lose") else "")
     if gone:
-        return {"key": "plugins.%s" % SECRETARY, "values": ["on", "off"], "header": "秘書", "multiSelect": False,
-                "question": "#secretary 已經不在了，要重新建一個嗎？",
-                "options": [{"label": "重新建（建議）", "description": "照之前選的時間再開一個 #secretary"},
-                            {"label": "不開了", "description": lose}]}
+        return {"key": "plugins.%s" % SECRETARY, "values": ["on", "off"], "header": alt_text.t("plugins.secretary_header"), "multiSelect": False,
+                "question": alt_text.t("plugins.secretary_gone"),
+                "options": [{"label": alt_text.t("plugins.secretary_remake"), "description": alt_text.t("plugins.secretary_remake_desc")},
+                            {"label": alt_text.t("plugins.secretary_drop"), "description": lose}]}
     if again:
-        return {"key": "plugins.%s" % SECRETARY, "values": ["on", "off"], "header": "秘書", "multiSelect": False,
-                "question": "上次你選了開%s，可是 #secretary 還沒建好（那時設定沒做完）。要現在建好嗎？" % title,
-                "options": [{"label": "建好它（建議）", "description": "照上次選的時間開 #secretary"},
-                            {"label": "不開了", "description": "少了%s" % title + ("，" + d["lose"] if d.get("lose") else "")}]}
-    return {"key": "plugins.%s" % SECRETARY, "values": ["on", "off"], "header": "秘書", "multiSelect": False,
-            "question": "%s：%s%s要開嗎？開的話接著問時間。" % (
-                title, pitch, "" if pitch.endswith("。") or not pitch else "。"),
-            "options": [{"label": "開（建議）", "description": (d.get("keep") or title) + "；接著選時間"},
-                        {"label": "不開", "description": "少了%s" % title + ("，" + d["lose"] if d.get("lose") else "")}]}
+        return {"key": "plugins.%s" % SECRETARY, "values": ["on", "off"], "header": alt_text.t("plugins.secretary_header"), "multiSelect": False,
+                "question": alt_text.t("plugins.secretary_again", title=title),
+                "options": [{"label": alt_text.t("plugins.secretary_make"), "description": alt_text.t("plugins.secretary_make_desc")},
+                            {"label": alt_text.t("plugins.secretary_drop"), "description": alt_text.t("plugins.secretary_lose", title=title) + (alt_text.t("plugins.comma_sep") + plugin.words(d, "lose") if plugin.words(d, "lose") else "")}]}
+    return {"key": "plugins.%s" % SECRETARY, "values": ["on", "off"], "header": alt_text.t("plugins.secretary_header"), "multiSelect": False,
+            "question": alt_text.t("plugins.secretary_question", title=title, pitch=pitch, end="" if pitch.endswith(_ENDS) or not pitch else alt_text.t("plugins.sentence_end")),
+            "options": [{"label": alt_text.t("plugins.secretary_on"), "description": (plugin.words(d, "keep") or title) + alt_text.t("plugins.secretary_on_desc")},
+                        {"label": alt_text.t("plugins.secretary_off"), "description": alt_text.t("plugins.secretary_lose", title=title) + (alt_text.t("plugins.comma_sep") + plugin.words(d, "lose") if plugin.words(d, "lose") else "")}]}
 
 
 def briefing_questions():
@@ -902,16 +961,16 @@ def briefing_questions():
                 "options": [{"label": l, "description": d} for l, d, _ in options]}
     daily = lambda at: {"at": at, "days": "daily"}
     return [
-        ask("morning", "早報", "秘書每天幾點寫早報（今天最重要的事、提醒和期限）？要別的時間，選「其他」打 24 小時制的時間，例如 07:30。",
-            [("08:00（建議）", "每天早上 8 點", daily("08:00")), ("07:00", "每天早上 7 點", daily("07:00")),
-             ("09:00", "每天早上 9 點", daily("09:00"))]),
-        ask("evening", "晚間回顧", "秘書每天幾點問你今天做完了什麼、更新短期計畫？要別的時間，選「其他」打 24 小時制的時間，例如 21:30。",
-            [("22:00（建議）", "每天晚上 10 點", daily("22:00")), ("21:00", "每天晚上 9 點", daily("21:00")),
-             ("23:00", "每天晚上 11 點", daily("23:00"))]),
-        ask("weekly", "每週回顧", "秘書每週什麼時候整理這週、規劃下週？要別的時間，選「其他」打星期幾和時間，例如 週六 10:00。",
-            [("週日 21:00（建議）", "每週日晚上 9 點", {"at": "21:00", "days": ["sun"]}),
-             ("週日 20:00", "每週日晚上 8 點", {"at": "20:00", "days": ["sun"]}),
-             ("週五 18:00", "每週五下午 6 點", {"at": "18:00", "days": ["fri"]})]),
+        ask("morning", alt_text.t("plugins.morning_header"), alt_text.t("plugins.morning_question"),
+            [(alt_text.t("plugins.morning_0800"), alt_text.t("plugins.daily_8am"), daily("08:00")), ("07:00", alt_text.t("plugins.daily_7am"), daily("07:00")),
+             ("09:00", alt_text.t("plugins.daily_9am"), daily("09:00"))]),
+        ask("evening", alt_text.t("plugins.evening_header"), alt_text.t("plugins.evening_question"),
+            [(alt_text.t("plugins.evening_2200"), alt_text.t("plugins.daily_10pm"), daily("22:00")), ("21:00", alt_text.t("plugins.daily_9pm"), daily("21:00")),
+             ("23:00", alt_text.t("plugins.daily_11pm"), daily("23:00"))]),
+        ask("weekly", alt_text.t("plugins.weekly_header"), alt_text.t("plugins.weekly_question"),
+            [(alt_text.t("plugins.weekly_sun_2100"), alt_text.t("plugins.weekly_sun_9pm"), {"at": "21:00", "days": ["sun"]}),
+             (alt_text.t("plugins.weekly_sun_2000"), alt_text.t("plugins.weekly_sun_8pm"), {"at": "20:00", "days": ["sun"]}),
+             (alt_text.t("plugins.weekly_fri_1800"), alt_text.t("plugins.weekly_fri_6pm"), {"at": "18:00", "days": ["fri"]})]),
     ]
 
 
@@ -926,61 +985,59 @@ def setup_questions(plugins, zone, unpacked):
         return {"key": key, "values": values, "header": header, "question": question, "multiSelect": False,
                 "options": [{"label": l, "description": d} for l, d in options]}
     if zone is None:  # nothing on this machine says
-        zones = [("UTC（建議）", "世界標準時間；讀不到這台機器的時區設定"), ("Asia/Taipei", "台北時間")]
+        zones = [("UTC", True, alt_text.t("plugins.zone_utc_unread")), ("Asia/Taipei", False, alt_text.t("plugins.zone_taipei"))]
     elif zone == "UTC":
-        zones = [("UTC（建議）", "世界標準時間，也是這台機器目前的時區"), ("Asia/Taipei", "台北時間")]
+        zones = [("UTC", True, alt_text.t("plugins.zone_utc_here")), ("Asia/Taipei", False, alt_text.t("plugins.zone_taipei"))]
     else:
-        zones = [("%s（建議）" % zone, "這台機器目前的時區"), ("UTC", "世界標準時間")]
+        zones = [(zone, True, alt_text.t("plugins.zone_here")), ("UTC", False, alt_text.t("plugins.zone_utc"))]
     return [
-        ask("core.timezone", "時區", "提醒和排程要用哪個時區？要用別的時區，選「其他」打它的名稱，例如 Europe/Berlin。",
-            zones, [z.replace("（建議）", "") for z, _ in zones]),
-        ask("dcbot.default_permission", "權限", "機器人裡的 Claude 可以不問你就做多少事？這關係到安全，也關係到你要按幾次「允許」。"
-            "之後每個頻道可以各自設定。",
-            [("auto（建議）", "自動判斷：一般的事直接做，不用一直按「允許」；危險的事（例如刪掉重要的檔案、改動整台電腦的設定、"
-                                "執行從網路下載的程式）會被擋下，Claude 改用別的方法，或停下來跟你說。被擋好幾次之後，才會在 Discord "
-                                "跳按鈕問你。被擋下時，Discord 目前不會另外通知你"),
-             ("manual", "每次都問：Claude 每次要改檔案或執行指令，都先在 Discord 跳按鈕，等你按「允許」。最安全，但要按很多次"),
-             ("bypassPermissions", "從不問：不問你也不擋，危險的事也直接做（只剩機器人自己的幾條禁止規則，和保護密碼、金鑰的檢查還在）。"
-                        "誰拿到你的 Discord 帳號，幾乎就能控制這台電腦。不建議")],
+        ask("core.timezone", alt_text.t("plugins.zone_header"), alt_text.t("plugins.zone_question"),
+            [(alt_text.t("plugins.recommended_option", option=z) if best else z, d) for z, best, d in zones], [z for z, _, _ in zones]),
+        ask("dcbot.default_permission", alt_text.t("plugins.permission_header"), alt_text.t("plugins.permission_question"),
+            [(alt_text.t("plugins.permission_auto"), alt_text.t("plugins.permission_auto_desc")),
+             ("manual", alt_text.t("plugins.permission_manual_desc")),
+             ("bypassPermissions", alt_text.t("plugins.permission_bypass_desc"))],
             ["auto", "manual", "bypassPermissions"]),
-        ask("dcbot.talk_limit", "來回上限", "各頻道的 Claude 可以互相交辦工作、回覆對方。連續來回幾次、中間你都沒說話時，"
-            "機器人要先停下來問你要不要繼續？它會標註你，手機會跳通知。之後每個頻道可以各自設定。"
-            "要別的次數，選「其他」打數字，0 是不限。",
-            [("10 次（建議）", "一般的交辦和回覆都夠用"), ("30 次", "讓長一點的來回不被打斷"),
-             ("不限", "一直來回到做完為止，可能用掉很多訂閱額度")], [10, 30, 0]),
-        ask("core.update", "引擎更新", "有新版本時要怎麼做？" + (
-            "這份引擎是從壓縮檔解開的，不管選哪個都不會自己更新，也不會通知新版；要新版請重新下載。" if unpacked else ""),
-            [("只通知（建議）", "有新版時在狀態看板和健康檢查裡告訴你，不會自己更新"),
-             ("自動更新", "每次出新版就自己更新，更新前先檢查程式能不能正常載入")], ["notify", "release"]),
+        ask("dcbot.talk_limit", alt_text.t("plugins.talk_header"), alt_text.t("plugins.talk_question"),
+            [(alt_text.t("plugins.talk_10"), alt_text.t("plugins.talk_10_desc")), (alt_text.t("plugins.talk_30"), alt_text.t("plugins.talk_30_desc")),
+             (alt_text.t("plugins.talk_unlimited"), alt_text.t("plugins.talk_unlimited_desc"))], [10, 30, 0]),
+        ask("core.update", alt_text.t("plugins.update_header"), alt_text.t("plugins.update_question") + (
+            alt_text.t("plugins.update_unpacked") if unpacked else ""),
+            [(alt_text.t("plugins.update_notify"), alt_text.t("plugins.update_notify_desc")),
+             (alt_text.t("plugins.update_auto"), alt_text.t("plugins.update_auto_desc"))], ["notify", "release"]),
         first_question(plugins),
     ] + [q for q in [secretary_question(plugins)] if q]
 
 
 def times_question():
     """C-48: the secretary's suggested times, or choose each one (briefing_questions); asked once it is opened."""
-    return {"key": "planner.times", "values": ["suggested", "custom"], "header": "秘書時間", "multiSelect": False,
-            "question": "秘書什麼時候叫你？建議的時間是：早報每天 08:00、晚間回顧每天 22:00、每週回顧週日 21:00。"
-                        "要用這些時間，還是自己選？之後跟秘書說一聲就能改。",
-            "options": [{"label": "用建議的時間（建議）", "description": "早報 08:00、晚間回顧 22:00、每週回顧週日 21:00"},
-                        {"label": "自己選", "description": "接著三個時間各問一次"}]}
+    return {"key": "planner.times", "values": ["suggested", "custom"], "header": alt_text.t("plugins.times_header"), "multiSelect": False,
+            "question": alt_text.t("plugins.times_question"),
+            "options": [{"label": alt_text.t("plugins.times_suggested"), "description": alt_text.t("plugins.times_suggested_desc")},
+                        {"label": alt_text.t("plugins.times_custom"), "description": alt_text.t("plugins.times_custom_desc")}]}
 
 
-PLANS = (("Pro", 1, "Pro"), ("Max", 5, "Max（5 倍 Pro）"), ("Ultra", 10, "Ultra（10 倍 Pro）"))  # usage.plan as
-# [name, how many Pro allowances a week], as claude.com/pricing puts it (2026-11: Max "5x Pro usage", Ultra "10x Pro
+PLANS = (("Pro", 1, None), ("Max", 5, None), ("Ultra", 10, None))  # usage.plan as
+# [name, how many Pro allowances a week, unused: the option's words are _plan_words()], as claude.com/pricing puts it (2026-11: Max "5x Pro usage", Ultra "10x Pro
 # usage" a week; Max 20x no longer listed). At most 4 options with "none", so older names are typed (PLANS_TYPED).
 PLANS_TYPED = {"Max 5x": ("Max", 5), "Max 20x": ("Max 20x", 20)}  # an old subscriber not moved yet types these
-PLAN_WEEK = {"Pro": "Pro 的一週額度", "Max": "一週是 Pro 的 5 倍", "Ultra": "一週是 Pro 的 10 倍"}
+def _plan_words():
+    """Each plan's option label and what a week of it is."""
+    t = alt_text.t
+    return {"Pro": ("Pro", t("plugins.plan_week_pro")),
+            "Max": (t("plugins.plan_label_max"), t("plugins.plan_week_max")),
+            "Ultra": (t("plugins.plan_label_ultra"), t("plugins.plan_week_ultra"))}
 
 
 def plan_question():
     """The plan, for the usage board's subscription limits (the install skill's own words until C-48); values are
     the plan's name, "none" for not reading the limits. Another plan typed in: "<name>=<Pro allowances>"."""
-    return {"key": "usage.plan", "values": [n for n, _, _ in PLANS] + ["none"], "header": "方案", "multiSelect": False,
-            "question": "你的 Claude 訂閱是哪個方案？用量看板會顯示訂閱額度用了多少：為了讀額度，每小時用 haiku 送一個最小的請求，"
-                        "會算進 5 小時的額度。不想花這個額度就選最後一個。",
-            "options": [{"label": l, "description": "%s；顯示訂閱額度（每小時一個最小的 haiku 請求）" % PLAN_WEEK[n]}
-                        for n, _, l in PLANS]
-            + [{"label": "不顯示訂閱額度（不花額度）", "description": "看板不顯示額度用了多少，也不送讀額度的請求；之後想看再開"}]}
+    words = _plan_words()
+    return {"key": "usage.plan", "values": [n for n, _, _ in PLANS] + ["none"], "header": alt_text.t("plugins.plan_header"), "multiSelect": False,
+            "question": alt_text.t("plugins.plan_question"),
+            "options": [{"label": words[n][0], "description": alt_text.t("plugins.plan_option_desc", week=words[n][1])}
+                        for n, _, _ in PLANS]
+            + [{"label": alt_text.t("plugins.plan_none"), "description": alt_text.t("plugins.plan_none_desc")}]}
 
 
 PROGRESS_EVERY = ("10m", "30m", "1h")  # C-47: until the measurement (10/26), the default first (manager 2026-10-19)
@@ -988,20 +1045,34 @@ PROGRESS_EVERY = ("10m", "30m", "1h")  # C-47: until the measurement (10/26), th
 
 def progress_question():
     """How often progress sums up the projects (C-47): plugins.progress.schedules.run.when.every."""
-    words = {"10m": "10 分鐘", "30m": "30 分鐘", "1h": "1 小時"}
-    return {"key": "progress.every", "values": list(PROGRESS_EVERY), "header": "進度頻率", "multiSelect": False,
-            "question": "進度多久整理一次？越常整理，每個專案的進度越新，用的訂閱額度也越多。之後跟 Claude 說一聲就能改。",
-            "options": [{"label": "%s%s" % (words[v], "（建議）" if i == 0 else ""),
+    words = {"10m": alt_text.t("plugins.every_10m"), "30m": alt_text.t("plugins.every_30m"), "1h": alt_text.t("plugins.every_1h")}
+    return {"key": "progress.every", "values": list(PROGRESS_EVERY), "header": alt_text.t("plugins.progress_header"), "multiSelect": False,
+            "question": alt_text.t("plugins.progress_question"),
+            "options": [{"label": "%s%s" % (words[v], alt_text.t("plugins.recommended") if i == 0 else ""),
                          "description": d} for i, (v, d) in enumerate(zip(PROGRESS_EVERY, (
-                             "每 10 分鐘整理一次，進度最新", "每 30 分鐘一次，額度用得比較少", "每小時一次，額度用得最少")))]}
+                             alt_text.t("plugins.progress_10m_desc"), alt_text.t("plugins.progress_30m_desc"), alt_text.t("plugins.progress_1h_desc"))))]}
+
+
+def language_question():
+    """v0.8.0 C-117 4e: #setup's first question, the installation's language (ops/setup.py answer: written by
+    altention/language.py set_language, as `altention language set`). Each language is named and described in its
+    own words, so the person finds theirs whatever the installation speaks now; that one first, as recommended."""
+    current = alt_text.lang()
+    if current not in alt_text.LANGUAGES:  # the tests' fake language (xx): `language set` refuses it, so not offered
+        current = alt_text.LANGUAGES[0]  # (support-2's v0.8.0 run: #setup stuck on a first option it then refused)
+    codes = [current] + [c for c in alt_text.LANGUAGES if c != current]
+    return {"key": "core.language", "values": codes, "header": alt_text.t("plugins.language_header"), "multiSelect": False,
+            "question": alt_text.t("plugins.language_question"),
+            "options": [{"label": alt_text.lookup("plugins.language_name", c) + (alt_text.t("plugins.recommended") if not i else ""),
+                         "description": alt_text.lookup("plugins.language_desc", c)} for i, c in enumerate(codes)]}
 
 
 def install_question():
-    """#setup's first question (C-57 S2): a new installation, or back from the backups (the install skill's words)."""
-    return {"key": "install", "values": ["new", "restore"], "header": "安裝", "multiSelect": False,
-            "question": "這台要怎麼裝？",
-            "options": [{"label": "新安裝（建議）", "description": "第一次用 Altention，或想從頭開始"},
-                        {"label": "從備份還原", "description": "換了電腦，或舊的壞了：從之前備份的 private repo 拿回記憶、設定和紀錄"}]}
+    """#setup's question right after the language (C-57 S2): a new installation, or back from the backups."""
+    return {"key": "install", "values": ["new", "restore"], "header": alt_text.t("plugins.install_header"), "multiSelect": False,
+            "question": alt_text.t("plugins.install_question"),
+            "options": [{"label": alt_text.t("plugins.install_new"), "description": alt_text.t("plugins.install_new_desc")},
+                        {"label": alt_text.t("plugins.install_restore"), "description": alt_text.t("plugins.install_restore_desc")}]}
 
 
 def machine_question(names, listed=False):
@@ -1012,31 +1083,34 @@ def machine_question(names, listed=False):
     only = ["plugins.json"]  # instance.ONLY_SETTINGS
     shown, rest = (names[:4], names[4:]) if listed else (names[:3], names[3:])  # four options at most: the others typed
     return {"key": "machine", "values": [n for n, _ in shown] + ([] if listed else [""]) + [n for n, _ in rest],
-            "header": "接替哪台", "multiSelect": False,
-            "question": "這台要接替哪一台舊機器？照機器名字記的設定（哪台關掉了哪些功能、對話紀錄寫進哪個資料夾）會變成這台的。"
-                        + ("其他的名字（%s）選「其他」打出來。" % "、".join(n for n, _ in rest) if rest else "")
-                        + ("從備份還原就是接替其中一台。舊機器還在用、想多加一台的話，這不是還原：在原本那套的 Discord "
-                           "跟 Claude 說「加一台機器」。" if listed else ""),
-            "options": [{"label": n, "description": "只出現在設定裡：可能是打錯的，或是一台沒寫進機器清單的機器"
-                         if w == only else "出現在：%s" % "、".join(w)} for n, w in shown]
-            + ([] if listed else [{"label": "當成新的一台",
-                                   "description": "用這台自己的名字：照舊名字記的設定不會套到這台，之後要自己重設"}])}
+            "header": alt_text.t("plugins.machine_header"), "multiSelect": False,
+            "question": alt_text.t("plugins.machine_question")
+                        + (alt_text.t("plugins.machine_others", names=alt_text.items(n for n, _ in rest)) if rest else "")
+                        + (alt_text.t("plugins.machine_listed") if listed else ""),
+            "options": [{"label": n, "description": alt_text.t("plugins.machine_only_settings")
+                         if w == only else alt_text.t("plugins.machine_appears", where=alt_text.items(w))} for n, w in shown]
+            + ([] if listed else [{"label": alt_text.t("plugins.machine_new"),
+                                   "description": alt_text.t("plugins.machine_new_desc")}])}
 
 
 def tour_question():
     """The last question of #setup, once it is done: the tour (the tour skill's own opening, word for word)."""
-    return {"key": "tour", "values": ["start", "later", "no"], "header": "導覽", "multiSelect": False,
-            "question": "要我帶你試一下機器人的主要功能嗎？大約十分鐘，每一步你做一件事。會用掉一點訂閱額度，"
-                        "大約跟平常聊十幾二十句差不多。",
-            "options": [{"label": "開始", "description": "一步一步試幾個主要功能"},
-                        {"label": "之後再說", "description": "之後任何頻道打 /tour 再叫我"},
-                        {"label": "不用了", "description": "不帶導覽"}]}
+    return {"key": "tour", "values": ["start", "later", "no"], "header": alt_text.t("plugins.tour_header"), "multiSelect": False,
+            "question": alt_text.t("plugins.tour_question"),
+            "options": [{"label": alt_text.t("plugins.tour_start"), "description": alt_text.t("plugins.tour_start_desc")},
+                        {"label": alt_text.t("plugins.later"), "description": alt_text.t("plugins.tour_later_desc")},
+                        {"label": alt_text.t("plugins.tour_no"), "description": alt_text.t("plugins.tour_no_desc")}]}
 
 
-BACKUPS = (("instance", None, "記憶、知識、設定和機器清單"),  # remote.py's names, the plugin each needs, what it holds
-           ("logs", "chatlog", "每段對話逐字的內容（密碼、金鑰這類秘密會遮掉），是最私人的資料：只放進 private 的 repo"),
-           ("progress", "progress", "每個專案做到哪裡的整理"),
-           ("planner", SECRETARY, "秘書的短期計畫、提醒和排程"))
+BACKUPS = (("instance", None), ("logs", "chatlog"), ("progress", "progress"), ("planner", SECRETARY))  # remote.py's
+# names, the plugin each needs; what each holds: _backup_words()
+
+
+def _backup_words():
+    return {"instance": alt_text.t("plugins.backup_instance"),
+            "logs": alt_text.t("plugins.backup_logs"),
+            "progress": alt_text.t("plugins.backup_progress"),
+            "planner": alt_text.t("plugins.backup_planner")}
 
 
 def backup_questions(off=()):
@@ -1044,24 +1118,23 @@ def backup_questions(off=()):
     each. A part turned off here (`off`: its plugin's name) is not offered; the instance always is. The chat records
     are offered like the others, with what they hold said plainly (verbatim): "values" are ops/remote.py's names."""
     import remote
-    items = [(n, d) for n, p, d in BACKUPS if p is None or p not in off]
-    theirs = [(n, "插件 %s 自己的資料（%s），它寫明是私人的" % (pl, f)) for n, f, _p, pl in remote.plugin_data(private_only=True)]
+    holds = _backup_words()
+    items = [(n, holds[n]) for n, p in BACKUPS if p is None or p not in off]
+    theirs = [(n, alt_text.t("plugins.backup_plugin_data", plugin=pl, folder=f)) for n, f, _p, pl in remote.plugin_data(private_only=True)]
     # C-61 E4: the private data of the external plugins on here, in questions of their own, MOST_OPTIONS each: in one
     # with the built-ins, a question may hold no more than four, and they were dropped (11-02 real test item 5)
     chunks = [theirs[i:i + MOST_OPTIONS] for i in range(0, len(theirs), MOST_OPTIONS)]
     return [
-        {"key": "backup", "values": ["now", "later"], "header": "備份", "multiSelect": False,
-         "question": "備份：你的記憶、設定、對話紀錄、進度%s現在都只存在這台電腦，電腦壞了就救不回來。"
-                     "要不要建立 private（不公開）的 repo，大約每 15 分鐘自動備份一次？" % ("、秘書的計畫和插件的資料" if theirs else "和秘書的計畫"),
-         "options": [{"label": "現在設定（建議）", "description": "我帶你建 private 的 GitHub repo（或用你自己的 git 主機），之後自動備份"},
-                     {"label": "之後再說", "description": "先只存在這台；系統檢查會一直提醒還沒有備份"}]},
-        {"key": "backup.items", "values": [n for n, _ in items], "header": "備份哪些", "multiSelect": True,
-         "question": "要備份哪幾樣？建議全部勾選。每一樣各用一個 private 的 repo。",
+        {"key": "backup", "values": ["now", "later"], "header": alt_text.t("plugins.backup_header"), "multiSelect": False,
+         "question": alt_text.t("plugins.backup_question", more=alt_text.t("plugins.backup_more_plugins") if theirs else alt_text.t("plugins.backup_more")),
+         "options": [{"label": alt_text.t("plugins.backup_now"), "description": alt_text.t("plugins.backup_now_desc")},
+                     {"label": alt_text.t("plugins.later"), "description": alt_text.t("plugins.backup_later_desc")}]},
+        {"key": "backup.items", "values": [n for n, _ in items], "header": alt_text.t("plugins.backup_items_header"), "multiSelect": True,
+         "question": alt_text.t("plugins.backup_items_question"),
          "options": [{"label": remote.label(n), "description": d} for n, d in items]},
     ] + [{"key": PLUGIN_BACKUPS + ("" if i == 0 else ".%d" % (i + 1)), "values": [n for n, _ in chunk],
-          "header": "插件的資料", "multiSelect": True,
-          "question": "插件寫明是私人的資料%s，要備份哪幾樣？建議全部勾選。每一樣各用一個 private 的 repo；都不勾就是不備份這些。" % (
-              "（第 %d 組，共 %d 組）" % (i + 1, len(chunks)) if len(chunks) > 1 else ""),
+          "header": alt_text.t("plugins.backup_plugins_header"), "multiSelect": True,
+          "question": alt_text.t("plugins.backup_plugins_question", group=alt_text.t("plugins.backup_group", group=i + 1, groups=len(chunks)) if len(chunks) > 1 else ""),
           "options": [{"label": remote.label(n), "description": d} for n, d in chunk]} for i, chunk in enumerate(chunks)]
 
 
@@ -1078,25 +1151,23 @@ def standby_questions(machines, primary, chosen=None):
     words, design section 10). `machines`: the candidates (altention.standby.candidates()); `chosen`: the first
     answer, for the second question's words."""
     return [
-        {"key": "standby", "values": list(machines) + ["no"], "header": "備援", "multiSelect": False,
-         "question": "要不要讓另一台機器在 %s 上的機器人停了時接手或通知你？選一台當備援，或先不要。" % primary,
-         "options": [{"label": m, "description": "%s 當備援" % m} for m in machines] +
-                    [{"label": "先不要", "description": "之後在 #setup 說「設備援」再設"}]},
-        {"key": "standby.mode", "values": ["auto", "notify"], "header": "備援做什麼", "multiSelect": False,
-         "question": "要不要讓 %s 在 %s 上的機器人停了時自動接手？要的話，機器人的 token 會多放一份在那台。多一台機器，就多一個可能被"
-                     "偷的地方。不要的話，那台只會在 %s 停了時通知你。" % (chosen or "那台", primary, primary),  # (#release 11-08)
-         "options": [{"label": "自動接手", "description": "token 放一份在 %s，%s 停了它會接手" % (chosen or "那台", primary)},
-                     {"label": "只通知", "description": "不放 token，%s 停了會在通知頻道告訴你" % primary}]},
+        {"key": "standby", "values": list(machines) + ["no"], "header": alt_text.t("plugins.standby_header"), "multiSelect": False,
+         "question": alt_text.t("plugins.standby_question", primary=primary),
+         "options": [{"label": m, "description": alt_text.t("plugins.standby_option", machine=m)} for m in machines] +
+                    [{"label": alt_text.t("plugins.standby_not_now"), "description": alt_text.t("plugins.standby_later_desc")}]},
+        {"key": "standby.mode", "values": ["auto", "notify"], "header": alt_text.t("plugins.standby_mode_header"), "multiSelect": False,
+         "question": alt_text.t("plugins.standby_mode_question", standby=chosen or alt_text.t("plugins.that_machine"), primary=primary),  # (#release 11-08)
+         "options": [{"label": alt_text.t("plugins.standby_auto"), "description": alt_text.t("plugins.standby_auto_desc", standby=chosen or alt_text.t("plugins.that_machine"), primary=primary)},
+                     {"label": alt_text.t("plugins.standby_notify"), "description": alt_text.t("plugins.standby_notify_desc", primary=primary)}]},
     ]
 
 
 def health_question():
     """C-163 d3b (design section 6, #release's words): the outside dead man's switch, off unless the owner says yes."""
-    return {"key": "healthchecks", "values": ["yes", "no"], "header": "外部通知", "multiSelect": False,
-            "question": "要不要在機器人停掉時，由外部服務（healthchecks.io）通知你？機器人每 5 分鐘連一次 healthchecks.io 上的"
-                        "一個網址，不送任何內容：不送對話、頻道名、機器名，對方只看得到連線的 IP 和時間。",
-            "options": [{"label": "要", "description": "你到 healthchecks.io 建一個檢查，把 ping 網址貼給我"},
-                        {"label": "不要", "description": "之後在 #setup 說「設外部通知」再開"}]}
+    return {"key": "healthchecks", "values": ["yes", "no"], "header": alt_text.t("plugins.health_header"), "multiSelect": False,
+            "question": alt_text.t("plugins.health_question"),
+            "options": [{"label": alt_text.t("plugins.health_yes"), "description": alt_text.t("plugins.health_yes_desc")},
+                        {"label": alt_text.t("plugins.health_no"), "description": alt_text.t("plugins.health_no_desc")}]}
 
 
 def off_here():
@@ -1125,9 +1196,9 @@ def questions_main(as_json, setup=False, out=None, times=False, backup=False):
         out.write("\n")
     else:
         for a in asked:
-            out.write("%s\n%s\n" % (a["question"], "".join("  %s：%s\n" % (o["label"], o["description"]) for o in a["options"])))
+            out.write("%s\n%s\n" % (a["question"], "".join(alt_text.t("plugins.option_line", label=o["label"], description=o["description"]) for o in a["options"])))
     for p in problems:
-        (sys.stderr if as_json else out).write("問題：%s\n" % p)
+        (sys.stderr if as_json else out).write(alt_text.t("plugins.problem_line", problem=p))
     return 1 if problems else 0
 
 
@@ -1144,7 +1215,7 @@ def refresh_report(now=None):
             raise RuntimeError(cron_schedule.BROKEN)
         machine = plugin.this_machine([])
         if not machine:
-            raise RuntimeError("不知道這台叫什麼")
+            raise RuntimeError(alt_text.t("plugins.no_machine_name"))
         path = cron_schedule.report_paths(machine)[0]
         rep = report()
         rep["at"] = int(now if now is not None else time.time())
@@ -1159,7 +1230,7 @@ def refresh_report(now=None):
                 os.remove(path)
             except OSError:
                 pass
-        print("套用報告沒有重算（%s: %s）；下一個 15 分鐘會再算" % (type(e).__name__, str(e)[:120]))
+        print(alt_text.t("plugins.report_not_refreshed", name=type(e).__name__, error=str(e)[:120]))
 
 
 def setup_one(name, item, out=sys.stdout):
@@ -1169,19 +1240,19 @@ def setup_one(name, item, out=sys.stdout):
     rows, _ = plugin.on_this_machine()
     row = next((r for r in rows if r[0] == name and r[2] is not None and plugin.external(r[1])), None)
     if row is None:
-        out.write("這台沒有外部插件 %s（python3 ops/plugins.py show 看有哪些）\n" % name)
+        out.write(alt_text.t("plugins.setup_no_plugin", name=name))
         return 1
     _, folder, d, where, why = row
     if where != "on":
-        out.write("%s 在這台不是開著的（%s），不跑它的安裝步驟\n" % (name, why or where))
+        out.write(alt_text.t("plugins.setup_not_on", name=name, why=why or where))
         return 1
     if item not in [i.get("name") for i in d.get("setup", [])]:
-        out.write("%s 沒有叫 %s 的安裝步驟（有：%s）\n" % (name, item, "、".join(i.get("name") for i in d.get("setup", []))))
+        out.write(alt_text.t("plugins.setup_no_step", name=name, item=item, steps=alt_text.items(i.get("name") for i in d.get("setup", []))))
         return 1
     version = plugin_update.head(folder) if os.path.isdir(os.path.join(folder, ".git")) else ""
     ran = plugin_update.run_setup(name, folder, d, version, only=item, log=lambda t: out.write(t.rstrip("\n") + "\n"))
     for n, st, words in ran:
-        out.write("%s %s：%s\n" % (n, {"ran": "跑好了"}.get(st, "沒過"), words))
+        out.write(alt_text.t("plugins.setup_result", step=n, result={"ran": alt_text.t("plugins.step_ran")}.get(st, alt_text.t("plugins.step_failed")), words=words))
     return 0 if ran and ran[0][1] in ("ran", "record") else 1
 
 
@@ -1204,7 +1275,7 @@ def uses_main(name, as_json, out=None):
         return 0
     for n, u in uses.items():
         out.write("%s %s%s%s\n" % ("✓" if u["ok"] else "✗", n, alt_text.t("plugins.uses_optional") if u["optional"] else "",
-                                    "：" + u["why"] if u.get("why") else ""))
+                                    alt_text.t("plugins.colon_sep") + u["why"] if u.get("why") else ""))
     return 0
 
 
@@ -1226,12 +1297,12 @@ def main(argv, again=None, apply_cmd=None):
         json.dump(report(), sys.stdout, ensure_ascii=False)
         sys.stdout.write("\n")
         return 0
-    if argv[:1] == ["list"] and set(argv[1:]) <= {"--catalog", "--catalog-now"}:
+    if argv[:1] == ["list"] and set(argv[1:]) <= {"--catalog", "--catalog-now", "--codes"}:
         if "--catalog-now" in argv:
             from altention import catalog
             state, words = catalog.refresh(force=True)
-            print(words or ("官方插件清單 10 分鐘內看過了，用剛才的" if state == "kept" else "官方插件清單：%s" % state))
-        return list_all(sys.stdout, left_out="--catalog" in argv)
+            print(words or (alt_text.t("plugins.catalog_recent") if state == "kept" else alt_text.t("plugins.catalog_state", state=state)))
+        return list_all(sys.stdout, left_out="--catalog" in argv, codes="--codes" in argv)
     if argv[:1] == ["add"] and 2 <= len([a for a in argv if not a.startswith("--")]) <= 3 \
             and set(a for a in argv if a.startswith("--")) <= {"--yes", "--hooks-ok"} \
             and ("--hooks-ok" not in argv or "--yes" in argv):
@@ -1249,11 +1320,13 @@ def main(argv, again=None, apply_cmd=None):
     if argv[:1] == ["plan"]:
         return plan()
     if argv[:1] == ["apply"]:
-        write, allow, hold, moved, rest = False, [], [], [], argv[1:]
+        write, codes, allow, hold, moved, rest = False, False, [], [], [], argv[1:]
         while rest:  # nothing unknown is ignored: a mistyped flag must not turn into a write
             a = rest.pop(0)
             if a == "--write":
                 write = True
+            elif a == "--codes":
+                codes = True
             elif a == "--allow-time" and rest and not rest[0].startswith("-"):
                 allow.append(rest.pop(0))
             elif a == "--hold" and rest and not rest[0].startswith("-"):
@@ -1261,9 +1334,9 @@ def main(argv, again=None, apply_cmd=None):
             elif a == "--moved-from" and rest and not rest[0].startswith("-"):
                 moved.append(rest.pop(0))  # an old engine folder that is gone: its lines and hooks are ours (C-17)
             else:
-                print("apply：不認得 %r（只有 --write、--allow-time 插件/項目、--hold 插件或 bot、--moved-from 舊引擎資料夾），什麼都沒做" % a)
+                print(alt_text.t("plugins.apply_bad_arg", arg=a))
                 return 2
-        rc = apply(write, allow, hold=hold, moved_from=moved)
+        rc = apply(write, allow, hold=hold, moved_from=moved, codes=codes)
         if write:
             refresh_report()
         if rc == 0 and write:
@@ -1281,11 +1354,11 @@ def main(argv, again=None, apply_cmd=None):
                 try:
                     done = applycore.restore(argv[1], os.path.realpath(plugin.ENGINE))
                 except (OSError, ValueError) as e:
-                    raise applycore.Refused("還原時出錯（%s），請看備份資料夾手動處理" % e)
-            print("還原了：%s" % "、".join(done))
+                    raise applycore.Refused(alt_text.t("plugins.restore_error", error=e))
+            print(alt_text.t("plugins.restored", files=alt_text.items(done)))
             return 0
         except applycore.Refused as e:
-            print("沒還原：%s" % e)
+            print(alt_text.t("plugins.not_restored", error=e))
             return 1
     if argv[:1] == ["show"]:
         rest = [a for a in argv[1:] if a != "--json"]

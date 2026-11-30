@@ -19,6 +19,7 @@ from unittest import mock
 
 import discord
 
+from altention import text as alt_text
 from bot import activity, config, posts
 from tests import tmuxguard  # noqa: F401,E402  (no test reaches a real tmux server)
 from tests.test_posts import Bot, Chan
@@ -110,6 +111,45 @@ class Declared(unittest.TestCase):
         self.assertEqual(got, {("demo", "files"): {"title": "看檔案", "access": "owner", "opens_files": False, "file_button": "看檔案"},
                                ("demo", "quiz"): {"title": "quiz", "access": "guild", "opens_files": False, "file_button": "quiz"}},
                          "owner by default; off plugins' pages left out")
+
+    def page_words(self, lang, page, i18n=None):
+        """pages()'s title and file_button of one zh-TW plugin's page on an installation of `lang`."""
+        d = {"name": "a", "uses": {"activity.pages": 2}, "activity": {"pages": [page]}}
+        if i18n is not None:
+            d["i18n"] = i18n
+        with mock.patch.object(alt_text, "lang", lambda: lang):
+            got = REAL_PAGES([("a", "/p/a", d, "on", "")])[("a", page["id"])]
+        return got["title"], got["file_button"]
+
+    def test_a_page_says_its_words_in_the_installations_language(self):
+        """ACT-58 item 3: a page's title and file_button through the plugin's "i18n" (plugin.words())."""
+        page = {"id": "files", "title": "看檔案", "opens_files": True, "file_button": "開這個檔"}
+        i18n = {"en": {"activity.pages.files.title": "Files", "activity.pages.files.file_button": "Open this file"}}
+        self.assertEqual(self.page_words("en", page, i18n), ("Files", "Open this file"))
+        self.assertEqual(self.page_words("zh-TW", page, i18n), ("看檔案", "開這個檔"), "zh-TW: the plugin's own words")
+        self.assertEqual(self.page_words("ja", page, i18n), ("看檔案", "開這個檔"), "no ja words: its own")
+        only_title = {"en": {"activity.pages.files.title": "Files"}}
+        self.assertEqual(self.page_words("en", dict(page, file_button=None), only_title), ("Files", "Files"),
+                         "no file_button: the title, in the language")
+
+    def test_without_i18n_the_fallbacks_stay(self):
+        self.assertEqual(self.page_words("en", {"id": "files", "title": "看檔案"}), ("看檔案", "看檔案"))
+        self.assertEqual(self.page_words("en", {"id": "files", "title": " "}), ("files", "files"), "no title: the id")
+        self.assertEqual(self.page_words("en", {"id": "files"}, {"en": {"activity.pages.files.title": " "}}), ("files", "files"),
+                         "blank words in i18n are not taken")
+
+    def test_button_labels_stay_within_discords_80_in_every_language(self):
+        """Discord refuses a whole message with a button label over 80: the label keys leave room for the words
+        put in, and what is built is cut at 80 all the same."""
+        for lang in ("zh-TW", "en", "ja"):
+            with mock.patch.object(alt_text, "lang", lambda lang=lang: lang):
+                for key in ("activity.open_button", "activity.file_label"):
+                    words = alt_text.lookup(key, lang)
+                    self.assertLessEqual(len(re.sub(r"\{\w+\}", "", words)), 20, (lang, key))
+                label = activity.button("x" * 200, "0" * 32).children[0].label
+                self.assertEqual(len(label), 80, lang)
+                long_ = [("a", "files", "y" * 90, {"machine": "lap", "path": "/p"})]
+                self.assertEqual(len(activity.file_view({}, long_).children[0].label), 80, lang)
 
     def test_a_value_that_got_past_the_check_opens_for_nobody_but_the_rules(self):
         got = activity.pages(rows(a={"pages": [{"id": "x", "access": "everyone"}]}))
@@ -235,7 +275,7 @@ class Pressed(Base):
         token = self.button("rigact/files")
         activity.embedded["on"] = False
         r = self.go(press("act:" + token))
-        self.assertEqual((r.launched, r.said), (0, [(activity.NOT_SET_UP % "rigact", True)]))
+        self.assertEqual((r.launched, r.said), (0, [(activity.not_set_up("rigact"), True)]))
         self.assertEqual(self.intents("rigact"), [], "nothing written")
 
     def test_known_on_or_not_known_it_launches(self):
@@ -253,7 +293,7 @@ class Pressed(Base):
         self.assertEqual((r.launched, r.said), (0, []), "no second answer: it would be 404")
         self.assertIs(activity.embedded["on"], False)
         r = self.go(press("act:" + token))
-        self.assertEqual((r.launched, r.said), (0, [(activity.NOT_SET_UP % "rigact", True)]), "the next press says it")
+        self.assertEqual((r.launched, r.said), (0, [(activity.not_set_up("rigact"), True)]), "the next press says it")
         activity.embedded["on"] = True
         r = self.go(press("act:" + token, refuse=self.refused(40060)))
         self.assertEqual((r.said, activity.embedded["on"]), ([], True), "another refusal: logged, nothing else known")
@@ -378,7 +418,7 @@ class FromAPost(Base):
         asyncio.run(go())
         self.assertEqual(self.ch.sent, [])
         self.assertTrue([a for a in self.bot.audits if "--activity demo/none" in a])
-        self.assertTrue([t for c, t in self.bot.tmux.given if c == 2 and "沒有貼出" in t])
+        self.assertTrue([t for c, t in self.bot.tmux.given if c == 2 and "Not posted: " in t])
 
 
 class TheBot(unittest.TestCase):

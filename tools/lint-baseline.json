@@ -30,15 +30,12 @@
     {"count": 1, "file": "bin/tests/test_home_pull.py", "line": "import importlib.util", "rule": "F401"},
     {"count": 1, "file": "dcbot/bot/main.py", "line": "r = subprocess.run([\"git\", \"-C\", config.ROOT] + list(args), stdout=subprocess.PIPE,", "rule": "ALT001"},
     {"count": 1, "file": "dcbot/bot/terminal.py", "line": "import shlex", "rule": "F401"},
-    {"count": 1, "file": "dcbot/deploy_candidate.py", "line": "diff = subprocess.run([\"git\", \"diff\", \"--no-renames\", \"--binary\", a, b, \"--\"] + paths, cwd=root(), stdout=subprocess.PIPE).stdout", "rule": "ALT001"},
-    {"count": 1, "file": "dcbot/deploy_candidate.py", "line": "out = subprocess.run([\"git\", \"patch-id\", \"--stable\"], cwd=root(), input=diff, stdout=subprocess.PIPE).stdout.decode()", "rule": "ALT001"},
     {"count": 1, "file": "dcbot/deploy_candidate.py", "line": "r = subprocess.run([\"git\", \"rev-parse\", \"--show-toplevel\"], cwd=HERE, stdout=subprocess.PIPE, universal_newlines=True)", "rule": "ALT001"},
     {"count": 1, "file": "dcbot/deploy_candidate.py", "line": "r = subprocess.run([\"git\"] + list(args), cwd=cwd or root(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,", "rule": "ALT001"},
     {"count": 1, "file": "dcbot/supervisor.py", "line": "subprocess.run([\"pkill\", \"-KILL\", \"-s\", str(child.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)", "rule": "ALT001"},
     {"count": 1, "file": "dcbot/tests/test_activity.py", "line": "import re", "rule": "F401"},
     {"count": 1, "file": "dcbot/tests/test_agent_kinds.py", "line": "from bot import agents, ask, config, tmux_bridge", "rule": "F401"},
     {"count": 1, "file": "dcbot/tests/test_agent_kinds.py", "line": "import json", "rule": "F401"},
-    {"count": 1, "file": "dcbot/tests/test_archive_put.py", "line": "from bot import archive, config, kinds, layout, routes, tmuxio", "rule": "F401"},
     {"count": 1, "false": "closure used within the same iteration (#code-review 10-24)", "file": "dcbot/tests/test_basic.py", "line": "said.append(text)", "rule": "B023"},
     {"count": 1, "file": "dcbot/tests/test_channel_gone.py", "line": "gate = asyncio.Event if False else None", "rule": "F841"},
     {"count": 1, "file": "dcbot/tests/test_dcctl_position.py", "line": "from bot import config", "rule": "F401"},
@@ -108,7 +105,6 @@
     {"count": 1, "file": "planner/remind.py", "line": "r = subprocess.run([os.path.join(HOME_REPO, \"bin\", \"altention\"), \"dc\", \"post\", channel, it[\"do\"][\"message\"]])", "rule": "ALT001"},
     {"count": 1, "file": "tools/privacy-scan", "line": "r = subprocess.run([\"git\", \"-C\", repo, \"cat-file\", \"--batch\"], input=\"\\n\".join(shas).encode() + b\"\\n\",", "rule": "ALT001"},
     {"count": 1, "file": "tools/privacy-scan", "line": "r = subprocess.run([\"git\", \"-C\", repo] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)", "rule": "ALT001"},
-    {"count": 1, "file": "usage/collect.py", "line": "return subprocess.run([os.path.join(HOME_REPO, \"bin\", \"altention\"), \"dc\", \"post\", CHANNEL, \"--board\", board] + ([\"--file\", file] if file else [])", "rule": "ALT001"},
     {"count": 1, "file": "usage/collect.py", "line": "import re", "rule": "F401"}
   ]
 }

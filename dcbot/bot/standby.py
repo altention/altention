@@ -23,18 +23,22 @@ from . import where
 
 SYNCED = ("channels.json", "seen.json", "calls-system.json", "waiting-on-owner.json",
           "ownerless-sessions.json", "archive-left-said.json", "botmove-said", "cc_health.json",
-          "ledger.json", "permissions.json")  # (ledger.json: who posted each message of the bot's, and what kind: C-172a P1a;
-# permissions.json: what it last saw of its own permissions, the #update card shown once: C-191)
+          "ledger.json", "permissions.json", "categories.json", "language-told")  # (ledger.json: who posted each message of the bot's, and
+# what kind: C-172a P1a; permissions.json: what it last saw of its own permissions, the #update card shown once: C-191;
+# categories.json: the ids of the system category and the archive shelves, v0.8.0 C-117 4c; language-told: the
+# language the Claudes were last told, 4d: a standby's old copy would tell them again, none would miss a change)
 # (not routes.json: each machine's own, read by its own hook; taken in, the primary's copy took the place of this
 # machine's and an attached pane here went silent after a takeover: drill item 12 on the mac, 11-10. The routes of the
 # old bot's panes are bound again where they are: Bot.rebind_far())
-SYNCED_DIRS = ("sources",)  # (and the questions waiting for the owner: bundle()'s `extra`, from ask.bundled(); taken
-# in by the bot through ask.take_from(), never by take_in(): every write of theirs goes through ask.save())
+SYNCED_DIRS = ("sources", "update-cards")  # (and the questions waiting for the owner: bundle()'s `extra`, from
+# ask.bundled(); taken in by the bot through ask.take_from(), never by take_in(): every write of theirs goes through
+# ask.save()) (update-cards: the #update cards, bot/update_cards.py: without them a takeover posted a card changed
+# afterwards as a new one, the old one left; C-202)
 PUSH_SECS = 5 * 60  # a change to what matters to a takeover: pushed, but not more often than this (manager 11-08:
 # channels.json is megabytes, and busy and the like change every turn)
 FULL_SECS = 6 * 3600  # everything, changed or not: nothing missed for long
 CHANGED_SECS = 30  # how often push_rounds() looks
-MATTERS = ("session_id", "home", "pane", "tmux", "permission", "model", "cwd", "files", "mode", "kind", "took_from",
+MATTERS = ("session_id", "home", "pane", "tmux", "permission", "model", "model_next", "cwd", "files", "mode", "kind", "took_from",
            "archived", "paused", "talk_held")  # the fields of a channel a takeover acts on (manager 11-08); not busy, turns, history…
 # (C-184: "paused", so the machine that is the bot when its time comes resumes it, posts kept included)
 PROTOCOL = 2  # the lease and takeover protocol: lease.py's messages, dcremote's fencing, this module's bundle. Raised by
@@ -246,6 +250,21 @@ def what_matters(channels, asks=()):
     ids)."""
     rows = {cid: {k: st.get(k) for k in MATTERS if k in st} for cid, st in (channels or {}).items() if isinstance(st, dict)}
     return hash(json.dumps([rows, sorted(asks)], sort_keys=True, default=str))
+
+
+def what_folders(state):
+    """A hash of the files in the SYNCED_DIRS of `state` (names, sizes, times): a card or a source written counts as
+    a change to push (C-202), not only every FULL_SECS."""
+    rows = []
+    for name in SYNCED_DIRS:
+        for dirpath, _, files in os.walk(os.path.join(state, name)):
+            for f in files:
+                try:
+                    st = os.stat(os.path.join(dirpath, f))
+                except OSError:
+                    continue
+                rows.append((os.path.relpath(os.path.join(dirpath, f), state), st.st_size, st.st_mtime_ns))
+    return hash(json.dumps(sorted(rows)))
 
 
 PLACED = ("session_id", "pane", "home", "tmux")  # where a channel's conversation is: a change pushed at once

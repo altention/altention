@@ -1,0 +1,10 @@
+{
+ "rewrite.timed_out": "did not finish in {timeout:d} seconds",
+ "rewrite.exit_code_said": "exit code {returncode:d}: {said}",
+ "rewrite.exit_code": "exit code {returncode:d}",
+ "rewrite.not_json": "the output is not JSON",
+ "rewrite.not_a_list": "the output is not a list of messages",
+ "rewrite.bad_message": "a message is not in the right format",
+ "rewrite.image_elsewhere": "an image is not where the bot said to put it: {path}",
+ "rewrite.empty": "there is no content"
+}

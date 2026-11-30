@@ -18,7 +18,7 @@ system() with a `kind` and the episode it belongs to; the channels it stops are 
 The episode is kept in state/calls-system.json; over() says it is over there, mentioning nobody, and a later episode of
 the same kind mentions again. The channels show their own state as before, without a mention.
 
-What Claude itself says needs the owner (the first line of a final reply starts with messages.DISCUSS_MARK, which the
+What Claude itself says needs the owner (the first line of a final reply starts with messages.discuss_mark(), which the
 system note asks for) is mentioned too: discussed(). The owner's next message in that channel closes it, and so
 does a later final reply without the marker (that matter is over; manager 11-20). Until then, and for a day at most,
 a next reply with the marker mentions nobody again: the open line takes the new gist (discuss(); v0.6.1, manager
@@ -62,15 +62,18 @@ def allowed():
                                    users=[discord.Object(config.OWNER_ID)] if config.OWNER_ID else False)
 
 
+WIDE_COLON = "\uff1a"  # i18n: keep (a full-width colon, no word: a marker is known with either colon)
+
+
 def discussed(final):
     """The gist of a final reply that says it needs the owner, or None: its first line starts with the marker, or the
     first line of its last paragraph does (Claude put it at the end: #rulesets 11-08 went without a mention; manager).
     The marker anywhere else (quoted in the text) says nothing."""
     text = (final or "").strip()
-    mark = messages.DISCUSS_MARK
+    marks = messages.discuss_marks()
     paragraphs = [p for p in text.split("\n\n") if p.strip()]
     for line in (text.split("\n", 1)[0].strip(), paragraphs[-1].strip().split("\n", 1)[0].strip() if paragraphs else ""):
-        for m in (mark, mark.replace("：", ":")):
+        for m in [v for mark in marks for v in (mark, mark.replace(WIDE_COLON, ":"), mark.replace(":", WIDE_COLON))]:
             if line.startswith(m):
                 gist = line[len(m):].strip()
                 if gist:
@@ -199,7 +202,7 @@ def _system_save(data):
 
 
 def channels_text(ids):
-    return messages.call("channels", channels="、".join("<#%s>" % i for i in ids))
+    return messages.call("channels", channels=messages.items("<#%s>" % i for i in ids))
 
 
 async def system(where, kind, episode, head, more=(), channel=None):

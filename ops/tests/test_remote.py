@@ -797,6 +797,22 @@ class Clone(Base):
         self.assertTrue(out.getvalue().startswith("⚠ "), out.getvalue())
         self.assertFalse(os.path.exists(dest))
 
+class OldNames(unittest.TestCase):
+    """#code-review on 3i (nit 1): remote.LABELS is read by ops/install.py and ops/setup.py when they run; its
+    module __getattr__ must keep answering, in every language."""
+
+    def test_labels_in_every_language(self):
+        from unittest import mock
+        from altention import text
+        for lang in text.LANGUAGES:
+            with mock.patch.object(text, "lang", return_value=lang):
+                labels = remote.LABELS
+            self.assertIsInstance(labels, dict, lang)
+            self.assertEqual(list(labels), list(remote.NAMES), lang)
+            self.assertTrue(all(isinstance(v, str) and v and not v.startswith("remote.") for v in labels.values()), (lang, labels))
+        with self.assertRaises(AttributeError):
+            getattr(remote, "NO_SUCH_NAME")  # noqa: B009
+
 
 if __name__ == "__main__":
     unittest.main()

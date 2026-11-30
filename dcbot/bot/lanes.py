@@ -21,6 +21,7 @@ import asyncio
 import collections
 import time
 import traceback
+from altention import text as alt_text
 
 LANE_SECS = 30   # the longest one Discord request of a lane is waited for
 LANE_HOLD = 60   # a timed-out new message still under way holds its channel's turn end this long from its start
@@ -92,11 +93,11 @@ class Lane(object):
             except asyncio.TimeoutError:
                 pass
             if new:
-                print("[lane] #%s：%s %d 秒沒有回應，不重送（之後送到也照常留著）" % (self.cid, what, LANE_SECS), flush=True)
+                print(alt_text.t("lanes.timeout_new", cid=self.cid, what=what, lane_secs=int(LANE_SECS)), flush=True)
                 self.late.append((task, time.monotonic()))
                 task.add_done_callback(lambda t: late_done(t, on_late))
                 raise TimedOut()
-            print("[lane] #%s：%s %d 秒沒有回應（第 %d 次）" % (self.cid, what, LANE_SECS, attempt), flush=True)
+            print(alt_text.t("lanes.timeout", cid=self.cid, what=what, lane_secs=int(LANE_SECS), attempt=attempt), flush=True)
         raise TimedOut()
 
 

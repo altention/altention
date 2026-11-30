@@ -227,6 +227,19 @@ class TakenOrNot(unittest.TestCase):
         self.assertEqual(asyncio.run(self.left_behind(standing)), ch)
         self.assertEqual(asked, ["100"], "asked with the old pane's own process")
 
+    def test_a_topic_written_in_another_language_is_the_same_pane(self):
+        """A channel whose topic was written while the installation spoke another language (the conversation not
+        known again) is still this pane's: every language's topic counts (routes.topics)."""
+        en = [t for t in routes.topics("lap", NEW) if t != routes.topic("lap", NEW)]
+        self.assertTrue(en, "another language's topic")
+        ch = self.channel(topic=en[0], session_id="sid-other", pane={"host": "lap", "socket": "/s", "id": "%1", "pid": "100"})
+
+        async def standing(t):
+            return "gone"
+        self.assertEqual(asyncio.run(self.left_behind(standing)), ch)
+        ch.topic = "something else"
+        self.assertIsNone(asyncio.run(self.left_behind(standing)), "a topic of no language: not this pane's")
+
     def left_behind(self, standing):
         async def dcremote(host, *args, **kw):
             return 0, json.dumps({"session_id": "sid-x"})

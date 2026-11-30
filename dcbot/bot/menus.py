@@ -15,13 +15,15 @@ import traceback
 
 import discord
 
+from altention import text as alt_text
 from altention.connectors.claude_code import panels, screen
 
 from . import awaiting, blocked, config, deliver, masking, messages, tmuxio
 from .util import target
 
 PREFIX = "key"
-MOVES = {"previous": "上一個", "next": "下一個"}  # the connector names a list's moves; the words are the bot's
+MOVES = {"previous": "menus.move_previous", "next": "menus.move_next"}  # the connector names a list's moves; the words
+# are the bot's (keys of the table of words, looked up when a panel is read)
 
 
 DIALOG_TOP = re.compile(r"^\s*(─{20,}|▔{20,})")  # the full-width rule a dialog is drawn under (a permission's, /model's; the last cell may be drawn otherwise)
@@ -58,7 +60,7 @@ def panel_of(view, has_box):
     content = panels.parse_panel(view, has_box)
     for action in (content or {}).get("actions", []):
         if action.get("move") in MOVES:
-            action["label"] = "%s %s" % (action["label"], MOVES[action["move"]])
+            action["label"] = "%s %s" % (action["label"], alt_text.t(MOVES[action["move"]]))
     return content
 def cut(text, n):
     """What a menu shows of a line read off the screen (a title, a button's label, what was typed): keys masked
@@ -74,9 +76,9 @@ def body(title, excerpt, note="", deadline=None):
     masked before it is cut (the last 1500 characters), with the small line saying so. `deadline`: when Claude
     Code denies the dialog by itself (epoch seconds), said under the screen; Discord counts the time down by
     itself."""
-    due = "\n⏳ 沒有回覆的話，Claude Code 會在 <t:%d:R> 自動拒絕（它當作沒人在顧）" % deadline if deadline else ""
+    due = alt_text.t("menus.auto_deny", deadline=deadline) if deadline else ""
     shown, said = masking.screen(excerpt.replace("```", "'''"))
-    return ("🔔 **%s**\n```\n%s\n```%s%s%s" % (masking.mask(title)[0], shown[-1500:] or "（畫面是空的）", due, said, note))[:1990]
+    return ("🔔 **%s**\n```\n%s\n```%s%s%s" % (masking.mask(title)[0], shown[-1500:] or alt_text.t("menus.empty_screen"), due, said, note))[:1990]
 
 
 def deadline_of(view):
@@ -88,9 +90,9 @@ def deadline_of(view):
 class TypeModal(discord.ui.Modal):
     """"輸入文字…": text typed into the terminal, then Enter."""
     def __init__(self, menus, token):
-        super().__init__(title="打字送進終端機", timeout=1800)
+        super().__init__(title=alt_text.t("menus.type_title"), timeout=1800)
         self.menus, self.token = menus, token
-        self.text = discord.ui.TextInput(label="要輸入的內容", style=discord.TextStyle.paragraph, max_length=1500)
+        self.text = discord.ui.TextInput(label=alt_text.t("menus.type_label"), style=discord.TextStyle.paragraph, max_length=1500)
         self.add_item(self.text)
 
     async def on_submit(self, interaction):
@@ -122,7 +124,7 @@ class Menus(object):
         for n, label in options[:9]:
             v.add_item(discord.ui.Button(label=cut("%d. %s" % (n, label), 80), custom_id="%s:%s:%d" % (PREFIX, token, n),
                                          style=discord.ButtonStyle.primary if n == 1 else discord.ButtonStyle.secondary))
-        for what, label in (("text", "輸入文字…"), ("enter", "Enter"), ("esc", "Esc")):
+        for what, label in (("text", alt_text.t("menus.type_button")), ("enter", "Enter"), ("esc", "Esc")):
             v.add_item(discord.ui.Button(label=label, custom_id="%s:%s:%s" % (PREFIX, token, what),
                                          style=discord.ButtonStyle.secondary))
         return v
@@ -144,7 +146,7 @@ class Menus(object):
             return False
         await self.resolve(ch)
         token = "%d" % (time.time() * 1000)
-        note = "" if content["actions"] else "\n-# 看不出這個面板接受哪些按鍵：用 `/key` 送按鍵，或直接發下一則訊息（會自動關掉）"
+        note = "" if content["actions"] else alt_text.t("menus.panel_no_keys")
         v = self.panel_view(token, content["actions"]) if content["actions"] else None
         try:
             msg = await send(body(title, content["text"], note), view=v)
@@ -160,7 +162,7 @@ class Menus(object):
     async def post(self, ch, st, ev):
         """A Notification: Claude Code wants the owner. Show the dialog with buttons."""
         t = target(st)
-        title = cut(ev.get("message") or "Claude 需要你注意", 200)
+        title = cut(ev.get("message") or alt_text.t("menus.needs_you"), 200)
         if not t or not await tmuxio.alive(t):
             far = self.bridge.unanswered(ch)  # its machine did not answer: the dialog is there, only it cannot be read
             return await self.bridge.say(ch, "🔔 %s%s" % (title, messages.far("menu", said=far) if far else ""))
@@ -172,7 +174,7 @@ class Menus(object):
         try:
             v = self.view(token, options)
             due = deadline_of(view)
-            msg = await deliver.deliver(ch, body(title, excerpt, "" if options else "\n-# 看不出選項：用下面的按鍵，或 `/key` 送其他按鍵", due),
+            msg = await deliver.deliver(ch, body(title, excerpt, "" if options else alt_text.t("menus.no_options"), due),
                                         view=v, intent="card", key="menu:%s" % token)
             v.stop()
         except Exception:
@@ -307,7 +309,7 @@ class Menus(object):
         if len(parts) != 3 or parts[0] != PREFIX:
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("menus.owner_only"), ephemeral=True)
             return True
         token, what = parts[1], parts[2]
         if token not in self.open:
@@ -361,19 +363,20 @@ class Menus(object):
             await tmuxio.type_text(t, text)
             await asyncio.sleep(0.3)
             await tmuxio.keys(t, "Enter")
-            did = "輸入：%s" % cut(text, 200)
+            did = alt_text.t("menus.typed", text=cut(text, 200))
         elif what == "esc":  # only onto a panel still open: on an empty input box two of them open Rewind
-            did = "按了 Esc" if await tmuxio.escape(t, screen.panel_shown) else "面板已經關了，沒有送 Esc"
+            did = alt_text.t("menus.pressed_esc") if await tmuxio.escape(t, screen.panel_shown) else alt_text.t("menus.panel_closed")
         elif what.startswith("k") and "actions" in m:  # a panel's own key
             return await self.act_panel(interaction, token, m, t, what[1:])
         else:
             await tmuxio.keys(t, {"enter": "Enter"}.get(what, what))
-            did = {"enter": "按了 Enter"}.get(what, ("選了 %s" if what.isdigit() else "按了 %s") % what)  # (a named key: C-189)
+            did = alt_text.t("menus.picked", option=what) if what.isdigit() else \
+                alt_text.t("menus.pressed", name={"enter": "Enter"}.get(what, what))  # (a named key: C-189)
         by = getattr(interaction, "by", None)  # a Claude pressed it (C-176: agentanswer.Press), not the owner's button
         note = getattr(interaction, "note", None)
         if note is not None:
             note(did)
-        shown_did = did + ("（由 %s 回答）" % by if by else "")
+        shown_did = did + (alt_text.t("menus.answered_by", by=by) if by else "")
         await asyncio.sleep(1.2)
         view = await tmuxio.raw_screen(t)
         excerpt, options = panels.parse_menu(view)
@@ -394,10 +397,8 @@ class Menus(object):
         except Exception:
             traceback.print_exc()
         if by:
-            return await self.bridge.host.audit("#%s：%s在選單%s（為什麼：%s）" % (
-                getattr(interaction.channel, "name", "DM"), by + getattr(interaction, "vouch", "") + " ", did,
-                getattr(interaction, "why", "")))
-        await self.bridge.host.audit("#%s 選單：%s" % (getattr(interaction.channel, "name", "DM"), did))
+            return await self.bridge.host.audit(alt_text.t("menus.audit_by", channel=getattr(interaction.channel, "name", "DM"), by=by + getattr(interaction, "vouch", "") + " ", did=did, why=getattr(interaction, "why", "")))
+        await self.bridge.host.audit(alt_text.t("menus.audit_menu", channel=getattr(interaction.channel, "name", "DM"), did=did))
 
     async def changed(self, interaction, token, m, view, excerpt, options):
         """The dialog on screen is not the one the buttons were made for: nothing was pressed. The message shows what
@@ -406,9 +407,9 @@ class Menus(object):
         if note_of is not None:  # (a Claude's press, C-176: it is told so)
             note_of(changed=True)
         msg = interaction.channel.get_partial_message(m["msg"])
-        note = "\n⚠️ 選單已經變了，沒有送出。上面是現在的畫面%s。" % ("，按鈕已換成它的選項" if options else "")
+        note = alt_text.t("menus.changed", buttons=alt_text.t("menus.changed_buttons") if options else "")
         if not options and m.get("deadline") and time.time() >= m["deadline"] - 2:  # its own deadline passed
-            note = "\n⚠️ 對話框已經不在了，沒有送出：期限到了，Claude Code 已經自動拒絕（上面是現在的畫面）。"
+            note = alt_text.t("menus.expired")
         try:
             if options:
                 v = self.view(token, options)
@@ -424,7 +425,7 @@ class Menus(object):
                                       intent="card", key="menu:%s" % token, edit=msg)
         except Exception:
             traceback.print_exc()
-        await self.bridge.host.audit("#%s 選單：畫面已經變了，按鈕沒有送出" % getattr(interaction.channel, "name", "DM"))
+        await self.bridge.host.audit(alt_text.t("menus.audit_changed", channel=getattr(interaction.channel, "name", "DM")))
 
     async def act_panel(self, interaction, token, m, t, key):
         """One of a panel's hint-line keys was pressed. Sent only if the screen, read again now, still shows a panel
@@ -438,12 +439,12 @@ class Menus(object):
             now = panel_of(view, screen.has_prompt(view))
             action = next((a for a in (now or {}).get("actions", []) if a["keys"] == [key]), None)
             if action is None:
-                did = "面板已經變了，沒有送出"
+                did = alt_text.t("menus.panel_changed")
             elif key == "Escape":
-                did = ("按了「%s」" % cut(action["label"], 80)) if await tmuxio.escape(t, screen.panel_shown) else "面板已經關了，沒有送 Esc"
+                did = (alt_text.t("menus.pressed_label", label=cut(action["label"], 80))) if await tmuxio.escape(t, screen.panel_shown) else alt_text.t("menus.panel_closed")
             else:
                 await tmuxio.keys(t, key)
-                did = "按了「%s」" % cut(action["label"], 80)
+                did = alt_text.t("menus.pressed_label", label=cut(action["label"], 80))
             if action is not None:
                 await asyncio.sleep(1.2)
                 view = await tmuxio.raw_screen(t)
@@ -463,4 +464,4 @@ class Menus(object):
                                           intent="card", key="menu:%s" % token, edit=msg)
             except Exception:
                 traceback.print_exc()
-        await self.bridge.host.audit("#%s 面板：%s" % (getattr(interaction.channel, "name", "DM"), did))
+        await self.bridge.host.audit(alt_text.t("menus.audit_panel", channel=getattr(interaction.channel, "name", "DM"), did=did))

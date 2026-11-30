@@ -1,0 +1,16 @@
+{
+ "rules.no_everyone": "{tool}：送信していません：@everyoneや@hereは使えません",
+ "rules.mention_shape": "{tool}：送信していません：--mentionに書けるのはowner、user:ID、role:IDだけです",
+ "rules.owner_only": "{tool}：送信していません：このインストールで@できるのはユーザー本人だけです（--mention owner）。ほかの人やロールを@するには、インスタンスのdcbot.json_mentionsを\"any\"にしてください",
+ "rules.everyone_in_words": "{tool}：{result}：内容に@everyoneか@hereがあります（通知はされませんが、全員を呼んでいるように見えます）。消してください",
+ "rules.custom_id_prefix": "{tool}：送信していません：ボタンとメニューのcustom_idはuser:で始めてください（{ids}が違います。リンクボタンには不要です）",
+ "rules.not_in_ledger": "{tool}：変更していません：ボットの記録（ledger）にこのメッセージがありません。変更できるのはdcctl send／send-jsonで送ったメッセージだけです",
+ "rules.is_card": "{tool}：変更していません：これはボットのカード（質問、計画、権限メニュー、更新または設定）で、ボタンと内容はボットが管理しています",
+ "rules.is_board": "{tool}：変更していません：これはボードです。ボードは--boardで更新してください",
+ "rules.not_tool_post": "{tool}：変更していません：これはツールで送ったメッセージではありません（ボットかClaudeの返信、通知、状態です）",
+ "rules.relay_card": "{tool}：変更していません：これは「📨」の転送カードで、変更すると送り元がわからなくなります。新しく投稿し直してください",
+ "rules.not_yours": "{tool}：変更していません：このメッセージは{sender}が送ったものです。変更できるのは自分が送ったものだけです",
+ "rules.not_changed": "変更していません",
+ "rules.not_sent": "送信していません",
+ "rules.the_bot": "ボット"
+}

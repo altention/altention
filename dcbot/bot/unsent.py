@@ -22,11 +22,12 @@ import discord
 from altention.connectors.claude_code import screen
 
 from . import config, deliver, messages, tmuxio
+from altention import text as alt_text
 from .util import target
 
 KEEP = 20             # notices with a button kept in a channel (the oldest go)
 KEEP_SECS = 24 * 3600
-AGAIN = re.compile(r"再(?:把兩則)?重?發(?:一次|這一則)?(?:就好)?")  # how the not-sent words end: "send it again yourself"
+AGAIN = re.compile(r"再(?:把兩則)?重?發(?:一次|這一則)?(?:就好)?")  # i18n: keep (how dcbot.json's zh-TW not-sent words end, written by messages.py: "send it again yourself"; other languages get worded()'s line of its own)
 
 
 def worded(words, code, auto):
@@ -34,25 +35,32 @@ def worded(words, code, auto):
     becomes 「…處理好之後按下面的「再送一次」」, or for a post handed again by itself 「對話框關掉後會自己補送」;
     words that have none get it as a line of their own."""
     if auto:
-        said = "對話框關掉後會自己補送" if code == "claude_code.dialog" else "終端機回到一般的輸入框後會自己補送"
+        said = alt_text.t("unsent.auto_dialog") if code == "claude_code.dialog" else alt_text.t("unsent.auto_box")
     else:
-        said = "按下面的「再送一次」"
+        said = alt_text.t("unsent.press_resend")
     found = list(AGAIN.finditer(words))
-    if not found:
-        return "%s\n-# %s" % (words, said if auto else "處理好之後" + said)
+    if not found:  # (words in another language never have the zh-TW ending: the line of its own)
+        return "%s\n-# %s" % (words, said if auto else alt_text.t("unsent.when_done", said=said))
     m = found[-1]
     before = words[:m.start()]
-    if before.endswith("後"):  # "回到對話後" / "連得上之後": what it waits for is said already
-        said = "會自己補送" if auto else said
+    if before.endswith("後"):  # i18n: keep (dcbot.json's zh-TW not-sent words: "回到對話後" / "連得上之後" say what it waits for)
+        said = alt_text.t("unsent.auto_short") if auto else said
     elif not auto:
-        said = "處理好之後" + said
+        said = alt_text.t("unsent.when_done", said=said)
     return before + said + words[m.end():]
 
 
 
+def handed_why(code):
+    """What changed so that a held post went in, by the code it was held for (manager 11-21: not always "the dialog
+    closed"); a code without words of its own (one not known, or none kept): the general one."""
+    key = "handed_why.%s" % code if code else None
+    return messages.note(key if key in messages.NOTES else "handed_why.other")
+
+
 def view(cid, token):
     v = discord.ui.View(timeout=None)
-    v.add_item(discord.ui.Button(label="再送一次", style=discord.ButtonStyle.primary, custom_id="resend:%d:%s" % (cid, token)))
+    v.add_item(discord.ui.Button(label=alt_text.t("unsent.resend"), style=discord.ButtonStyle.primary, custom_id="resend:%d:%s" % (cid, token)))
     return v
 
 
@@ -83,6 +91,8 @@ class Unsent(object):
             traceback.print_exc()
             msg = None
         entry = {"text": text, "at": time.time(), "msg": msg.id if msg is not None else None, "auto": auto}
+        if code:
+            entry["code"] = code  # why it was held: what the "handed" words say once it goes (manager 11-21)
         sender = getattr(message, "sender", None)
         if sender is not None:
             entry["from"] = sender
@@ -114,7 +124,7 @@ class Unsent(object):
         if not cid.startswith("resend:"):
             return False
         if interaction.user.id != config.OWNER_ID:
-            await interaction.response.send_message("只有擁有者能用。", ephemeral=True)
+            await interaction.response.send_message(alt_text.t("unsent.owner_only"), ephemeral=True)
             return True
         _, _, token = cid.split(":", 2)
         ch = interaction.channel
@@ -139,6 +149,9 @@ class Unsent(object):
             self.keep(st, token, entry)
             raise
         done = getattr(r, "code", None) is None
+        if done and entry.get("auto") and entry.get("from"):  # its sender was told it was held: told it went
+            await self.bridge.inform_sender(entry["from"], messages.note("post.handed", to=ch.name,
+                                                                         why=messages.note("handed_why.pressed")))
         try:
             await deliver.deliver(ch, content=(interaction.message.content or "") + "\n" + messages.note("resend.done" if done else "resend.still"),
                                   intent="status", key="resend:%s" % token, edit=interaction.message)
@@ -156,8 +169,10 @@ class Unsent(object):
         """The posts waiting, oldest first, once the screen shows the plain input box; the first held up again stops
         the round (the rest stay behind it). Any that ran out of time is given up and said where it came from."""
         self.going.add(ch.id)
+        cause = None  # why the round was held: the first held one's code (one parked behind it has none of its own)
         try:
             for token, entry in self.waiting_posts(st):
+                cause = cause or entry.get("code")
                 if time.time() - (entry.get("at") or 0) > KEEP_SECS:
                     self.kept(st).pop(token, None)
                     self.bridge.host.save()
@@ -190,15 +205,18 @@ class Unsent(object):
                 if getattr(r, "code", None) is not None:  # held up after all: back in its place, the round ends
                     self.keep(st, token, entry)
                     return
+                why = handed_why(entry.get("code") or cause)
                 if entry.get("failed"):  # its sender was told it broke on the way: told it went after all
                     await self.say_from(ch, entry, messages.note("resend.recovered", to=ch.name,
                                                                  text=(entry.get("text") or "")[:300]))
+                elif entry.get("from"):  # its sender was told it was held (tmux_bridge.tell_sender): told it went
+                    await self.bridge.inform_sender(entry["from"], messages.note("post.handed", to=ch.name, why=why))
                 if entry.get("msg"):
                     try:
                         msg = ch.get_partial_message(entry["msg"])
                         await deliver.deliver(ch, view=None, intent="status", key="resend:%s" % token, edit=msg)
-                        await deliver.deliver(ch, messages.note("resend.handed"), silent=True, reference=msg, mention_author=False,
-                                              intent="status")
+                        await deliver.deliver(ch, messages.note("resend.handed_because", why=why), silent=True, reference=msg,
+                                              mention_author=False, intent="status")
                     except Exception:
                         traceback.print_exc()
         finally:

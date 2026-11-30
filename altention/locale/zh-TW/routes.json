@@ -1,0 +1,10 @@
+{
+ "routes.whole_project": "📁 整個專案 {name}（{n:d} 個）",
+ "routes.pane_button": "{window}（{folder}）",
+ "routes.none": "這台機器的 tmux 裡沒有正在跑的 Claude Code。\n先在 tmux 裡開一個（例如 `tmux new -s 名稱`，再執行 `claude`），它就會出現在這裡。",
+ "routes.attached_to": "　→ 已接到 <#{to}>",
+ "routes.row": "`{i:d}` tmux `{window}` · `{folder}` · 專案 {project}{attached}",
+ "routes.listing": "**tmux 裡的 Claude Code**（別台機器的會標出機器名稱）\n{rows}\n點下面的按鈕接上：機器人會在該專案的分類下開好頻道。按鈕 15 分鐘後失效。\n-# 也可以打字：`!attach <編號>`、`!attach project:<專案名>`、`!attach all`",
+ "routes.topic_head": "{host} 上的 Claude Code：tmux ",
+ "routes.topic_tail": "，{cwd}"
+}

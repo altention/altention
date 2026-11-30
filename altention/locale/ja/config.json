@@ -1,0 +1,6 @@
+{
+ "config.pointer_unreadable": "{pointer} が読めません：{error}",
+ "config.no_instance": "設定フォルダがありません：{path}（{named_by} で指定）",
+ "config.broken": "{path} はありますが読めません（JSON オブジェクトではありません）；ほかの設定に切り替えることはしません",
+ "config.newer_format": "altention: {path} の形式は {format} で、このエンジンが知っている {known} より新しいです；そのまま読み、新しい項目は無視します"
+}

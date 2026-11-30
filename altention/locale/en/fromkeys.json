@@ -1,0 +1,3 @@
+{
+ "fromkeys.turned": "[ledger] Senders changed to fixed keys: {turned:d} turned, {left:d} left as they were (channels with the same name, names not found and tmux pane numbers are not turned; those left cannot be changed with dcctl edit any more)"
+}

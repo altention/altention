@@ -12,7 +12,7 @@ from unittest import mock
 
 import bot  # noqa: F401  (first: it puts the engine's folder on the path; the connectors lie beside dcbot/)
 from altention.connectors.claude_code import btw, screen
-from bot import cc_btw, tmux_bridge
+from bot import cc_btw, tmux_bridge, toclaude
 from tests.test_turn_end import Ch, Host
 from tests import fakepane
 
@@ -91,7 +91,7 @@ class BtwGuard(unittest.TestCase):
     def test_a_fresh_thread_counts_its_preamble_in_the_length_it_reports(self):
         self.bridge.rt(self.ch).btw_from = 999  # the last /btw came from another thread
         said = self.run_ask("問" * 540, [box("❯ ")])
-        self.assertIn("一共 %d 字" % (540 + len("（這是新的旁支問題，和先前其他 /btw 的問答無關）")), said)
+        self.assertIn("一共 %d 字" % len(toclaude.BTW_FRESH % ("問" * 540)), said)
 
     def test_clearing_stops_when_presses_change_nothing(self):
         said = self.run_ask("q", [box("❯ [Pasted text #1]"), box("❯ 灰色的建議文字")])

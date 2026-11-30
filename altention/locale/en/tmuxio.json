@@ -1,0 +1,10 @@
+{
+ "tmuxio.no_window_id": "{command} exit code {code}, no new window id given",
+ "tmuxio.said_sep": "; ",
+ "tmuxio.pane": "pane {pane_id}",
+ "tmuxio.pane_not_found": "pane not found yet",
+ "tmuxio.label_host_socket": "tmux {flag} {socket} on {host} ({pane})",
+ "tmuxio.label_host_bot": "the bot's tmux on {host} ({pane})",
+ "tmuxio.label_socket": "tmux {flag} {socket} ({pane})",
+ "tmuxio.label_bot": "the bot's tmux ({pane})"
+}

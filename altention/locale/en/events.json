@@ -1,0 +1,10 @@
+{
+ "events.failure_other": "API error ({error})",
+ "events.failure_rate_limit": "Usage limit reached",
+ "events.failure_authentication_failed": "Sign-in expired",
+ "events.failure_billing_error": "Billing problem",
+ "events.failure_invalid_request": "Request refused",
+ "events.failure_server_error": "API server error",
+ "events.failure_max_output_tokens": "Reply over the length limit",
+ "events.failure_unknown": "API error"
+}

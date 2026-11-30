@@ -89,7 +89,7 @@ class Attachments(unittest.TestCase):
         msg = FakeMessage(FakeAttachment("fb7cca6d412d21b1.HEIC", b"HEIC", title="神秘綠色粉末"))
         line = asyncio.run(attachments.save(msg))[0]
         path = os.path.join(self.tmp.name, "7", "99-%d-神秘綠色粉末.HEIC" % msg.attachments[0].id)
-        self.assertIn("[附件] 神秘綠色粉末.HEIC 已存到 %s" % path, line)
+        self.assertIn("[Attachment] 神秘綠色粉末.HEIC saved to %s" % path, line)
         with open(path, "rb") as f:
             self.assertEqual(f.read(), b"HEIC")
 
@@ -169,18 +169,18 @@ class ToAnotherMachine(unittest.TestCase):
         self.answer(0, "/far/7/99-1-神秘綠色粉末.HEIC\n")
         line = asyncio.run(attachments.save(msg, "far"))[0]
         self.assertEqual([args[4] for _, args, _, _ in self.sent], ["神秘綠色粉末.HEIC"])
-        self.assertIn("[附件] 神秘綠色粉末.HEIC 已存到 /far/7/99-1-神秘綠色粉末.HEIC", line)
+        self.assertIn("[Attachment] 神秘綠色粉末.HEIC saved to /far/7/99-1-神秘綠色粉末.HEIC", line)
         self.sent = []
         self.answer(2, "", "dcremote attach：沒有存（檔名不安全）", (0, "/far/7/99-1-fb7cca6d412d21b1.HEIC\n", None))
         line = asyncio.run(attachments.save(msg, "far"))[0]
         self.assertEqual([args[4] for _, args, _, _ in self.sent], ["神秘綠色粉末.HEIC", "fb7cca6d412d21b1.HEIC"])
-        self.assertIn("[附件] 神秘綠色粉末.HEIC 已存到 /far/7/99-1-fb7cca6d412d21b1.HEIC", line)
+        self.assertIn("[Attachment] 神秘綠色粉末.HEIC saved to /far/7/99-1-fb7cca6d412d21b1.HEIC", line)
         for code in (255, 1):  # not known to have been refused: never sent again
             self.sent = []
             self.answer(code, "", "far 經 far-lab：逾時")
             line = asyncio.run(attachments.save(msg, "far"))[0]
             self.assertEqual(len(self.sent), 1, code)
-            self.assertIn("沒有送到 far", line)
+            self.assertIn("was not sent to far", line)
 
     def test_sent_there_and_its_path_given(self):
         self.answer(0, "/far/state/attachments/7/99-1-a_b.png\n")
@@ -189,7 +189,7 @@ class ToAnotherMachine(unittest.TestCase):
         host, args, data, timeout = self.sent[0]
         self.assertEqual((host, args), ("far", ("attach", 7, 99, msg.attachments[0].id, "a_b.png")))
         self.assertEqual((base64.b64decode(data), timeout), (b"PNG", attachments.REMOTE_SECS))
-        self.assertIn("已存到 /far/state/attachments/7/99-1-a_b.png", lines[0])
+        self.assertIn("saved to /far/state/attachments/7/99-1-a_b.png", lines[0])
         self.assertIn("https://cdn.example/a b.png", lines[0])
 
     def test_this_machine_by_name_is_here(self):
@@ -202,15 +202,20 @@ class ToAnotherMachine(unittest.TestCase):
         self.answer(255, "", "far 經 far-lab：逾時")
         msg = FakeMessage(FakeAttachment("a.png"))
         line = asyncio.run(attachments.save(msg, "far"))[0]
-        self.assertIn("沒有送到 far（far 經 far-lab：逾時）", line)
-        self.assertIn("檔案在 botbox 的 %s（要的話用 scp 從那台拿）" % attachments.target(7, 99, msg.attachments[0].id, "a.png"), line)
+        self.assertIn("was not sent to far (far 經 far-lab：逾時)", line)
+        self.assertIn("the file is at %s on botbox (copy it from there with scp if needed)" % attachments.target(7, 99, msg.attachments[0].id, "a.png"), line)
         self.assertIn("https://cdn.example/a.png", line)
 
     def test_an_engine_without_attach_is_said_plainly_with_no_call_to_update(self):
         self.answer(1, "", "dcremote：不認得 attach")
         line = asyncio.run(attachments.save(FakeMessage(FakeAttachment("a.png")), "far"))[0]
-        self.assertIn("沒有送到 far（那台的引擎還不會收附件）", line)
+        self.assertIn("was not sent to far (that machine's engine cannot take attachments yet)", line)
         self.assertNotIn("更新", line)
+
+    def test_an_engine_without_attach_is_known_by_the_machine_line_too(self):
+        self.answer(1, "", "dcremote: unknown command attach\nALT-UNKNOWN-COMMAND attach")
+        line = asyncio.run(attachments.save(FakeMessage(FakeAttachment("a.png")), "far"))[0]
+        self.assertIn("was not sent to far (that machine's engine cannot take attachments yet)", line)
 
     def test_too_big_for_the_way_over_stays_here_and_says_why(self):
         self.answer(0, "/far/x\n")
@@ -220,9 +225,9 @@ class ToAnotherMachine(unittest.TestCase):
         finally:
             attachments.REMOTE_MAX = old
         self.assertEqual(self.sent, [])
-        self.assertIn("太大", line)
-        self.assertIn("（要的話用 scp 從那台拿），網址：", line)
-        self.assertIn("沒有送到 far；檔案在 botbox 的", line)
+        self.assertIn("is too large", line)
+        self.assertIn(" (copy it from there with scp if needed), URL: ", line)
+        self.assertIn("was not sent to far; the file is at", line)
         self.assertIn("https://cdn.example/big.zip", line)
 
 
@@ -273,6 +278,7 @@ class TheRealTool(unittest.TestCase):
         os.makedirs(os.path.join(self.tmp.name, "altention"))
         shutil.copy(os.path.join(engine, "altention", "__init__.py"), os.path.join(self.tmp.name, "altention", "__init__.py"))
         shutil.copytree(os.path.join(engine, "altention", "connectors"), os.path.join(self.tmp.name, "altention", "connectors"))
+        shutil.copytree(os.path.join(engine, "altention", "locale"), os.path.join(self.tmp.name, "altention", "locale"))  # (its words: bot/wordscore.py)
         self.folder = os.path.join(self.tmp.name, "dcbot", "state", "attachments")
         self.env = dict(os.environ, TMUX_TMPDIR=os.path.join(self.tmp.name, "sockets"),
                         DCBOT_ENV=os.path.join(self.tmp.name, "no-settings"))
@@ -315,11 +321,11 @@ class TheRealTool(unittest.TestCase):
         lines = asyncio.run(attachments.save(msg, "far"))
         folder = os.path.join(os.path.realpath(self.folder), "7")
         first = os.path.join(folder, "99-%d-神秘綠色粉末.HEIC" % msg.attachments[0].id)
-        self.assertIn("[附件] 神秘綠色粉末.HEIC 已存到 %s" % first, lines[0])
+        self.assertIn("[Attachment] 神秘綠色粉末.HEIC saved to %s" % first, lines[0])
         with open(first, "rb") as f:
             self.assertEqual(f.read(), b"HEIC")
         second = os.path.join(folder, "99-%d-%s" % (msg.attachments[1].id, attachments.safe_name(long + ".png")))
-        self.assertIn("已存到 %s" % second, lines[1])
+        self.assertIn("saved to %s" % second, lines[1])
         self.assertTrue(second.endswith(".png"))
         self.assertEqual(sorted(os.listdir(folder)), sorted(os.path.basename(p) for p in (first, second)))
 
@@ -358,7 +364,7 @@ class TheRealTool(unittest.TestCase):
         self.assertGreaterEqual(took, 1)
         self.assertGreater(len(ticks), 10, "the other channel went on while the file was sent")
         self.assertLess(max(b - a for a, b in zip(ticks, ticks[1:])), 0.5)
-        self.assertIn("已存到 %s" % os.path.join(os.path.realpath(self.folder), "7"), lines[0])
+        self.assertIn("saved to %s" % os.path.join(os.path.realpath(self.folder), "7"), lines[0])
 
 
 if __name__ == "__main__":

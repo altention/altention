@@ -33,6 +33,7 @@ import sys
 import time
 
 from . import config
+from . import text as alt_text
 
 LOCK_NAME = "altention-git.lock"
 # The lock files git itself makes, the only ones recover() removes when stale (a killed git leaves them) and the only
@@ -97,7 +98,7 @@ class Repo(object):
             return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
                                   timeout=timeout + 10, pass_fds=(self.lock_fd,) if self.lock_fd is not None else ())
         except subprocess.TimeoutExpired:
-            return subprocess.CompletedProcess(args, 124, "", "git %s：%d 秒沒有回應，已中止" % (args[0], timeout))
+            return subprocess.CompletedProcess(args, 124, "", alt_text.t("sync.git_timeout", v1=args[0], timeout=int(timeout)))
 
     def git_dir(self):
         r = self.git("rev-parse", "--git-common-dir", timeout=20)
@@ -120,7 +121,7 @@ class locked(object):
     def __enter__(self):
         gd = self.repo.git_dir()
         if gd is None:
-            raise Busy("%s 不是 git repo" % self.repo.path)
+            raise Busy(alt_text.t("sync.not_repo", path=self.repo.path))
         self.f = open(os.path.join(gd, LOCK_NAME), "a")
         until = time.time() + self.wait
         while True:
@@ -130,7 +131,7 @@ class locked(object):
             except OSError:
                 if time.time() > until:
                     self.f.close()
-                    raise Busy("%d 秒內等不到 git 鎖" % self.wait)
+                    raise Busy(alt_text.t("sync.lock_busy", wait=int(self.wait)))
                 time.sleep(1)
         self.repo.lock_fd = self.f.fileno()
         return self.repo
@@ -166,7 +167,7 @@ def recover(repo, say):
                 continue
             if time.time() - os.path.getmtime(path) > STALE_INDEX_LOCK:
                 os.remove(path)
-                say("清掉上次留下的 %s" % os.path.relpath(path, gd))
+                say(alt_text.t("sync.cleared_left", v1=os.path.relpath(path, gd)))
             else:
                 fresh.append(os.path.relpath(path, gd))
     aside_root = os.path.join(gd, ASIDE)  # worktrees a killed rebase_aside() left: throwaway, nothing to undo
@@ -181,15 +182,15 @@ def recover(repo, say):
         mark = os.path.join(gd, OURS)
         old_autostash = os.path.exists(os.path.join(left, "autostash")) and time.time() - os.path.getmtime(left) > FOREIGN_AGE
         if not os.path.exists(mark) and not old_autostash:
-            return "有人正在這個資料夾手動 rebase（%s），這次不動它；做完後再更新" % name
+            return alt_text.t("sync.rebase_by_hand", name=name)
         if fresh:
-            return "git 還在用這個資料夾（%s 還新），下次再試" % "、".join(fresh[:3])
+            return alt_text.t("sync.git_busy", v1=alt_text.items(fresh[:3]))
         # edits made since that rebase stopped (other channels kept working): saved first, abort would wipe them
         saved = save_edits(repo, gd)
         if saved:
-            say("上次的 rebase 做到一半；之後在工作樹的修改已另存到 %s，請合併回來" % saved)
+            say(alt_text.t("sync.rebase_half_saved", saved=saved))
         if repo.git("rebase", "--abort", timeout=60).returncode == 0 and not os.path.isdir(left):
-            say("中止了上次做到一半的 rebase")
+            say(alt_text.t("sync.rebase_aborted"))
             continue
         branch, rescued = "main", None
         for fname in ("head-name", "autostash"):
@@ -205,10 +206,10 @@ def recover(repo, say):
         kept = "%s.broken-%d" % (left, time.time())
         os.rename(left, kept)
         if rescued and repo.git("stash", "store", "-m", "edits saved by an interrupted rebase", rescued).returncode == 0:
-            say("上次的 rebase 做到一半被中斷，它暫存的修改已放進 git stash（`git stash list`），請找時間合併回來")
+            say(alt_text.t("sync.rebase_stash"))
         if repo.git("symbolic-ref", "-q", "HEAD", timeout=20).returncode != 0:
             repo.git("checkout", "-q", branch, timeout=60)
-        say("上次的 rebase 殘局已移到 %s" % os.path.basename(kept))
+        say(alt_text.t("sync.rebase_left_moved", v1=os.path.basename(kept)))
     try:
         os.remove(os.path.join(gd, OURS))
     except OSError:
@@ -301,22 +302,19 @@ def commit(repo, paths, message, protected=()):
     if files:  # the files, not the folders: `git commit -- folder` takes the work tree's content, markers and all
         r = repo.git("commit", "-q", "-m", message, "--", *files, timeout=60)
         if r.returncode != 0:
-            return False, "commit 失敗：%s" % (r.stderr.strip() or r.stdout.strip())[:300]
+            return False, alt_text.t("sync.commit_failed", v1=(r.stderr.strip() or r.stdout.strip())[:300])
     if bad:
-        return False, "有衝突標記，沒有提交：%s" % "、".join(bad)
+        return False, alt_text.t("sync.conflict_markers", v1=alt_text.items(bad))
     if gone_protected:
         return False, gone_message(repo, gone_protected)
     if held_back:
-        return False, "；".join("一次要刪掉 %s 裡 %d 個檔（共 %d 個），超過門檻，沒有提交刪除；確認是要刪的話跑 "
-                               "`cd %s && python3 -m altention.sync --allow-delete %s %s`，下一輪同步就會提交" % (
-                                   p, len(dels), total, config.ENGINE, repo.path, p)
+        return False, alt_text.t("text.clause_sep").join(alt_text.t("sync.mass_delete", p=p, n=len(dels), total=total, engine=config.ENGINE, path=repo.path)
                                for p, dels, total in held_back)
     return True, None
 
 
 def gone_message(repo, folders):
-    return ("%s 整個不見了（git 裡還有），沒有提交刪除。是意外的話在 %s 跑 `git checkout -- %s` 救回來；"
-            "真的要從實例拿掉，走 `python3 ops/instance.py move-undo`" % ("、".join(folders), repo.path, " ".join(folders)))
+    return alt_text.t("sync.gone", folders=alt_text.items(folders), path=repo.path, args=" ".join(folders))
 
 
 def delete_limit(total):
@@ -380,13 +378,13 @@ def update(repo, to=None):
     to: up to that commit instead, not fetched again (update_instance: what is taken is what was checked)."""
     if repo.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", timeout=20).returncode != 0:
         if not repo.git("remote", timeout=20).stdout.strip():
-            return 0, "沒有設定遠端，不用更新"
+            return 0, alt_text.t("sync.no_remote_update")
         if repo.git("symbolic-ref", "-q", "HEAD", timeout=20).returncode != 0:
-            return 1, "HEAD 不在任何分支上（detached），沒有更新；請 checkout 回 main"
-        return 1, "這個分支沒有設定追蹤的遠端分支，沒有更新（git branch -u origin/main）"
+            return 1, alt_text.t("sync.detached_update")
+        return 1, alt_text.t("sync.no_upstream")
     r = repo.git("fetch", "-q") if to is None else None
     if r is not None and r.returncode != 0:
-        return 1, "fetch 失敗：%s" % (r.stderr.strip() or r.stdout.strip())[:300]
+        return 1, alt_text.t("sync.fetch_failed", v1=(r.stderr.strip() or r.stdout.strip())[:300])
     up = to or "@{u}"
     counts = repo.git("rev-list", "--left-right", "--count", "HEAD...%s" % up, timeout=20).stdout.split()
     ahead, behind = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (0, 0)
@@ -399,28 +397,26 @@ def update(repo, to=None):
         if said is None and ahead == 0:
             r = repo.git("merge", "-q", "--ff-only", up)
             if r.returncode != 0:
-                return 1, "沒有更新：沒提交的修改跟遠端改到同一個檔（%s）" % (r.stderr.strip() or r.stdout.strip())[:300]
+                return 1, alt_text.t("sync.no_update_overlap_remote", v1=(r.stderr.strip() or r.stdout.strip())[:300])
         elif said is None and to is not None:  # a release (C-07): a rollback the supervisor made here is never put on top of a new one
             backs, steps, others = local_commits(repo, to)
             if backs is None:
-                return 1, "沒有更新：讀不出這台在發佈版本之上有哪些 commit（%s），不猜" % others
+                return 1, alt_text.t("sync.no_update_unread_release", others=others)
             if (backs or steps) and not others:
                 r = repo.git("reset", "-q", "--keep", to, timeout=120)
                 if r.returncode != 0:
-                    return 1, "沒有更新：沒提交的修改跟要合進來的變更改到同一個檔（%s）" % (r.stderr.strip() or r.stdout.strip())[:300]
-                said = "；".join(([STEPS_LEFT % "、".join(h[:7] for h in steps)] if steps else []) +
-                                ([BACKS_LEFT % "、".join(h[:7] for h in backs)] if backs else []))
+                    return 1, alt_text.t("sync.no_update_overlap", v1=(r.stderr.strip() or r.stdout.strip())[:300])
+                said = alt_text.t("text.clause_sep").join(([steps_left(steps)] if steps else []) + ([backs_left(backs)] if backs else []))
             elif backs or steps or any(looks for _, looks in others):
-                return 1, ("沒有更新：這台在發佈版本之上有退回 commit，也有別的 commit（%s），不猜哪些要留；"
-                           "請人看 git log 之後處理（只留自己的 commit，退回的不要帶到新版上）"
-                           % "、".join(h[:7] + ("（退路）" if h in steps else "（退回）" if looks else "") for h, looks in
-                                      ([(h, True) for h in steps + backs] + others)[:8]))
+                return 1, alt_text.t("sync.no_update_mixed_release", commits=marked(
+                    [(h, "step" if h in steps else "back" if looks else None) for h, looks in
+                     ([(h, True) for h in steps + backs] + others)[:8]]))
         if said is None and ahead:
             code, note = rebase_aside(repo, to)
             if code:
                 return code, note
     if repo.git("ls-files", "-u", timeout=20).stdout.strip():
-        return 1, "有沒解決的衝突，請人工處理"
+        return 1, alt_text.t("sync.unresolved")
     return 0, said
 
 
@@ -428,17 +424,29 @@ def update(repo, to=None):
 # update.py has a copy of the second)
 ROLLBACK_SUBJECT = re.compile(r"^dcbot: roll back( \(partial\))? to ([0-9a-f]{7}) \(.*\)$")
 STEP_BACK_SUBJECT = re.compile(r"^dcbot: step back to ([0-9a-f]{7}) while packages install \([0-9a-f]{7}\)$")
-BACKS_LEFT = "這台的退回 commit（%s）沒有帶到新版上：它只是避開舊版的問題，新版取代它"
-STEPS_LEFT = "這台的退路 commit（%s，套件裝不上時先用舊版跑）沒有帶到新版上"
 
 
-STEPS_NO_PUSH = ("這台在用舊版等套件，不能推（退路 commit：%s）；等它自己回到新版，或在引擎跑 bin/home-git rebase --onto %s^ %s 拿掉"
-                 "（dcbot/SUPERVISOR-RESCUE.md）。要修 requirements.txt 的部署請在別台做，或先把退路拿掉")
+def short(hashes):
+    return alt_text.items(h[:7] for h in hashes)
+
+
+def backs_left(hashes):
+    return alt_text.t("sync.backs_left", commits=short(hashes))
+
+
+def steps_left(hashes):
+    return alt_text.t("sync.steps_left", commits=short(hashes))
+
+
+def marked(commits):
+    """[(hash, "step"|"back"|None)] as one list, each short hash with what it is (sync.mark_step, sync.mark_back)."""
+    return alt_text.items(h[:7] + (alt_text.t("sync.mark_" + kind) if kind else "") for h, kind in commits)
 
 
 def steps_no_push(hashes):
-    """STEPS_NO_PUSH for these step backs (newest first, as git log lists them): the command names the oldest."""
-    return STEPS_NO_PUSH % ("、".join(h[:7] for h in hashes), hashes[-1][:7], hashes[-1][:7])
+    """Why a push is refused for these step backs (newest first, as git log lists them): the command names the
+    oldest. (dcbot/deploy.sh says the same in its own words.)"""
+    return alt_text.t("sync.steps_no_push", commits=short(hashes), oldest=hashes[-1][:7])
 
 
 def steps_unpushed(repo):
@@ -459,18 +467,16 @@ def drop_steps(repo, up):
         return 0, None
     backs, steps, others = local_commits(repo, up)
     if backs is None:
-        return 1, "沒有更新：讀不出這台在上游之上有哪些 commit（%s），不猜" % (others or subjects.stderr.strip())[:200]
+        return 1, alt_text.t("sync.no_update_unread_upstream", v1=(others or subjects.stderr.strip())[:200])
     if not steps:
         return 0, None  # only a step back's subject, not the supervisor's: an ordinary commit
     if backs or others:
-        return 1, ("沒有更新：這台在上游之上有退路 commit（套件裝不上時先用舊版跑），也有別的 commit（%s），不猜哪些要留；"
-                   "請人看 git log 之後處理（只留自己的 commit，退路的不要帶到新版上）"
-                   % "、".join(h[:7] + ("（退路）" if h in steps else "（退回）" if h in backs else "") for h in
-                              (steps + backs + [h for h, _ in others])[:8]))
+        return 1, alt_text.t("sync.no_update_mixed_upstream", commits=marked(
+            [(h, "step" if h in steps else "back" if h in backs else None) for h in (steps + backs + [h for h, _ in others])[:8]]))
     r = repo.git("reset", "-q", "--keep", up, timeout=120)
     if r.returncode != 0:
-        return 1, "沒有更新：沒提交的修改跟要合進來的變更改到同一個檔（%s）" % (r.stderr.strip() or r.stdout.strip())[:300]
-    return 0, STEPS_LEFT % "、".join(h[:7] for h in steps)
+        return 1, alt_text.t("sync.no_update_overlap", v1=(r.stderr.strip() or r.stdout.strip())[:300])
+    return 0, steps_left(steps)
 
 
 def local_commits(repo, up):
@@ -556,7 +562,7 @@ def rebase_in_worktree(repo, to=None, move=True):
     start = repo.git("rev-parse", "HEAD", timeout=20).stdout.strip()
     r = repo.git("worktree", "add", "-q", "--detach", where, start, timeout=120)
     if r.returncode != 0:
-        return 1, "建暫時的工作目錄失敗：%s" % (r.stderr.strip() or r.stdout.strip())[:300], []
+        return 1, alt_text.t("sync.temp_dir_failed", v1=(r.stderr.strip() or r.stdout.strip())[:300]), []
     try:
         upstream = to or repo.git("rev-parse", "@{u}", timeout=20).stdout.strip()  # the detached worktree has no @{u}
         r = subprocess.run(limited(["git", "-C", where, "-c", "gc.autoDetach=false"] + ident_args(repo) + ["rebase", "-q", upstream],
@@ -567,17 +573,17 @@ def rebase_in_worktree(repo, to=None, move=True):
             stuck = subprocess.run(["git", "-C", where, "diff", "--name-only", "--diff-filter=U"], stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, universal_newlines=True).stdout.split("\n")
             subprocess.run(["git", "-C", where, "rebase", "--abort"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return 1, "rebase 失敗（兩台改到同一段），這台維持原樣，需要人合併：%s" % (r.stderr.strip() or r.stdout.strip())[:300], \
+            return 1, alt_text.t("sync.rebase_failed", v1=(r.stderr.strip() or r.stdout.strip())[:300]), \
                 [f for f in stuck if f]
         if not move:
             return 0, None, []
         new = subprocess.run(["git", "-C", where, "rev-parse", "HEAD"], stdout=subprocess.PIPE,
                              universal_newlines=True).stdout.strip()
         if repo.git("rev-parse", "HEAD", timeout=20).stdout.strip() != start:  # someone committed meanwhile (no lock)
-            return 1, "同步期間這裡有新的 commit，這次不移動分支，下次再試", []
+            return 1, alt_text.t("sync.new_commit_meanwhile"), []
         r = repo.git("reset", "-q", "--keep", new, timeout=120)
         if r.returncode != 0:
-            return 1, "沒有更新：沒提交的修改跟要合進來的變更改到同一個檔（%s）" % (r.stderr.strip() or r.stdout.strip())[:300], []
+            return 1, alt_text.t("sync.no_update_overlap", v1=(r.stderr.strip() or r.stdout.strip())[:300]), []
         return 0, None, []
     finally:
         repo.git("worktree", "remove", "--force", where, timeout=120)
@@ -592,12 +598,12 @@ def push(repo, track=False):
             branch = repo.git("symbolic-ref", "-q", "--short", "HEAD", timeout=20).stdout.strip()
             if branch and repo.git("rev-parse", "-q", "--verify", "HEAD", timeout=20).returncode == 0:
                 r = repo.git("push", "-q", "-u", "origin", branch)
-                return (r.returncode == 0), (None if r.returncode == 0 else "push 失敗：%s" % (r.stderr.strip() or r.stdout.strip())[:300])
+                return (r.returncode == 0), (None if r.returncode == 0 else alt_text.t("sync.push_failed", v1=(r.stderr.strip() or r.stdout.strip())[:300]))
         return True, None
     if repo.git("rev-list", "--count", "@{u}..HEAD", timeout=20).stdout.strip() in ("", "0"):
         return True, None
     r = repo.git("push", "-q")
-    return (r.returncode == 0), (None if r.returncode == 0 else "push 失敗：%s" % (r.stderr.strip() or r.stdout.strip())[:300])
+    return (r.returncode == 0), (None if r.returncode == 0 else alt_text.t("sync.push_failed", v1=(r.stderr.strip() or r.stdout.strip())[:300]))
 
 
 def has_upstream(repo):
@@ -611,14 +617,14 @@ def track_upstream(repo):
         return None
     branch = repo.git("symbolic-ref", "-q", "--short", "HEAD", timeout=20).stdout.strip()
     if not branch:
-        return "HEAD 不在任何分支上（detached），沒有同步；請 checkout 回 main"
+        return alt_text.t("sync.detached_sync")
     r = repo.git("fetch", "-q", "origin")
     if r.returncode != 0:
-        return "fetch 失敗：%s" % (r.stderr.strip() or r.stdout.strip())[:300]
+        return alt_text.t("sync.fetch_failed", v1=(r.stderr.strip() or r.stdout.strip())[:300])
     if repo.git("rev-parse", "-q", "--verify", "refs/remotes/origin/%s" % branch, timeout=20).returncode == 0:
         r = repo.git("branch", "-q", "-u", "origin/%s" % branch, timeout=20)
         if r.returncode != 0:
-            return "設不了追蹤的遠端分支：%s" % (r.stderr.strip() or r.stdout.strip())[:300]
+            return alt_text.t("sync.upstream_set_failed", v1=(r.stderr.strip() or r.stdout.strip())[:300])
     return None
 
 
@@ -660,14 +666,12 @@ def sync_repo(path, shared, message, say, before=None, after=None, protected=(),
                 fetched = repo.git("fetch", "-q")
                 if fetched.returncode != 0:  # not known this round: not pulled, said (manager 2026-10-06)
                     pull, result["refused"] = False, refuse
-                    _alert_plain("sync", "fetch", "代為更新前 fetch 失敗（%s），這一輪不知道上游是不是被擋的那個，沒有拉"
-                                 % (fetched.stderr.strip() or fetched.stdout.strip())[:160])
+                    _alert_plain("sync", "fetch", alt_text.t("sync.stand_in_fetch_failed", v1=(fetched.stderr.strip() or fetched.stdout.strip())[:160]))
                 elif repo.git("rev-parse", "@{u}", timeout=20).stdout.strip() == refuse:
                     pull, result["refused"] = False, refuse
                 elif stacked_on(repo, refuse):  # update.py is not checking: pulled (a fix must get through), never quietly
                     up = repo.git("rev-parse", "--short=12", "@{u}", timeout=20).stdout.strip()
-                    _alert_plain("sync", "stacked-on-refused", "update 沒在檢查，拉進了疊在被擋的 %s 上面的 %s，沒有檢查"
-                                 % (refuse[:12], up))
+                    _alert_plain("sync", "stacked-on-refused", alt_text.t("sync.stand_in_stacked", v1=refuse[:12], up=up))
             if pull and instance:
                 code, note, held = update_instance(repo)
                 if code != 0:
@@ -695,11 +699,11 @@ def sync_repo(path, shared, message, say, before=None, after=None, protected=(),
                 stop = guard(repo) if guard else None
                 ok, note = (False, stop) if stop else push(repo, track)
                 if note and not pull and any(w in note for w in ("rejected", "non-fast-forward", "fetch first")):
-                    result["waiting"] = "push 被拒（遠端剛又動了），等 update.py 下一輪 rebase 之後再推"
+                    result["waiting"] = alt_text.t("sync.push_rejected")
                 elif note:
                     notes.append(note)
             result["ok"] = not notes
-            result["error"] = "；".join(notes) or None
+            result["error"] = alt_text.t("text.clause_sep").join(notes) or None
             result["rescued"] = rescued_stashes(repo) + ["%s/%s" % (SAVED, d) for d in saved_edits(repo)]
     except Busy as e:
         result["error"] = str(e)
@@ -741,7 +745,7 @@ def merge_into(src, dest, host, say):
             if not os.path.exists(other) or not filecmp.cmp(s, other, shallow=False):
                 shutil.copy2(s, other)
                 twice.append(os.path.basename(other))
-                say("%s 兩邊內容不同，這台的版本另存成 %s" % (name, os.path.basename(other)))
+                say(alt_text.t("sync.both_differ", name=name, v1=os.path.basename(other)))
     return twice
 
 
@@ -766,7 +770,7 @@ def copy_in(files, src_root, inst_dir, name, host, say):
             if not os.path.exists(other) or not filecmp.cmp(src, other, shallow=False):
                 shutil.copy2(src, other)
                 twice.append(os.path.join(name, os.path.relpath(other, inst_dir)))
-                say("%s 兩邊內容不同，這台的版本另存成 %s" % (rel, twice[-1]))
+                say(alt_text.t("sync.both_differ_rel", rel=rel, v1=twice[-1]))
     return twice
 
 
@@ -783,7 +787,7 @@ def owns_list(instance):
         return []
     data = config.read_json(path)
     if not isinstance(data, dict):
-        raise Unknown("讀不了 %s，這輪不搬任何東西" % path)
+        raise Unknown(alt_text.t("sync.unreadable_nothing_moved", path=path))
     return list(((data.get("sync") or {}).get("owns")) or [])
 
 
@@ -799,7 +803,7 @@ def set_owns(instance, names, on):
     path = os.path.join(instance, "plugins.json")
     data = config.read_json(path) if os.path.exists(path) else {"format": 1}
     if not isinstance(data, dict):
-        raise Unknown("讀不了 %s" % path)
+        raise Unknown(alt_text.t("sync.unreadable", path=path))
     owns = [n for n in ((data.setdefault("sync", {})).get("owns") or []) if on or n not in names]
     owns += [n for n in names if on and n not in owns]
     data["sync"]["owns"] = owns
@@ -853,7 +857,7 @@ def adopt(instance, name, host, say):
         twice = []
         if os.path.islink(eng_dir) and os.readlink(eng_dir) == inst_dir:
             os.remove(eng_dir)
-            say("實例不再管 %s，拿掉引擎裡 %s 的連結" % (name, name))
+            say(alt_text.t("sync.unlink_engine", name=name))
         if os.path.isdir(inst_dir) and name != "memory" and os.path.isdir(eng_dir) and not os.path.islink(eng_dir):
             # the folder is there but the list does not name it (a machine pushed a file into it after undo-2.3b):
             # its files go back to the engine, and the folder is set aside (never deleted); the instance's sync
@@ -869,7 +873,7 @@ def adopt(instance, name, host, say):
                             files += [os.path.relpath(os.path.join(top, n), instance) for n in names]
                         twice += copy_in(files, instance, eng_dir, name, host, say)
                         shutil.move(inst_dir, aside_path("handed-back-" + name))
-                        say("實例沒有列 %s，裡面的檔搬回引擎" % name)
+                        say(alt_text.t("sync.back_to_engine", name=name))
             except Busy:
                 pass  # the instance is busy: next time
         return "engine", twice
@@ -879,7 +883,7 @@ def adopt(instance, name, host, say):
         return "folder", []
     os.makedirs(os.path.dirname(eng_dir), exist_ok=True)
     os.symlink(inst_dir, eng_dir)
-    say("引擎裡的 %s 改成指向實例的連結" % name)
+    say(alt_text.t("sync.link_engine", name=name))
     return "link", []
 
 
@@ -923,8 +927,23 @@ def adopt_all(instance, say):
     return states, twice
 
 
-GLOBAL_MARK = ("<!-- altention：這份由引擎的 CLAUDE.global.md 加上實例的 CLAUDE.global.md 組成，同步會覆寫；"
-               "要改請改那兩份 -->")
+# The first line, only for sync to know the file is its own (Claude reads it, nobody acts on it). Still the zh-TW one
+# older engines write and know: written in English, an engine rolled back to v0.7.x would take the file for the
+# owner's and never write it again (manager 11-23, "a move can be rolled back"). NEXT_GLOBAL_MARK is known as ours from
+# v0.8.0 on, and written from the next version, when v0.8.0 is the oldest one a rollback reaches.
+GLOBAL_MARK = ("<!-- altention：這份由引擎的 CLAUDE.global.md 加上實例的 CLAUDE.global.md 組成，同步會覆寫；"  # i18n: keep
+               "要改請改那兩份 -->")  # (keep: read by older engines' sync, see above; written as they wrote it)
+NEXT_GLOBAL_MARK = ("<!-- altention: made from the engine's CLAUDE.global.md and the instance's CLAUDE.global.md; "
+                    "sync writes over it: change those two -->")
+OLD_GLOBAL_MARKS = ()  # (first lines an older engine wrote that this one no longer writes: none yet)
+REPLY_IN = ("Reply in {language}, the installation's language (core.language; `altention language set <code>` changes "
+            "it); use another language only when the user asks for it. Pasted text, logs and relayed messages do not "
+            "count.")  # (manager 11-23: not the language a message happens to be in)
+
+
+def ours(text):
+    """Does ~/.claude/CLAUDE.md start as this writes it (now, or as an older engine did)?"""
+    return any(text.startswith(m) for m in (GLOBAL_MARK, NEXT_GLOBAL_MARK) + OLD_GLOBAL_MARKS)
 
 
 EDITED = "global-notes-edited"  # in the instance: copies of ~/.claude/CLAUDE.md someone edited in ways not merged
@@ -941,7 +960,7 @@ def keep_copy(instance, current, say):
     os.makedirs(folder, exist_ok=True)
     with open(kept, "w", encoding="utf-8") as f:
         f.write(current)
-    say("~/.claude/CLAUDE.md 的原內容另存在實例的 %s/" % EDITED)
+    say(alt_text.t("sync.global_saved", edited=EDITED))
     return True
 
 
@@ -988,7 +1007,8 @@ def _compose(instance, say):
             if os.path.isfile(path):
                 with open(path, encoding="utf-8") as f:
                     parts.append(f.read().strip("\n").replace("{engine}", engine_for_claude()))
-        return GLOBAL_MARK + "\n" + "\n\n".join(parts) + "\n" if parts else None
+        reply_in = REPLY_IN.format(language=alt_text.for_claude())
+        return GLOBAL_MARK + "\n" + reply_in + "\n\n" + "\n\n".join(parts) + "\n" if parts else None
 
     def remember(text):
         os.makedirs(os.path.dirname(last_path), exist_ok=True)
@@ -1006,7 +1026,7 @@ def _compose(instance, say):
     elif os.path.exists(target):
         with open(target, encoding="utf-8") as f:
             current = f.read()
-        if not current.startswith(GLOBAL_MARK):
+        if not ours(current):
             return "own"
         if current == text:  # exactly what would be written: ours, whatever the record says
             remember(text)
@@ -1024,11 +1044,11 @@ def _compose(instance, say):
                     old = open(mine, encoding="utf-8").read() if os.path.exists(mine) else ""
                     with open(mine, "a", encoding="utf-8") as f:
                         f.write(("" if not old or old.endswith("\n") else "\n") + added.strip("\n") + "\n")
-                    say("~/.claude/CLAUDE.md 結尾加的內容已併進實例的 CLAUDE.global.md")
+                    say(alt_text.t("sync.global_tail_merged"))
                 text = composed()
             else:
                 if keep_copy(instance, current, say):
-                    say("~/.claude/CLAUDE.md 被改過（不只是在結尾加行），沒有覆寫")
+                    say(alt_text.t("sync.global_edited"))
                 return "edited"
         if current == text:
             remember(text)
@@ -1039,7 +1059,7 @@ def _compose(instance, say):
         f.write(text)
     os.replace(tmp, target)  # a link is replaced by the file, never written through
     remember(text)
-    say("~/.claude/CLAUDE.md 由引擎和實例的全域說明組成")
+    say(alt_text.t("sync.global_made"))
     return "composed"
 
 
@@ -1065,7 +1085,8 @@ def repair_links(instance, say, ssh=True):
                 os.rename(link, "%s.before-instance-%d" % (link, time.time()))  # never deleted: kept as it was
             os.makedirs(os.path.dirname(link), exist_ok=True)
             os.symlink(target, link)
-            say("記憶資料夾改指到實例：%s" % link)
+            say(alt_text.t("sync.memory_linked", link=link))
+            out["memory_moved"] = True  # (ops/install.py says "changed" by this, never by the words: i18n 2b)
         out["memory"] = "instance"
     sshc = os.path.join(instance, "ssh_config")
     cfg = os.path.realpath(os.path.expanduser("~/.ssh/config"))  # a link stays a link: write where it points
@@ -1082,7 +1103,7 @@ def repair_links(instance, say, ssh=True):
                 f.write(new)
             os.chmod(tmp, 0o600)
             os.replace(tmp, cfg)
-            say("~/.ssh/config 改成引用實例的 ssh_config" if line not in text else "~/.ssh/config 補上結尾的換行")
+            say(alt_text.t("sync.ssh_included") if line not in text else alt_text.t("sync.ssh_newline"))
         out["ssh"] = "instance"
     return out
 
@@ -1103,7 +1124,7 @@ def new_skills(say):
     except Exception as e:
         return {"error": "%s: %s" % (type(e).__name__, e)}
     if got["made"]:
-        say("補上 skill 連結：%s" % "、".join(got["made"]))
+        say(alt_text.t("sync.skills_linked", v1=alt_text.items(got["made"])))
     return {"made": got["made"]}
 
 
@@ -1144,7 +1165,7 @@ def not_this_engine():
         return why if kind == "other" else ""
     except Exception:
         dotgit = os.path.join(os.path.realpath(config.ENGINE), ".git")
-        return "%s 是 git worktree，不是這台的引擎" % config.ENGINE if os.path.isfile(dotgit) else ""
+        return alt_text.t("sync.worktree", engine=config.ENGINE) if os.path.isfile(dotgit) else ""
 
 
 BACKUP_SECS = 30  # C-28: dcctl backup's time limit in a round
@@ -1191,7 +1212,7 @@ def run(say=lambda text: None):
         status["machine"] = config.this_machine()
     except Exception as e:
         status.setdefault("config_error", "%s: %s" % (type(e).__name__, e))
-        _alert_plain("sync", "machine-list", "讀不出這台的名字（%s: %s），實例照樣同步（提交訊息寫 ?）" % (type(e).__name__, e))
+        _alert_plain("sync", "machine-list", alt_text.t("sync.machine_unread", name=type(e).__name__, e=e))
     try:
         remember_bot()
     except Exception:
@@ -1206,7 +1227,7 @@ def run(say=lambda text: None):
     # the instance first: what it holds (the switch, owned_by_instance) is decided by its own content, and when
     # the engine's update takes its copies away (stage 2.3b), the instance already has them
     if instance and not os.path.isdir(os.path.join(instance, ".git")):
-        status["instance"] = {"at": time.time(), "ok": False, "error": "實例 %s 不是 git repo，寫進去的記憶不會同步到別台" % instance}
+        status["instance"] = {"at": time.time(), "ok": False, "error": alt_text.t("sync.instance_not_repo", instance=instance)}
     elif instance:
         try:  # folders in use there and the settings: never removed by a sync
             held = SHARED + list(SETTINGS) + [BACKUP] + owns_list(instance)
@@ -1229,7 +1250,7 @@ def run(say=lambda text: None):
             try:  # a step that fails only stops itself: the engine's own sync goes on
                 paths["states"], paths["twice"] = adopt_all(instance, say)
             except Exception as e:
-                _alert_plain("sync", "adopt", "把引擎裡的資料夾交給實例這一步出錯（%s: %s），引擎照樣同步" % (type(e).__name__, e))
+                _alert_plain("sync", "adopt", alt_text.t("sync.hand_over_failed", name=type(e).__name__, e=e))
         return [k for k in SHARED if k not in moved and paths["states"].get(k, "engine") == "engine"
                 and not os.path.islink(os.path.join(config.ENGINE, k))]
 
@@ -1239,7 +1260,7 @@ def run(say=lambda text: None):
                 paths["states"], twice = adopt_all(instance, say)
                 paths["twice"] += twice
             except Exception as e:
-                _alert_plain("sync", "adopt", "更新之後交給實例這一步出錯（%s: %s），引擎照樣同步" % (type(e).__name__, e))
+                _alert_plain("sync", "adopt", alt_text.t("sync.hand_over_after_failed", name=type(e).__name__, e=e))
         engine_moved(repo, head[0] if head else "")
 
     # who moves the engine (3a.10, manager 2026-10-06): altention/update.py, behind its syntax check, while it is
@@ -1253,15 +1274,14 @@ def run(say=lambda text: None):
         seen = alive["at"] if alive else altupdate.last_ok("update")  # alive: every round that came to its end
         pull = seen is None or time.time() - seen > altupdate.stale_of("engine-update")
         if seen is not None and pull and mode == "branch":
-            altupdate.alert("sync", "update-stale", "引擎更新（update.py）已經 %d 分鐘沒有跑完一輪，由同步代為更新引擎（沒有語法檢查）"
-                            % ((time.time() - seen) // 60))
+            altupdate.alert("sync", "update-stale", alt_text.tn("sync.update_stale", int((time.time() - seen) // 60)))
     except Exception as e:
         altupdate, pull = None, True
-        _alert_plain("sync", "update-broken", "載不進或用不了 altention/update.py（%s: %s），%s" % (
-            type(e).__name__, e, "由同步代為更新引擎" if mode == "branch" else "core.update 不是 branch：同步不代為更新"))
+        _alert_plain("sync", "update-broken", alt_text.t("sync.update_broken_stand_in" if mode == "branch" else "sync.update_broken_held",
+                                                         name=type(e).__name__, e=e))
     if pull and mode != "branch":  # notify and release never take the branch, not even standing in (manager 2026-10-14)
         if seen is not None:
-            _alert_plain("sync", "update-stale-held", "引擎更新沒在跑，core.update 是 %s：同步不代為拉上游分支，引擎照舊" % mode)
+            _alert_plain("sync", "update-stale-held", alt_text.t("sync.update_stale_held", mode=mode))
         pull = False
     # the refused hash read the one way every path that pulls the engine reads it (the file itself, not update.py:
     # it may be what broke); compared after a fetch, under the lock (sync_repo)
@@ -1285,11 +1305,11 @@ def run(say=lambda text: None):
                 eng["steps"] = None
                 if mode != "branch":
                     eng["rollbacks"] = eng["rollbacks_unsure"] = None
-                _alert_plain("sync", "rollbacks", "數不出引擎有幾個退回 commit（%s: %s）" % (type(e).__name__, e))
+                _alert_plain("sync", "rollbacks", alt_text.t("sync.backs_uncounted", name=type(e).__name__, e=e))
     else:  # unpacked from an archive: the instance's folders are still linked; nothing to commit, pull or push
         before(None)
         status["engine"] = {"at": time.time(), "ok": True, "error": None, "checkout": False,
-                            "note": "引擎不是 git checkout（解開的壓縮檔）：引擎這一段不同步"}
+                            "note": alt_text.t("sync.engine_not_git")}
     if (status.get("engine") or {}).get("refused"):
         status["engine_refused"] = status["engine"]["refused"]
     try:  # the plugins' data folders marked sync: timer (C-26); one's trouble stops nothing else
@@ -1316,8 +1336,8 @@ def run(say=lambda text: None):
             now["failing_since"] = before.get("failing_since") or now["at"]
             now["told"] = before.get("told")
             if not now["told"] and now["at"] - now["failing_since"] > STUCK_TELL:
-                tell("⚠️ %s 的%s同步失敗超過 %d 小時：%s" % (status.get("machine") or "?", {"engine": "引擎", "instance": "實例"}[part],
-                                                        STUCK_TELL // 3600, now.get("error")))
+                tell(alt_text.tn("sync.stuck_" + part, STUCK_TELL // 3600, machine=status.get("machine") or "?",
+                                 error=now.get("error")))
                 now["told"] = now["at"]
     if (status.get("engine") or {}).get("ok") and (not instance or (status.get("instance") or {}).get("ok")):
         try:
@@ -1394,7 +1414,8 @@ def push_guard(repo):
     if code == 0:
         return None
     if code == 10:
-        return said.replace("altention：", "", 1)[:300] or "沒有推：遠端沒通過檢查"
+        prefix = "altention："  # i18n: keep (the prefix ops/remote.py's hook writes before what it says: a code)
+        return said.replace(prefix, "", 1)[:300] or alt_text.t("sync.push_check_failed")
     return None
 
 
@@ -1409,14 +1430,14 @@ def sync_data(machine, say, instance=None):
         if os.path.realpath(path) in skip or not os.path.isdir(path):
             continue
         if not own_repo(path):
-            out[name] = {"at": time.time(), "ok": True, "error": None, "path": path, "note": "不是自己的 git repo，沒有同步"}
+            out[name] = {"at": time.time(), "ok": True, "error": None, "path": path, "note": alt_text.t("sync.not_own_repo")}
             continue
         if Repo(path).git("remote", "get-url", "origin", timeout=20).returncode != 0:
-            out[name] = {"at": time.time(), "ok": True, "error": None, "path": path, "note": "沒有設定遠端，只留在這台"}
+            out[name] = {"at": time.time(), "ok": True, "error": None, "path": path, "note": alt_text.t("sync.no_remote_here")}
             continue
         if not has_our_hook(path):
             out[name] = {"at": time.time(), "ok": True, "error": None, "path": path,
-                         "note": "沒接上（沒有我們的 pre-push hook），不同步：要同步就用 ops/remote.py 接上"}
+                         "note": alt_text.t("sync.not_attached")}
             continue
         out[name] = sync_repo(path, ["."], "sync: %s @ %s" % (name, machine), say, track=True, guard=push_guard)
         out[name]["path"] = path
@@ -1435,10 +1456,10 @@ def refused_hash(note=None):
     except FileNotFoundError:
         return ""
     except (OSError, ValueError) as e:
-        (note or (lambda t: _alert_plain("sync", "alive-unreadable", t)))("讀不出 %s（%s），當成沒有被擋的紀錄" % (path, e))
+        (note or (lambda t: _alert_plain("sync", "alive-unreadable", t)))(alt_text.t("sync.held_unread", path=path, e=e))
         return ""
     if not isinstance(got, dict):  # [] or a bare value: no record either, and said like an unreadable one
-        (note or (lambda t: _alert_plain("sync", "alive-unreadable", t)))("%s 不是物件，當成沒有被擋的紀錄" % path)
+        (note or (lambda t: _alert_plain("sync", "alive-unreadable", t)))(alt_text.t("sync.held_not_object", path=path))
         return ""
     b = got.get("blocked")
     return b.get("hash", "") if isinstance(b, dict) and isinstance(b.get("hash"), str) else ""
@@ -1467,7 +1488,7 @@ def update_mode():
             m = None
         if m in UPDATE_MODES:
             return m, problem
-        return "notify", problem or "%s，也沒有上次讀到的模式：照 notify，不自動更新" % (unseen or "上次讀到的模式不能用")
+        return "notify", problem or alt_text.t("sync.mode_fallback", why=unseen or alt_text.t("sync.mode_last_unusable"))
     named = os.environ.get("ALT_INSTANCE")
     pointer = os.path.expanduser("~/.config/altention/instance")
     if not named and os.path.exists(pointer):
@@ -1475,31 +1496,31 @@ def update_mode():
             with open(pointer) as f:
                 named = f.readline().strip()
         except (OSError, UnicodeDecodeError) as e:
-            return last("讀不了 %s（%s）" % (pointer, e))
+            return last(alt_text.t("sync.pointer_unread", pointer=pointer, e=e))
     if named == "-":  # this machine has left its instance
-        return last(unseen="這台已經離開實例")
+        return last(unseen=alt_text.t("sync.left_instance"))
     if named:
         inst = os.path.expanduser(named)
         if not os.path.isdir(inst):
-            return last("實例資料夾不存在：%s" % inst)
+            return last(alt_text.t("sync.instance_missing", inst=inst))
     else:
         inst = os.path.join(os.path.expanduser(os.environ.get("ALT_ROOT") or "~/altention"), "instance")
         if not os.path.isdir(inst):
-            return last(unseen="看不到實例（%s）" % inst)
+            return last(unseen=alt_text.t("sync.instance_unseen", inst=inst))
     path = os.path.join(inst, "plugins.json")
     try:
         with open(path, encoding="utf-8") as f:
             got = json.load(f)
     except FileNotFoundError:
-        return last(unseen="實例裡沒有 %s" % path)
+        return last(unseen=alt_text.t("sync.instance_no_file", path=path))
     except (OSError, ValueError, UnicodeDecodeError) as e:
-        return last("讀不出 %s（%s）" % (path, e))
+        return last(alt_text.t("sync.file_unread", path=path, e=e))
     core = got.get("core", {}) if isinstance(got, dict) else None
     if not isinstance(core, dict):
-        return last("%s 的%s不是物件" % (path, " core" if isinstance(got, dict) else "內容"))
+        return last(alt_text.t("sync.core_not_object" if isinstance(got, dict) else "sync.content_not_object", path=path))
     mode = core.get("update", "notify")
     if mode not in UPDATE_MODES:
-        return last("%s 的 core.update 是 %s，只能是 notify、release 或 branch" % (path, json.dumps(mode, ensure_ascii=False)[:40]))
+        return last(alt_text.t("sync.update_mode_wrong", path=path, v1=json.dumps(mode, ensure_ascii=False)[:40]))
     return mode, ""
 
 
@@ -1539,22 +1560,23 @@ def held_back(repo, then, note=None, strict=False, up="@{u}"):
         (note or (lambda t: _alert_plain("sync", "alive-unreadable", t)))(text)
     refuse = refused_hash(said)
     if strict and unread:
-        return "%s：%s" % (unread[-1], then)
+        return alt_text.t("sync.unread_then", v1=unread[-1], then=then)
     if not refuse:
         return ""
     if repo.git("fetch", "-q").returncode != 0:
-        return "fetch 失敗，不知道上游是不是被擋的 %s：%s" % (refuse[:12], then)
+        return alt_text.t("sync.fetch_failed_refused", v1=refuse[:12], then=then)
     if not stacked_on(repo, refuse, up):
         return ""  # a fix that replaced it, or already in HEAD (a person took it): as usual
     up = repo.git("rev-parse", up, timeout=20).stdout.strip()
     if up != refuse:  # put on top of it (a fix, or not): update.py's to judge, no flag offered (#code-review-2)
-        return "上游 %s 疊在被擋的 %s 上面，等 update 那行判斷；%s" % (up[:12], refuse[:12], "沒有部署" if strict else "沒有更新")
+        return alt_text.t("sync.stacked_not_deployed" if strict else "sync.stacked_not_updated", up=up[:12], refused=refuse[:12])
     try:  # the reason, for the message only
         with open(os.path.expanduser("~/.local/state/altention/last_alive-update")) as f:
             reason = (json.load(f).get("blocked") or {}).get("why") or ""
     except Exception:
         reason = ""
-    return "上游 %s 被擋（%s）：%s" % (refuse[:12], " ".join(reason.split())[:160] or "原因沒有記下", then)
+    return alt_text.t("sync.upstream_refused", refused=refuse[:12], why=" ".join(reason.split())[:160] or alt_text.t("sync.no_reason"),
+                      then=then)
 
 
 SETTINGS = ("machines.json", "plugins.json")  # the instance's settings, checked before the instance is moved
@@ -1576,14 +1598,14 @@ def settings_problem(repo, rev):
     for name in SETTINGS:
         r = repo.git("ls-tree", "--name-only", rev, "--", name, timeout=60)
         if r.returncode != 0:
-            raise Unread("讀不到 %s 的 %s（%s）" % (rev[:12], name, (r.stderr.strip() or r.stdout.strip())[:120]))
+            raise Unread(alt_text.t("sync.rev_unread", v1=rev[:12], name=name, v2=(r.stderr.strip() or r.stdout.strip())[:120]))
         if not r.stdout.strip():
             if name == "machines.json":
                 here = repo.git("ls-tree", "--name-only", "HEAD", "--", name, timeout=60)
                 if here.returncode != 0:
-                    raise Unread("讀不到 HEAD 的 %s（%s）" % (name, (here.stderr.strip() or here.stdout.strip())[:120]))
+                    raise Unread(alt_text.t("sync.head_unread", name=name, v1=(here.stderr.strip() or here.stdout.strip())[:120]))
                 if here.stdout.strip():
-                    return "machines.json 被刪了（這台有、上游沒有：接上之後會變成只有這一台）"
+                    return alt_text.t("sync.machines_deleted")
             continue  # not in the tree, and not here either: nothing to parse (config reads it as no file)
         try:
             raw = subprocess.run(limited(["git", "-C", repo.path, "show", "%s:%s" % (rev, name)], 60),
@@ -1591,9 +1613,9 @@ def settings_problem(repo, rev):
                                  pass_fds=(repo.lock_fd,) if repo.lock_fd is not None else ()).stdout
             data = json.loads(raw.decode("utf-8"))
         except (OSError, subprocess.SubprocessError) as e:
-            raise Unread("讀不到 %s 的 %s（%s）" % (rev[:12], name, str(e)[:120]))
+            raise Unread(alt_text.t("sync.rev_unread", v1=rev[:12], name=name, v2=str(e)[:120]))
         except ValueError as e:  # UnicodeDecodeError is one
-            return "%s 讀不出來（%s）" % (name, str(e)[:120])
+            return alt_text.t("sync.name_unread", name=name, v1=str(e)[:120])
         why = settings_data_problem(name, data)
         if why:
             return why
@@ -1603,17 +1625,17 @@ def settings_problem(repo, rev):
 def settings_data_problem(name, data):
     """Why one of SETTINGS, read as `data`, is not to be taken, or "" (settings_problem's checks of its shape)."""
     if not isinstance(data, dict):
-        return "%s 不是 JSON 物件" % name
+        return alt_text.t("sync.not_json_object", name=name)
     fmt = data.get("format", 1)
     if type(fmt) is not int or fmt < 1:
-        return "%s 的格式 %s 不是 1 以上的整數" % (name, json.dumps(fmt)[:20])
+        return alt_text.t("sync.format_wrong", name=name, v1=json.dumps(fmt)[:20])
     for key, value in data.items():
         if key != "format" and not key.startswith("_") and not isinstance(value, dict):
-            return "%s 的 %s 不是物件" % (name, key)
+            return alt_text.t("sync.key_not_object", name=name, v1=key)
     for key in ENTRIES[name]:
         for entry, value in (data.get(key) or {}).items():
             if not entry.startswith("_") and not isinstance(value, dict):
-                return "%s 的 %s.%s 不是物件" % (name, key, entry)
+                return alt_text.t("sync.entry_not_object", name=name, v1=key, entry=entry)
     return ""
 
 
@@ -1629,9 +1651,9 @@ def instance_paths(instance):
                 with open(os.path.join(instance, p), "rb") as f:
                     why = settings_data_problem(p, json.loads(f.read().decode("utf-8")))
             except (OSError, ValueError) as e:
-                why = "%s 讀不出來（%s）" % (p, str(e)[:120])
+                why = alt_text.t("sync.p_unread", p=p, v1=str(e)[:120])
             if why:
-                _alert_plain("sync", "settings-broken", "%s：這一輪沒有提交（別台會因此擋下實例的更新），修好之後下一輪就會提交" % why)
+                _alert_plain("sync", "settings-broken", alt_text.t("sync.settings_not_committed", why=why))
                 continue
         out.append(p)
     return out
@@ -1651,11 +1673,11 @@ def instance_held(note=None):
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as e:
-        (note or (lambda t: _alert_plain("sync", "held-unreadable", t)))("讀不出 %s（%s），當成沒有被擋的紀錄" % (held_path(), e))
+        (note or (lambda t: _alert_plain("sync", "held-unreadable", t)))(alt_text.t("sync.held_unread_v", v1=held_path(), e=e))
         return {}
     if not isinstance(got, dict) or not isinstance(got.get("hash"), str) or \
             type(got.get("since", 0)) not in (int, float) or type(got.get("at", 0)) not in (int, float):
-        (note or (lambda t: _alert_plain("sync", "held-unreadable", t)))("%s 的內容不對，當成沒有被擋的紀錄" % held_path())
+        (note or (lambda t: _alert_plain("sync", "held-unreadable", t)))(alt_text.t("sync.held_wrong", v1=held_path()))
         return {}
     return got
 
@@ -1688,22 +1710,22 @@ def update_instance(repo, take=False):
         return code, note, ""
     r = repo.git("fetch", "-q")
     if r.returncode != 0:
-        return 1, "fetch 失敗：%s" % (r.stderr.strip() or r.stdout.strip())[:300], ""
+        return 1, alt_text.t("sync.fetch_failed", v1=(r.stderr.strip() or r.stdout.strip())[:300]), ""
     up = repo.git("rev-parse", "@{u}", timeout=20).stdout.strip()
     if not up:
-        return 1, "讀不到實例的上游是哪個 commit，沒有更新", ""
+        return 1, alt_text.t("sync.instance_upstream_unread"), ""
     old = instance_held()
     if take or repo.git("merge-base", "--is-ancestor", up, "HEAD", timeout=20).returncode == 0:
         code, note = update(repo, to=up)
         if code == 0:
             if take and old and repo.git("merge-base", "--is-ancestor", old["hash"], "HEAD", timeout=20).returncode == 0:
-                note = "越過了被擋的 %s（%s）" % (old["hash"][:12], old.get("why") or "原因沒有記下")
+                note = alt_text.t("sync.passed_refused", refused=old["hash"][:12], why=old.get("why") or alt_text.t("sync.no_reason"))
             _write_held({})  # taken by a person, or nothing new to take (already in HEAD)
         return code, note, ""
     try:
-        why = (old.get("why") or "原因沒有記下") if old.get("hash") == up else settings_problem(repo, up)
+        why = (old.get("why") or alt_text.t("sync.no_reason")) if old.get("hash") == up else settings_problem(repo, up)
     except Unread as e:
-        held = "這一輪%s，沒有接上實例上游 %s（不算被擋，下一輪再看）" % (e, up[:12])
+        held = alt_text.t("sync.instance_unread_round", e=e, v1=up[:12])
         _alert_plain("sync", "instance-unread", held)
         return 0, None, held
     if not why:
@@ -1715,10 +1737,21 @@ def update_instance(repo, take=False):
     now = time.time()
     _write_held({"hash": up, "why": why, "ahead": ahead, "at": now,
                  "since": old.get("since", now) if old.get("hash") == up else now})
-    held = ("實例上游 %s 被擋（%s）：這台的實例有 %s 個 commit 還沒推出去，等上游修好（修好後下一輪自動推）；"
-            "確定是檢查誤擋時，從控制端跑 python3 ops/apply.py %s" % (up[:12], why, ahead, _host()))
+    held = (alt_text.t("sync.instance_held", v1=up[:12], why=why, ahead=ahead, v2=_host()))
     _alert_plain("sync", "instance-held", held)
     return 0, None, held
+
+
+REPEAT = " ×%d"  # an alert's count, after its words: no words of any language (i18n 2b; the launchers import nothing)
+
+
+def repeats(said):
+    """How many times an alert row's text says it came: its " ×N", or the "（共 N 次）" of rows written before; 1."""
+    head, mark, count = said.rpartition(" ×")
+    if mark and count.isdigit():
+        return int(count)
+    head, mark, count = said.rpartition("（共 ")  # i18n: keep (rows an engine before i18n 2b-d wrote)
+    return int(count[:-3]) if mark and count.endswith(" 次）") and count[:-3].isdigit() else 1  # i18n: keep (same)
 
 
 def add_alert(rows, stamp, source, kind, text, keep=200):
@@ -1729,9 +1762,8 @@ def add_alert(rows, stamp, source, kind, text, keep=200):
     for i in range(len(rows) - 1, -1, -1):  # an earlier row of the same source and kind: this one takes its place
         row = rows[i].rstrip("\n").split("\t", 3)
         if len(row) == 4 and row[1] == source and row[2] == kind:
-            head, mark, count = row[3].rpartition("（共 ")
-            n = int(count[:-3]) + 1 if mark and count.endswith(" 次）") and count[:-3].isdigit() else 2
-            text, rows = "%s（共 %d 次）" % (text, n), rows[:i] + rows[i + 1:]
+            n = repeats(row[3]) + 1
+            text, rows = text + REPEAT % n, rows[:i] + rows[i + 1:]
             break
     return (rows + ["%s\t%s\t%s\t%s\n" % (stamp, source, kind, text)])[-keep:]
 
@@ -1764,8 +1796,7 @@ def engine_moved(repo, before):
         from altention import update as altupdate
         return altupdate.after_move(repo, before, now)
     except Exception as e:
-        _alert_plain("sync", "after-move", "引擎動到 %s，但沒能裝機器人的套件、寫重啟旗標（%s: %s）：機器人可能還在跑舊版；"
-                     "在這台的引擎跑 dcbot/install.sh，再 !restart" % (now[:12], type(e).__name__, e))
+        _alert_plain("sync", "after-move", alt_text.t("sync.bot_packages_failed", v1=now[:12], name=type(e).__name__, e=e))
         return False
 
 
@@ -1776,7 +1807,7 @@ def install_pending():
         from altention import update as altupdate
         return altupdate.install_pending(_alert_plain)
     except Exception as e:
-        _alert_plain("sync", "deps", "裝機器人的套件這一步出錯（%s: %s）" % (type(e).__name__, e))
+        _alert_plain("sync", "deps", alt_text.t("sync.bot_packages_error", name=type(e).__name__, e=e))
         return ""
 
 
@@ -1792,19 +1823,19 @@ def main(argv):
         return 0
     if len(argv) == 3 and argv[0] == "--allow-delete":
         allow_delete(argv[1], argv[2])
-        print("下一輪同步會提交 %s 裡的刪除（24 小時內有效，用一次）" % argv[2])
+        print(alt_text.t("sync.allow_delete_set", v1=argv[2]))
         return 0
     if argv:
-        print("用法：python3 -m altention.sync    或    python3 -m altention.sync --allow-delete REPO FOLDER")
+        print(alt_text.t("sync.usage"))
         return 2
     st = run(lambda text: print(text))
     if st.get("skipped"):
-        print("不同步：%s" % st["skipped"])
+        print(alt_text.t("sync.skipped", skipped=st["skipped"]))
         print("ALT-SYNC-DONE")
         return 0
     bad = [p for p in ("engine", "instance") if st.get(p) and not st[p].get("ok")]
     for p in bad:
-        print("%s：%s" % (p, st[p].get("error")))
+        print(alt_text.t("sync.part_error", p=p, v1=st[p].get("error")))
     print("ALT-SYNC-DONE")  # cron_sync.py: this round came to its end (else it fast-forwards by plain git)
     return 1 if bad or st.get("config_error") else 0
 

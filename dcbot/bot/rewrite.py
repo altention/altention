@@ -28,6 +28,8 @@ import uuid
 from altention.sources import check as srccheck
 
 from . import config
+from .childwait import reap
+from altention import text as alt_text
 
 TIMEOUT, MAX_TIMEOUT = 30, 60
 SHOW_AFTER = 5        # seconds a rewrite may take before the channel is told it is being laid out
@@ -65,7 +67,7 @@ def choose(rows=None):
     said = (spec or {}).get("plugin")
     if said != chosen["said"]:
         chosen["said"] = said
-        print("[rewrite] %s" % ("replies are rewritten by %s%s" % (said, "（另有 %d 個插件也宣告了 rewrite，只用 order 最小的這個）"
+        print("[rewrite] %s" % ("replies are rewritten by %s%s" % (said, " (%d other plugins also declare rewrite: only the one with the lowest order is used)"
                                                                    % spec["others"] if spec["others"] else "")
                                 if said else "no plugin rewrites replies"), flush=True)
     chosen["spec"] = spec
@@ -101,11 +103,13 @@ async def run(spec, text, started=None):
             out, err = await asyncio.wait_for(proc.communicate((text or "").encode("utf-8")), spec["timeout"])
         except asyncio.TimeoutError:
             kill(proc)
-            await proc.wait()
-            return None, "%d 秒沒有結束" % spec["timeout"], token
+            await reap(proc)
+            return None, alt_text.t("rewrite.timed_out", timeout=spec["timeout"]), token
         if proc.returncode != 0:
             tail = [l for l in err.decode("utf-8", "replace").splitlines() if l.strip()][-1:]
-            return None, "結束碼 %d%s" % (proc.returncode, "：" + tail[0][:200] if tail else ""), token
+            if tail:
+                return None, alt_text.t("rewrite.exit_code_said", returncode=proc.returncode, said=tail[0][:200]), token
+            return None, alt_text.t("rewrite.exit_code", returncode=proc.returncode), token
         return read(out, folder, token)
     except Exception as e:
         traceback.print_exc()
@@ -158,27 +162,27 @@ def read(out, folder, token):
     try:
         got = json.loads(out.decode("utf-8"))
     except ValueError:
-        return None, "輸出不是 JSON", token
+        return None, alt_text.t("rewrite.not_json"), token
     if not isinstance(got, list) or not got:
-        return None, "輸出不是一串訊息", token
+        return None, alt_text.t("rewrite.not_a_list"), token
     msgs, home = [], os.path.realpath(folder)
     for m in got:
         if not isinstance(m, dict) or not isinstance(m.get("text"), str) or not isinstance(m.get("images", []), list):
-            return None, "訊息的格式不對", token
+            return None, alt_text.t("rewrite.bad_message"), token
         pics, srcs, given = [], [], m.get("sources") if isinstance(m.get("sources"), dict) else {}
         for p in m.get("images", []):
             real = os.path.realpath(p) if isinstance(p, str) else ""
             name = os.path.basename(real)
             if os.path.dirname(real) != home or not (name.startswith(token + "-") and name.endswith(".png")) \
                     or not os.path.isfile(real):
-                return None, "圖片不在機器人給的地方：%s" % str(p)[:200], token
+                return None, alt_text.t("rewrite.image_elsewhere", path=str(p)[:200]), token
             pics.append(real)
             srcs.append(srccheck(given[p])[0] if isinstance(p, str) and p in given else None)
         if not m["text"] and not pics:
             continue
         msgs.append((m["text"], pics, srcs) if any(srcs) else (m["text"], pics))
     if not msgs:
-        return None, "沒有任何內容", token
+        return None, alt_text.t("rewrite.empty"), token
     return msgs, None, token
 
 

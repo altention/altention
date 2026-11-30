@@ -9,15 +9,18 @@ accent colour named on its first line (「▌〔黃〕」); a Section's words wi
 「〔檔案：name〕」; a separator an empty line; a reply 「↪ 回覆 誰：前 50 字」; a sticker, a poll, a voice message;
 a forward's message through the same function. Attachments are not listed here: the callers list them (with their
 URLs) as they did.
-Standard library only (tools/dcctl runs it with the system Python); Python 3.8.
+Standard library and the engine's altention.text only (tools/dcctl runs it with the system Python, the engine on
+its path); Python 3.8.
 """
+from altention import text as alt_text
 
 TEXT, CONTAINER, SECTION, ROW, BUTTON = 10, 17, 9, 1, 2
 SELECTS = (3, 5, 6, 7, 8)
 THUMBNAIL, GALLERY, FILE, SEPARATOR = 11, 12, 13, 14
 VOICE = 1 << 13  # a message's flags: a voice message
-COLOURS = (("紅", (0xE7, 0x4C, 0x3C)), ("橘", (0xE6, 0x7E, 0x22)), ("黃", (0xF1, 0xC4, 0x0F)), ("綠", (0x2E, 0xCC, 0x71)),
-           ("藍", (0x34, 0x98, 0xDB)), ("紫", (0x9B, 0x59, 0xB6)), ("灰", (0x95, 0xA5, 0xA6)))
+COLOURS = (("red", (0xE7, 0x4C, 0x3C)), ("orange", (0xE6, 0x7E, 0x22)), ("yellow", (0xF1, 0xC4, 0x0F)),
+           ("green", (0x2E, 0xCC, 0x71)), ("blue", (0x34, 0x98, 0xDB)), ("purple", (0x9B, 0x59, 0xB6)),
+           ("grey", (0x95, 0xA5, 0xA6)))  # the name is said through the table: msgtext.colour.<name>
 REPLY_CHARS = 50
 
 
@@ -26,7 +29,7 @@ def colour_name(value):
     if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFFFFFF:
         return None
     rgb = ((value >> 16) & 255, (value >> 8) & 255, value & 255)
-    return min(COLOURS, key=lambda c: sum((a - b) ** 2 for a, b in zip(rgb, c[1])))[0]
+    return alt_text.t("msgtext.colour." + min(COLOURS, key=lambda c: sum((a - b) ** 2 for a, b in zip(rgb, c[1])))[0])
 
 
 def _str(v):
@@ -41,7 +44,7 @@ def embed_rows(e):
     for f in e.get("fields") or []:
         if isinstance(f, dict):
             name, value = _str(f.get("name")), _str(f.get("value"))
-            rows.append("%s：%s" % (name, value) if name and value else name or value)
+            rows.append(alt_text.t("msgtext.field", name=name, value=value) if name and value else name or value)
     rows.append(_str((e.get("footer") or {}).get("text")))
     return [r for r in rows if r]
 
@@ -55,9 +58,9 @@ def _beside(c):
     """What sits beside a Section's words: a button, a thumbnail."""
     t = c.get("type") if isinstance(c, dict) else None
     if t == BUTTON:
-        return "〔按鈕：%s〕" % (_str(c.get("label")) or _str((c.get("emoji") or {}).get("name")) or "?")
+        return alt_text.t("msgtext.button", label=_str(c.get("label")) or _str((c.get("emoji") or {}).get("name")) or "?")
     if t == THUMBNAIL:
-        return "〔圖：%s〕" % (_media(c) or "沒有描述")
+        return alt_text.t("msgtext.image", description=_media(c) or alt_text.t("msgtext.no_description"))
     return ""
 
 
@@ -74,7 +77,7 @@ def component_rows(items):
             inner = component_rows(c.get("components"))
             name = colour_name(c.get("accent_color"))
             if name:
-                inner = ["〔%s〕%s" % (name, inner[0] if inner else "")] + inner[1:]
+                inner = [alt_text.t("msgtext.colour_line", colour=name, first=inner[0] if inner else "")] + inner[1:]
             out.extend("▌" + r for r in inner)
         elif t == SECTION:
             words = component_rows(c.get("components"))
@@ -85,25 +88,26 @@ def component_rows(items):
         elif t == ROW:
             buttons = [_str(b.get("label")) or _str((b.get("emoji") or {}).get("name")) or "?"
                        for b in c.get("components") or [] if isinstance(b, dict) and b.get("type") == BUTTON]
-            selects = [_str(s.get("placeholder")) or "選一個" for s in c.get("components") or []
+            selects = [_str(s.get("placeholder")) or alt_text.t("msgtext.pick_one") for s in c.get("components") or []
                        if isinstance(s, dict) and s.get("type") in SELECTS]
             if buttons:
-                out.append("〔按鈕：%s〕" % "｜".join(buttons))
-            out.extend("〔選單：%s〕" % s for s in selects)
+                out.append(alt_text.t("msgtext.button", label=alt_text.t("msgtext.sep").join(buttons)))
+            out.extend(alt_text.t("msgtext.select", placeholder=s) for s in selects)
         elif t in SELECTS:
-            out.append("〔選單：%s〕" % (_str(c.get("placeholder")) or "選一個"))
+            out.append(alt_text.t("msgtext.select", placeholder=_str(c.get("placeholder")) or alt_text.t("msgtext.pick_one")))
         elif t == BUTTON:
-            out.append("〔按鈕：%s〕" % (_str(c.get("label")) or "?"))
+            out.append(alt_text.t("msgtext.button", label=_str(c.get("label")) or "?"))
         elif t == GALLERY:
             items_ = [i for i in c.get("items") or [] if isinstance(i, dict)]
-            said = "、".join(d for d in (_media(i) for i in items_) if d)
-            out.append("〔圖 %d 張%s〕" % (len(items_), "：" + said if said else ""))
+            said = alt_text.items(d for d in (_media(i) for i in items_) if d)
+            out.append(alt_text.tn("msgtext.images_said", len(items_), said=said) if said
+                       else alt_text.tn("msgtext.images", len(items_)))
         elif t == THUMBNAIL:
             out.append(_beside(c))
         elif t == FILE:
             f = c.get("file") if isinstance(c.get("file"), dict) else {}
             url = _str(f.get("url"))
-            out.append("〔檔案：%s〕" % (_str(c.get("name")) or url.split("attachment://", 1)[-1].rsplit("/", 1)[-1] or "?"))
+            out.append(alt_text.t("msgtext.file", name=_str(c.get("name")) or url.split("attachment://", 1)[-1].rsplit("/", 1)[-1] or "?"))
         elif t == SEPARATOR:
             out.append("")
         elif isinstance(c.get("components"), list):  # a kind not known here: its parts still read
@@ -116,9 +120,9 @@ def reply_line(ref):
     if not isinstance(ref, dict):
         return ""
     a = ref.get("author") or {}
-    who = "機器人" if a.get("bot") else (_str(a.get("global_name")) or _str(a.get("username")) or "?")
+    who = alt_text.t("msgtext.bot") if a.get("bot") else (_str(a.get("global_name")) or _str(a.get("username")) or "?")
     words = " ".join(text_of(ref, reply=False).split())
-    return "↪ 回覆 %s：%s" % (who, words[:REPLY_CHARS] + ("…" if len(words) > REPLY_CHARS else ""))
+    return alt_text.t("msgtext.reply", who=who, words=words[:REPLY_CHARS] + ("…" if len(words) > REPLY_CHARS else ""))
 
 
 def text_of(m, reply=True):
@@ -135,18 +139,18 @@ def text_of(m, reply=True):
     rows.extend(component_rows(m.get("components")))
     for s in m.get("sticker_items") or m.get("stickers") or []:
         if isinstance(s, dict):
-            rows.append("〔貼圖：%s〕" % (_str(s.get("name")) or "?"))
+            rows.append(alt_text.t("msgtext.sticker", name=_str(s.get("name")) or "?"))
     poll = m.get("poll")
     if isinstance(poll, dict):
         q = _str((poll.get("question") or {}).get("text"))
         answers = [_str((a.get("poll_media") or {}).get("text")) for a in poll.get("answers") or [] if isinstance(a, dict)]
-        rows.append("〔投票：%s〕" % "｜".join(x for x in [q] + answers if x))
+        rows.append(alt_text.t("msgtext.poll", choices=alt_text.t("msgtext.sep").join(x for x in [q] + answers if x)))
     if isinstance(m.get("flags"), int) and m["flags"] & VOICE:
         secs = next((a.get("duration_secs") for a in m.get("attachments") or [] if isinstance(a, dict)), None)
-        rows.append("〔語音 %s 秒〕" % (int(secs) if isinstance(secs, (int, float)) else "?"))
+        rows.append(alt_text.t("msgtext.voice", secs=int(secs) if isinstance(secs, (int, float)) else "?"))
     for snap in m.get("message_snapshots") or []:  # a forward: the original is here, not in content
         inner = (snap or {}).get("message") if isinstance(snap, dict) else None
-        rows.append("[轉發] " + (text_of(inner, reply=False) if isinstance(inner, dict) else "") or "[轉發] （沒有文字）")
+        rows.append(alt_text.t("msgtext.forwarded") + (text_of(inner, reply=False) if isinstance(inner, dict) else "") or alt_text.t("msgtext.forwarded_empty"))
     return "\n".join(r for r in rows if r is not None).strip("\n")
 
 

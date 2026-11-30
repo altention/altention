@@ -33,7 +33,7 @@ import time
 def ccusage(*args, zone=None):
     bins = sorted(glob.glob(os.path.expanduser("~/.local/opt/node-*/bin")))
     if not bins:
-        raise SystemExit("沒有 ccusage：先跑 usage/install-node.sh")
+        raise SystemExit("沒有 ccusage：先跑 usage/install-node.sh")  # i18n: keep (run over ssh, stdlib only)
     env = dict(os.environ, PATH=bins[-1] + os.pathsep + os.environ.get("PATH", ""))
     # the setting's zone, else no -z: ccusage then takes this machine's (measured); collect.py's today goes the same way
     out = subprocess.run(["ccusage"] + list(args) + ["--json"] + (["-z", zone] if zone else []), stdout=subprocess.PIPE,
@@ -189,7 +189,7 @@ def short(cwd):
     if not cwd:
         return "?"
     if cwd.startswith(("/tmp/", "/private/tmp/", "/var/folders/")):
-        return "（暫存資料夾）"
+        return "（暫存資料夾）"  # i18n: keep (a name sent back; project_names may use it)
     path = cwd.rstrip("/")
     while path and path != "/":
         if os.path.exists(os.path.join(path, ".git")):

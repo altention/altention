@@ -32,8 +32,9 @@ the bot's log when it begins, and one when it works again.
 """
 import json
 import os
-import re
 import time
+
+from altention import text as alt_text
 
 from . import config
 
@@ -44,7 +45,6 @@ on = False       # the running bot's (start()); until then note() writes nothing
 failing = False  # the last write did not work: said once when it begins, once when it is over
 said = {}        # channel id -> line() of what Claude last said there (tmux_bridge keeps it): a menu's or a plan's text
 LINE_MAX = 80
-SENTENCE_END = re.compile(r"[。！？]|[.!?](?=\s|$)")
 
 
 def line(text, limit=LINE_MAX):
@@ -72,9 +72,7 @@ def line(text, limit=LINE_MAX):
         if s:
             first = s
             break
-    end = SENTENCE_END.search(first)
-    if end:
-        first = first[:end.end()]
+    first = alt_text.first_sentence(first)  # (a sentence ends in any language: altention/text.py)
     flat = " ".join("".join(c if c.isprintable() else " " for c in first).split())
     return (flat[:limit - 1] + "…" if len(flat) > limit else flat) or None
 
