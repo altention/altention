@@ -619,11 +619,9 @@ def _load_at_newer(repo, tag):
 def _when_words(w):
     if not isinstance(w, dict):
         return str(w)
-    if "every" in w:
-        return alt_text.t("plugin_update.every", every=w["every"])
-    if "at" in w:
-        days = w.get("days", "daily")
-        return "%s %s" % (alt_text.t("plugin_update.daily") if days in ("daily", None) else alt_text.t("plugin_update.weekly") + ",".join(days), w["at"])
+    words = plugin.schedule_when_words(w)
+    if words is not None:
+        return words
     if "once" in w:
         return alt_text.t("plugin_update.once", once=w["once"])
     return json.dumps(w, ensure_ascii=False)

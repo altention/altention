@@ -1,0 +1,4 @@
+- `{{chat_channel}}`: everyday conversation; Claude works in your settings folder (instance).
+- `{{audit_channel}}`: everything the bot did is recorded here (going online, deploys and rollbacks are reported here too).
+- `#notifications`: notifications that belong to no project.
+- **To have the bot change itself**: make a new channel (any name, say `#bot-dev`), pick 🤖 Claude conversation on its setup card, and pick the engine folder `{{engine}}` at 📁.

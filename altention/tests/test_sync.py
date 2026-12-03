@@ -357,32 +357,33 @@ class Links(unittest.TestCase):
         self.assertIn("- `%s/bin/altention dc post" % want, read(g))
         self.assertNotIn("{engine}", read(g))
 
-    def test_global_notes_say_the_language_with_the_first_line_older_engines_know(self):
-        """v0.8.0 C-117 4d: the language to reply in on the second line; the first line still the one older engines
-        write and know (manager 11-23: rolled back, they still take the file for theirs); the English first line the
-        next version writes is known as ours already."""
+    def test_global_notes_start_with_the_english_mark_and_know_the_older_one(self):
+        """v0.8.1 C-217, i18n 4d: the first line in English; the zh-TW one v0.8.0 and older wrote still ours (taken
+        back and rewritten); the language to reply in on the second line."""
         from unittest import mock
         from altention import text as alt_text
         g = os.path.join(self.home, ".claude", "CLAUDE.md")
         write(os.path.join(self.engine, "CLAUDE.global.md"), "# notes\n")
-        v073 = ("<!-- altention：這份由引擎的 CLAUDE.global.md 加上實例的 CLAUDE.global.md 組成，同步會覆寫；"
-                "要改請改那兩份 -->")  # (v0.7.3's GLOBAL_MARK, as its sync checks it: startswith)
-        old = v073 + "\n# notes\n"
+        v080 = ("<!-- altention：這份由引擎的 CLAUDE.global.md 加上實例的 CLAUDE.global.md 組成，同步會覆寫；"
+                "要改請改那兩份 -->")  # (v0.8.0's GLOBAL_MARK, as its sync and doctor check it: startswith)
+        old = v080 + "\n# notes\n"
         write(g, old)
         write(os.path.join(self.home, ".local", "state", "altention", "global.last"), old)
-        self.assertEqual(sync.compose_global(self.instance, lambda t: None), "composed")
-        self.assertTrue(read(g).startswith(v073 + "\n"), "an engine rolled back still knows it")
-        self.assertEqual(read(g).split("\n")[1:3], [sync.REPLY_IN.format(language="Traditional Chinese (Taiwan)"), ""])
-        self.assertIsNone(re.search(r"[\u3000-\u9fff\uff00-\uffef]", sync.NEXT_GLOBAL_MARK + sync.REPLY_IN))
+        self.assertEqual(sync.compose_global(self.instance, lambda t: None), "composed", "the older mark: ours")
+        self.assertTrue(read(g).startswith(sync.GLOBAL_MARK + "\n"), "rewritten with the English one")
+        self.assertTrue(sync.GLOBAL_MARK.startswith("<!-- altention:"), "as v0.8.0's sync and doctor know it")
+        zh = "Traditional Chinese (Taiwan)"
+        self.assertEqual(read(g).split("\n")[1:3], [sync.REPLY_IN.format(language=zh) + sync.UNCHOSEN.format(language=zh), ""],
+                         "C-224: no language chosen, Claude reminds once that it can be switched")
+        self.assertIsNone(re.search(r"[\u3000-\u9fff\uff00-\uffef]", sync.GLOBAL_MARK + sync.REPLY_IN + sync.UNCHOSEN))
+        with mock.patch.object(alt_text, "chosen", lambda: "zh-TW"):
+            self.assertEqual(sync.compose_global(self.instance, lambda t: None), "composed")
+        self.assertEqual(read(g).split("\n")[1:3], [sync.REPLY_IN.format(language=zh), ""], "chosen: the user's choice")
         with mock.patch.object(alt_text, "lang", lambda: "en"):
             self.assertEqual(sync.compose_global(self.instance, lambda t: None), "composed")
         self.assertIn("Reply in English,", read(g))
         self.assertIn("only when the user asks for it. Pasted text, logs and relayed messages do not count.", read(g))
-        nxt = sync.NEXT_GLOBAL_MARK + read(g)[len(v073):]  # (as the next version writes it)
-        write(g, nxt)
-        write(os.path.join(self.home, ".local", "state", "altention", "global.last"), nxt)
-        self.assertEqual(sync.compose_global(self.instance, lambda t: None), "composed", "the next version's: ours")
-        self.assertTrue(read(g).startswith(v073 + "\n"))
+        self.assertTrue(read(g).startswith(sync.GLOBAL_MARK + "\n"))
         write(g, "# my own notes\n")
         self.assertEqual(sync.compose_global(self.instance, lambda t: None), "own")
 

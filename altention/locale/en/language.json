@@ -23,5 +23,7 @@
  "language.board_later": "The {name} board changes language at its next run ({when}): the schedule that draws it costs usage or writes data, so it is not run on a switch",
  "language.not_repo": "The instance {path} is not a git repository; nothing changed",
  "language.locked": "The instance is being synced and its lock was not free within 60 seconds; try again shortly",
- "language.global_failed": "The global notes (~/.claude/CLAUDE.md) were not made again ({why}): the next sync makes them"
+ "language.global_failed": "The global notes (~/.claude/CLAUDE.md) were not made again ({why}): the next sync makes them",
+ "language.ask_question": "🌐 No language has been chosen for this installation yet, so the bot, the boards and Claude use {now}. Your messages look like {mine}: which language should they use? (Asked only this once; `altention language set` changes it later too.)",
+ "language.ask_audit": "[language] No language chosen and the owner's last messages are in {mine} (the installation speaks {now}): asked once in #chat which language to use"
 }

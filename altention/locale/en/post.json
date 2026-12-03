@@ -41,6 +41,8 @@
  "post.json_not_json": "altention dc post: --json is not JSON ({e}); nothing was sent",
  "post.board_json_parts": "altention dc post: a --board --json list must hold 1 to {board_parts:d} JSON objects with content (one per message); nothing was sent",
  "post.json_shape": "altention dc post: --json must be one JSON object with content (one message's payload; with --board also a list); nothing was sent",
+ "post.stdin_silent": "altention dc post: nothing came on stdin for {seconds} seconds (it is open, with no text and no end): nothing was sent. Give the text as an argument, or or close stdin (< /dev/null).",
+ "post.stdin_silent_file": "altention dc post: nothing more came on stdin in {seconds} seconds, so the text is taken as empty and the file is sent. To pipe text in, make the command print first, or give the text as an argument.",
  "post.board_json_flags": "altention dc post: --board --json cannot take --edit, --reply-to, --thread-new or --mention (a board is edited in place and @s no one)",
  "post.edit_flags": "altention dc post: --edit only changes the content; it cannot take --reply-to, --thread-new or --silent",
  "post.edit_needs": "altention dc post: --edit needs a message ID",

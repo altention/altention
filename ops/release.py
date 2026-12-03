@@ -156,12 +156,44 @@ def resolve(rev):
 
 
 # ------------------------------------------------------------------------------------------- the checks
-def privacy(rev, said):
-    """The privacy scan of REV's tree with the instance's blacklist: True when clean."""
-    p = subprocess.run([sys.executable, SCAN, rev, "--repo", here(),
-                        "--require-blacklist", "--summary"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       universal_newlines=True, timeout=600)
+def third_party(rev, said):
+    """An external plugin's own privacy.json (in REV's tree, so it is reviewed with the plugin) may list files that
+    are somebody else's: "third_party" (C-237; tools/privacy-scan says which patterns are allowed). [] when
+    it lists none; None (said) when the file or the list cannot be read."""
+    p = git("show", "%s:privacy.json" % rev)
+    if p.returncode != 0:
+        return []  # no such file in the tree: nothing declared
+    try:
+        got = json.loads(p.stdout).get("third_party", [])
+    except (ValueError, AttributeError):
+        said.append(alt_text.t("release.third_party_unreadable"))
+        return None
+    if not isinstance(got, list) or not all(isinstance(x, str) for x in got):
+        said.append(alt_text.t("release.third_party_unreadable"))
+        return None
+    return got
+
+
+def privacy(rev, said, name=None):
+    """The privacy scan of REV's tree with the instance's blacklist: True when clean. name: an external plugin's,
+    which may declare third-party files in its privacy.json (the engine's own release declares none)."""
+    declared = third_party(rev, said) if name is not None else []
+    if declared is None:
+        return False
+    cmd = [sys.executable, SCAN, rev, "--repo", here(), "--require-blacklist", "--summary"]
+    for pattern in declared:
+        cmd += ["--third-party", pattern]
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=600)
     if p.returncode == 0:
+        if declared:  # the files the plugin asked to be taken as other people's, in the release's report (from the
+            q = subprocess.run([a for a in cmd if a != "--summary"] + ["--json"],  # scan's JSON, not its words)
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=600)
+            try:
+                got = json.loads(q.stdout)["third_party"]["files"]
+                print("第三方檔：%d 個檔、豁免通用樣式 %d 筆" % (len(got), sum(f["waived"] for f in got)))
+            except (ValueError, KeyError, TypeError):
+                said.append("第三方檔的報告讀不出來")
+                return False
         return True
     lines = [x for x in p.stdout.strip().splitlines() if x.strip()]
     why = {1: "個資掃描找到東西", 2: "沒有實例的黑名單（privacy.json 要列 terms）", 3: "個資掃描本身失敗"}.get(p.returncode, "個資掃描結束碼 %d" % p.returncode)
@@ -430,6 +462,8 @@ SKILL_RUNS = re.compile(r"\b(?:dcbot|ops)/[A-Za-z0-9_.][A-Za-z0-9_./-]*")  # eng
 DC_USE = re.compile(r"\bdc\b[\"']?\s*,?\s*[\"']?(post|notify|read)\b")  # altention dc post, [.., "dc", "post"]
 USES_RUN = re.compile(r"\bplugins\b[\"']?\s*,?\s*[\"']?uses\b")  # altention plugins uses, [.., "plugins", "uses"]
 LANGUAGE_RUN = re.compile(r"\baltention\b[\"']?\s*,?\s*[\"']?language\b")  # altention language, [.., "language"]: text
+# [launcher, "language"]: the engine's launcher held in a variable (C-225: Activity's lib/activity/text.py)
+LANGUAGE_RUN_VAR = re.compile(r"\[\s*[A-Za-z_][\w.]*\s*,\s*[\"']language[\"']\s*[,\]]")
 SKILL_FILE = re.compile(r"(^|/)skills/.*\.md$|(^|/)SKILL\.md$")
 SKIPPED = re.compile(r"(^|/)(tests?|docs)/|(^|/)test_[^/]*\.py$|\.md$")  # not what the plugin runs
 
@@ -568,7 +602,7 @@ def derived_uses(path, text):
             out.setdefault("tokens", n)
         if path != "plugin.json" and USES_RUN.search(line):
             out.setdefault("plugin.format", n)
-        if path != "plugin.json" and LANGUAGE_RUN.search(line):
+        if path != "plugin.json" and (LANGUAGE_RUN.search(line) or LANGUAGE_RUN_VAR.search(line)):
             out.setdefault("text", n)
     return out
 
@@ -881,7 +915,7 @@ def run(action, version, rev, push, name=None):
     repo, author = settings(name)
     commit, tree = resolve(rev)
     print("要發佈的：%s%s（tree %s）" % ("插件 %s 的 " % name if name else "", commit[:12], tree[:12]))
-    clean = privacy(commit, said)
+    clean = privacy(commit, said, name)
     main, tags = fetch_public(repo)
     print("公開 repo：%s" % ("main 在 %s，發佈過 %s" % (main[:12], "、".join(sorted(tags)) or "（沒有 tag）") if main else "還是空的（這是第一版）"))
     linted = lint(commit, said, name, last=main or None)

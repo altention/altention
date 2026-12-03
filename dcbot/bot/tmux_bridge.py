@@ -2583,13 +2583,19 @@ class TmuxBridge(object):
         what, detail = events.failure(ev)  # (by the API's error code, as the connector passes it on)
         st = self.host.channels_state.get(str(ch.id))
         b = blocked.put(st, "api_error", self.machine_of(st), detail=what, why=ev.get("dc_why")) if st is not None else None
-        view = discord.ui.View(timeout=None)
-        view.add_item(discord.ui.Button(label=alt_text.t("tmuxb.button_retry"), custom_id="retry:%d" % ch.id, style=discord.ButtonStyle.primary))
+        login = ev.get("dc_why") == "authentication_failed"
+        view = None
+        if not login:  # (C-240: a lost login is not mended by going on, however often 「再試一次」 is pressed: how to log
+            # in again instead; once logged in, the owner sends the message again)
+            view = discord.ui.View(timeout=None)
+            view.add_item(discord.ui.Button(label=alt_text.t("tmuxb.button_retry"), custom_id="retry:%d" % ch.id, style=discord.ButtonStyle.primary))
+        how = self.login_retry_how(st) if login else alt_text.t("tmuxb.retry_how")
         msg = None
         try:
-            msg = await deliver.deliver(ch, (alt_text.t("tmuxb.turn_broken", what=what, v1="\n" + events.quote(detail, 1500) if detail else "", v2=alt_text.t("tmuxb.retry_how"))),
-                                        view=view, intent="card")
-            view.stop()
+            msg = await deliver.deliver(ch, (alt_text.t("tmuxb.turn_broken", what=what, v1="\n" + events.quote(detail, 1500) if detail else "", v2=how)),
+                                        intent="card", **({"view": view} if view is not None else {}))
+            if view is not None:
+                view.stop()
         except Exception:
             traceback.print_exc()
         try:  # (C-103) the owner's mention: once for the machine or the installation when they all stop, else here
@@ -2651,6 +2657,14 @@ class TmuxBridge(object):
             return len(remote.inventory().get("machines") or {}) <= 1
         except Exception:
             return True
+
+    def login_retry_how(self, st):
+        """The line under a turn a lost login broke off (C-240): trying again does not help; how to log in again on
+        the conversation's machine (as the notification channel says it: login_lost()), then send it again."""
+        one = self.single_machine()
+        how = messages.call("login_how_one") if one else \
+            messages.call("login_how", machine=(self.machine_of(st) if st is not None else None) or remote.this_machine())
+        return alt_text.t("tmuxb.login_retry_how", how=how)
 
     async def login_lost(self, ch, st):
         """The conversation's machine needs Claude Code logged in again: said once for that machine, in the notification
@@ -3096,16 +3110,21 @@ class TmuxBridge(object):
         self.host.save()
         return True
 
-    async def close(self, ch, kill=True):
+    async def close(self, ch, kill=True, forget=False):
         """End the channel's session (for !reset, !cwd, !mode). Background work in it ends too.
         An attached pane is the owner's own terminal: it is let go of, never killed. `kill=False` (for
-        !detach): only stop following it, whoever opened it."""
+        !detach): only stop following it, whoever opened it. `forget` (a new conversation: !reset, --reset): the
+        session's id is let go of (kept for !resume) before anything is awaited, so a message sent meanwhile (one
+        queued from another channel) opens a new conversation, not the old one with --resume again (#workflow 12-01)."""
         st, rt = self.host.chan(ch), self.rt(ch)
+        sid = st.get("session_id")
+        if forget:
+            sessions.remember(st, st.pop("session_id", None))
         if kill and st.get("home") and st.get("pane"):  # a window the bot opened itself: closed, reopened on demand
             gone = st["pane"]
             where_mod.put(st, pane=None)
-            if st.get("session_id"):  # (its end comes after: from_elsewhere(). Without an id it could not be told: not kept)
-                rt.closed = (rt.closed + [dict(gone, at=time.time(), session=st["session_id"])])[-CLOSED_KEPT:]
+            if sid:  # (its end comes after: from_elsewhere(). Without an id it could not be told: not kept)
+                rt.closed = (rt.closed + [dict(gone, at=time.time(), session=sid)])[-CLOSED_KEPT:]
             await tmuxio.kill_pane(gone)
         elif kill and st.get("tmux") and not st.get("pane"):
             await tmuxio.kill(st["tmux"])

@@ -321,6 +321,7 @@ class Bot(unittest.TestCase):
             host = types.SimpleNamespace(tree=object(), pumping=pumping, audit=audit, sync_menu=sync_menu,
                                          get_guild=lambda gid: "g", tell_language=lambda: 0)
             host.rename_categories = lambda guild, host=host: main.Bot.rename_categories(host, guild)
+            host.word_topics = lambda guild, lang: asyncio.sleep(0)  # (C-220: the topics, a task of their own)
             with mock.patch.object(slash, "relabel", return_value=True), mock.patch.object(slash, "add_catalog"), \
                     mock.patch.object(main.catalog, "load", return_value={}), mock.patch.object(categories, "rename", rename):
                 asyncio.run(main.Bot.menu_language(host))

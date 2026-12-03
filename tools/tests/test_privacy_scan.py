@@ -314,6 +314,128 @@ class Settings(Base):
                          [(1, "channel-name"), (1, "channel-name"), (3, "channel-name")])
 
 
+class FalsePositives(Base):
+    """C-237: shapes that were reported and are nobody's personal information; the same shapes with a real value
+    still are. (Made-up values; the samples came from a plugin's scan.)"""
+
+    def test_a_folder_called_home_is_not_a_home_directory(self):
+        self.commit({"pages/home/page.js": "let a = 1;\n",
+                     "t.py": "url = '/p/demo/home/page.js'\nopen('pages/home/page.js')\n"})
+        self.assertEqual(self.findings()[1]["findings"], [])
+        self.commit({"u.sh": "cd " + REAL_HOME + "\nHOME=" + REAL_HOME + "/x\nx = '" + J(["/Us", "ers/", "zoltan"]) + "'\n"})
+        self.assertEqual([f["line"] for f in self.findings()[1]["findings"] if f["rule"] == "home-path"], [1, 2, 3])
+
+    def test_a_home_below_another_folder_is_still_a_home_directory(self):
+        """Clusters keep homes at /nfs/home/<who>, /mnt/home/<who>: only a path that starts with a plain name is relative."""
+        who = "zoltan"
+        self.commit({"a.txt": "\n".join(["/nfs/home/" + who + "/x", "/mnt/home/" + who, "/data/Users/" + who,
+                                         "~/home/" + who, "file:///home/" + who, "at /nfs/home/" + who]) + "\n"})
+        self.assertEqual([f["line"] for f in self.findings()[1]["findings"]], [1, 2, 3, 4, 5, 6])
+        self.commit({"b.txt": "pages/home/page.js\nsrc/Users/list.js\n./home/" + who + "\nsite/home/" + who + "\n"})
+        self.assertEqual([f["path"] for f in self.findings()[1]["findings"]], ["a.txt"] * 6)
+
+    def test_an_encoded_table_in_minified_code_is_not_an_address(self):
+        self.commit({"dist.js": 'var t="a,5@qOOQQ1G.p1G.p,b@x1y2.c,9@kk.q8";\n'})
+        self.assertEqual(self.findings()[1]["findings"], [])
+        self.commit({"mail.txt": "write to %s or %s\n" % (REAL_MAIL, J(["someone", "@", "corp-mail", ".xn--p1ai"]))})
+        self.assertEqual([f["rule"] for f in self.findings()[1]["findings"]], ["email", "email"])
+
+    def test_an_account_on_an_inside_host_is_found_though_its_top_level_is_odd(self):
+        """A host name inside a lab has no real top level (nas.lab2, corp.x): a short piece before the @ is the table
+        of minified code, a name is somebody's account."""
+        a, b = J(["zoltan", "@", "nas", ".lab2"]), J(["zoltan", "@", "corp", ".x"])
+        self.commit({"hosts.txt": "%s\n%s\nx@y.z1 and 9@kk.q8\n" % (a, b)})
+        self.assertEqual([(f["line"], f["rule"]) for f in self.findings()[1]["findings"]], [(1, "email"), (2, "email")])
+
+    def test_an_exact_path_is_not_matched_before_a_trailing_newline(self):
+        for pattern in ("package-lock.json", "licenses/*.LICENSE", "vendor/lib/**"):
+            rx = ps.third_party_matcher(pattern)
+            good = {"package-lock.json": "package-lock.json", "licenses/*.LICENSE": "licenses/a.LICENSE",
+                    "vendor/lib/**": "vendor/lib/x/y.js"}[pattern]
+            self.assertTrue(rx.match(good), pattern)
+            self.assertFalse(rx.match(good + "\n"), pattern)
+
+    def test_the_projects_own_organization_alone_passes_a_repository_under_it_does_not(self):
+        inst = self.instance()
+        org = "nightjar"
+        write(os.path.join(inst, "plugins.json"), {"release": {"repo": J(["git@", "github", ".com:", org, "/", org, ".git"])}})
+        self.commit({"deploy.py": "AVATAR = '%s.png?size=128'\n" % J(["https://", "github", ".com/", org]),
+                     "page.md": "see %s\n" % J(["github", ".com/", org])})
+        self.assertEqual(self.findings()[1]["findings"], [])
+        self.commit({"more.md": "%s and %s\n" % (J(["github", ".com/", org, "/some-private-repo"]),
+                                                 J(["github", ".com/", "otherperson.png"]))})
+        self.assertEqual([(f["path"], f["rule"]) for f in self.findings()[1]["findings"]],
+                         [("more.md", "github-owner"), ("more.md", "github-owner")])
+
+
+class ThirdParty(Base):
+    """C-237: files a plugin declares as somebody else's: the general patterns are waived for them, this
+    instance's own blacklist is not; what is allowed to be declared is narrow."""
+    FILES = {"licenses/a.LICENSE": "by " + REAL_MAIL + " and " + REAL_OWNER + "\n",
+             "licenses/b.LICENSE.md": "by " + REAL_MAIL + "\n",
+             "licenses/sub/c.LICENSE": "by " + REAL_MAIL + "\n",
+             "other/d.LICENSE": "by " + REAL_MAIL + "\n",
+             "package-lock.json": '{"id": "%s", "p": "%s"}\n' % (REAL_ID, REAL_HOME),
+             "vendor/lib/deep/x.js": "at " + REAL_IP + "\n",
+             "own.txt": "fine\n"}
+
+    def test_exact_paths_and_a_glob_under_a_folder_are_waived(self):
+        self.commit(self.FILES)
+        self.assertEqual(self.run_scan()[0], ps.FOUND, "not declared: found as before")
+        code, data = self.findings("--third-party", "package-lock.json", "--third-party", "licenses/*.LICENSE*",
+                                   "--third-party", "vendor/lib/**", "--third-party", "other/d.LICENSE")
+        # (licenses/sub/c.LICENSE: '*' stays in one folder, so it is the one left)
+        self.assertEqual(code, ps.FOUND)
+        self.assertEqual({f["path"] for f in data["findings"]}, {"licenses/sub/c.LICENSE"})
+        paths = {f["path"] for f in data["third_party"]["files"]}
+        self.assertEqual(paths, {"licenses/a.LICENSE", "licenses/b.LICENSE.md", "package-lock.json",
+                                 "vendor/lib/deep/x.js", "other/d.LICENSE"})
+        code, data = self.findings("--third-party", "licenses/**", "--third-party", "other/d.LICENSE",
+                                   "--third-party", "package-lock.json", "--third-party", "vendor/lib/**")
+        self.assertEqual(code, ps.CLEAN, data["findings"])
+
+    def test_whole_repository_patterns_and_unreadable_ones_are_refused(self):
+        self.commit(self.FILES)
+        for bad in ("**", "*", "*.LICENSE", "**/x", "*/*", "licenses/**/x", "/etc/x", "../x", "a//b", "licenses/[ab]",
+                    "licenses/{a,b}", "", "licenses/**x"):
+            code, out = self.run_scan("--third-party", bad)
+            self.assertEqual(code, ps.FAILED, bad)
+
+    def test_the_instances_own_blacklist_is_still_compared(self):
+        self.instance({"terms": ["secretproject"]})
+        self.commit({"licenses/a.LICENSE": "by " + REAL_MAIL + "\n",
+                     "licenses/b.LICENSE": "a " + MACHINE + " in here\n",
+                     "licenses/c.LICENSE": "by secretproject\n",
+                     "licenses/d.LICENSE": "run as " + AUTHOR_MAIL + "\n",
+                     "licenses/" + ACCOUNT + ".LICENSE": "nothing\n"})
+        code, data = self.findings("--third-party", "licenses/*.LICENSE")
+        self.assertEqual(code, ps.FOUND)
+        found = {(f["path"], f["rule"]) for f in data["findings"]}
+        self.assertEqual(found, {("licenses/b.LICENSE", "machine"), ("licenses/c.LICENSE", "instance-term"),
+                                 ("licenses/d.LICENSE", "author"), ("licenses/%s.LICENSE" % ACCOUNT, "account")})
+        self.assertNotIn("licenses/a.LICENSE", {f["path"] for f in data["findings"]})
+
+    def test_the_report_lists_the_files_and_what_was_waived(self):
+        self.commit(self.FILES)
+        code, data = self.findings("--third-party", "licenses/*.LICENSE*", "--third-party", "nowhere/*.x")
+        waived = {f["path"]: f["waived"] for f in data["third_party"]["files"]}
+        self.assertEqual(waived, {"licenses/a.LICENSE": 2, "licenses/b.LICENSE.md": 1})
+        self.assertEqual(data["third_party"]["patterns"], [{"pattern": "licenses/*.LICENSE*", "files": 2},
+                                                            {"pattern": "nowhere/*.x", "files": 0}])
+        code, out = self.run_scan("--third-party", "licenses/*.LICENSE*", "--third-party", "nowhere/*.x")
+        self.assertIn("第三方檔：2 個檔、豁免通用樣式 3 筆", out)
+        self.assertIn("nowhere/*.x：0 個檔（沒對到任何檔）", out)
+        self.assertIn("   2  licenses/a.LICENSE", out)
+        code, out = self.run_scan("--summary", "--third-party", "licenses/*.LICENSE*")
+        self.assertIn("第三方檔：2 個檔", out)
+
+    def test_nothing_declared_is_what_it_was(self):
+        self.commit({"licenses/a.LICENSE": "by " + REAL_MAIL + "\n"})
+        code, data = self.findings()
+        self.assertEqual((code, len(data["findings"]), data["third_party"]), (ps.FOUND, 1, {"files": [], "patterns": []}))
+        self.assertNotIn("第三方檔", self.run_scan()[1])
+
+
 class OwnFiles(unittest.TestCase):
     def test_this_tool_and_its_tests_pass_the_general_patterns(self):
         rules = ps.general_rules()

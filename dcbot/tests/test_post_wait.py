@@ -100,6 +100,24 @@ class Wait(Base):
         code, out, err = self.run_post({"channel": "2", "text": "x", "wait": 0.3})
         self.assertIn("還沒處理到它", err)
 
+    def test_a_channel_op_still_at_work_is_said_as_discords_limit(self):
+        """C-242: --detach/--archive/--unarchive whose receipt has not come while the bot runs: Discord's limit on
+        editing one channel (172 s on 12-03), said with #audit and no resend; --stop and the bot not running as before."""
+        from altention import text as alt_text
+        self.heartbeat(1)
+        for op in ("detach", "archive", "unarchive"):
+            code, out, err = self.run_post({"channel": "2", "chanop": {"op": op, "how": "back"}, "why": "w", "wait": 0.2})
+            self.assertEqual(code, self.d.QUEUED)
+            self.assertEqual(err.strip(), alt_text.t("dcctl.chanop_still", secs=0.2, op=op))
+            self.assertIn("#audit", err)
+            self.assertIn("--" + op, err)
+        code, out, err = self.run_post({"channel": "2", "chanop": {"op": "stop"}, "why": "w", "wait": 0.2})
+        self.assertIn(alt_text.t("dcctl.bot_not_yet"), err)
+        self.heartbeat(300)
+        code, out, err = self.run_post({"channel": "2", "chanop": {"op": "unarchive", "how": "back"}, "why": "w", "wait": 0.2})
+        self.assertEqual(code, self.d.QUEUED)
+        self.assertNotEqual(err.strip(), alt_text.t("dcctl.chanop_still", secs=0.2, op="unarchive"), "the bot not running: said so")
+
     def test_shown_gives_0_and_the_message_id_on_the_last_line(self):
         self.heartbeat(1)
         self.bot({"ok": True, "message_id": "123456", "channel_id": "2"})

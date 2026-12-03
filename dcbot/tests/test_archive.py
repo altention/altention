@@ -137,6 +137,32 @@ class Back(unittest.TestCase):
         self.assertNotIn("archived", st)
         self.assertEqual(self.old.category, "project")
 
+    def test_a_window_the_bot_opened_here_is_not_routed(self):
+        """C-240: a window the bot opened on this machine reports by its own hooks: no route made for it."""
+        home = {"socket": "/s", "session": "dc-x-1", "window": ""}
+        self.bot.channels_state["1"]["archived"]["home"] = home
+        self.click("back")
+        st = self.bot.channels_state["1"]
+        self.assertEqual((st["pane"], st["home"], self.bound), (P, home, []))
+
+    def test_a_window_the_bot_opened_on_another_machine_is_routed_again(self):
+        """C-240 (#interview-prep 12-03): !detach let go of its route on that machine; 接回 binds it there again,
+        or no event of it comes (a reply after a new /login was never posted)."""
+        far = dict(P, host="mac")
+        home = {"socket": "/s", "session": "dc-x-1", "window": "", "host": "mac"}
+        self.bot.channels_state["1"]["archived"].update(pane=far, home=home)
+        calls = []
+
+        async def dcremote(host, *args, **kw):
+            calls.append((host,) + args)
+            return 0, ""
+        with mock.patch("bot.remote.dcremote", dcremote):
+            self.click("back")
+        st = self.bot.channels_state["1"]
+        self.assertEqual((st["pane"], st["home"]), (far, home))
+        self.assertIn(("mac", "bind", "/s|%5", "1", "100"), calls)
+        self.assertEqual(self.bound, [], "not bound in this machine's table")
+
     def test_pane_followed_elsewhere_asks_then_moves(self):
         self.bot.channels_state["2"] = {"pane": dict(P), "cwd": "/w"}
         c = self.click("back")

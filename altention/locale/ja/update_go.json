@@ -100,6 +100,7 @@
  "update_go.card_stuck_still": "前回「更新」を押しても切り替わらず、原因がまだ残っています（{cause}）。再投稿しません",
  "update_go.card_not_posted": "投稿できませんでした：{error}",
  "update_go.card_older_version": "このカードのバージョンはもう最新ではありません。新しいバージョン{tag}があります。下の新しいカードを見てください。",
+ "update_go.card_updated_elsewhere": "このカードはもう不要です。このマシンは今 {now} で動いています（このカードから更新したものではありません）。まだ更新するものがあれば、新しいカードを貼ります。",
  "update_go.card_older_set": "このカードはもう最新ではありません。更新する内容が変わりました。下の新しいカードを見てください。",
  "update_go.old_card_left": "古いカード{old}を閉じられませんでした：{error}",
  "update_go.check_error": "チェックでエラーが出ました：{name}: {error}",

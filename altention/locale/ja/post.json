@@ -34,6 +34,8 @@
  "post.json_not_json": "altention dc post：--jsonがJSONではありません（{e}）。送信していません",
  "post.board_json_parts": "altention dc post：--board --jsonの配列は、中身のあるJSONオブジェクト1〜{board_parts:d}個（1件に1つ）にしてください。送信していません",
  "post.json_shape": "altention dc post：--jsonは中身のあるJSONオブジェクト1つにしてください（1件のメッセージのpayload。--boardのときは配列も可）。送信していません",
+ "post.stdin_silent": "altention dc post: 標準入力に {seconds} 秒間何も来ませんでした（開いたままで、テキストも終端もありません）。何も送っていません。テキストを引数で渡すか、標準入力を閉じてください（< /dev/null）。",
+ "post.stdin_silent_file": "altention dc post: 標準入力に {seconds} 秒間何も来なかったため、テキストは空として、ファイルを送ります。パイプでテキストを渡すには、コマンドが先に出力するようにするか、テキストを引数で渡してください。",
  "post.board_json_flags": "altention dc post：--board --jsonには--edit、--reply-to、--thread-new、--mentionを指定できません（ボードはその場で更新し、誰も@しません）",
  "post.edit_flags": "altention dc post：--editは内容を変えるだけなので、--reply-to、--thread-new、--silentは指定できません",
  "post.edit_needs": "altention dc post：--editにはメッセージIDを指定します",

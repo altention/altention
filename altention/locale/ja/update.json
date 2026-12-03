@@ -111,5 +111,6 @@
  "update.installing": "インストール中…",
  "update.lock_busy": "gitのロックを別の処理が持っています",
  "update.not_updated_why": "更新なし：{why}",
- "update.not_updated": "更新なし"
+ "update.not_updated": "更新なし",
+ "update.unchosen_line": "🌐 新しいバージョン{tag}が出ました。このインストールはまだ言語が選ばれていないため繁体字中国語になっています。日本語にするには、Claudeに「言語を日本語にして」と伝えてください。"
 }

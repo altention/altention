@@ -26,6 +26,7 @@
  "usage.remote_unreadable": "remote.pyの出力を読み取れません{via}",
  "usage.unreachable": "接続できません{via}{detail}",
  "usage.remote_failed": "remote.pyが失敗しました{via}（終了コード{returncode:d}{detail}）",
+ "usage.no_ccusage": "ccusageがありません：先にusage/install-node.shを実行してください",
  "usage.whys_sep": "。",
  "usage.no_alias": "マシン一覧に接続できる別名がありません",
  "usage.request_failed": "リクエストが失敗しました：{failed}",

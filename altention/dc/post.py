@@ -161,6 +161,7 @@ import base64
 import json
 import os
 import re
+import select
 import socket
 import subprocess
 import sys
@@ -613,8 +614,9 @@ def build(argv, stdin_text, env, host, cwd, machine=None, claude=None):
     if "reply-to" in json_opts and not json_opts["reply-to"].isdigit():
         sys.exit(alt_text.t("post.reply_needs"))
     if not args and callable(stdin_text) and payload is None:  # stdin is read only when no text was given here
+        # (with a file the text on stdin goes along, as usage says, but a stdin that stays silent is no text: C-239)
         stdin_text = "" if any((attach, resume, history, new_claude, move_to, move_place, chanop)) or asked or pause_at or unpause or drop_held or delete_mid or reset \
-            or model is not None else stdin_text()
+            or model is not None else (getattr(stdin_text, "for_file", stdin_text) if file_paths else stdin_text)()
     text = " ".join(args) if args else ("" if payload is not None else stdin_text or "")
     post = {"channel": argv[0].lstrip("#"), "text": text.strip(),
             "from_name": alt_text.t("post.from_claude", host=host, folder=os.path.basename(cwd.rstrip("/")) or cwd), "from_host": host,
@@ -814,10 +816,51 @@ def deliver(post, capture=False):
     return r.returncode, (r.stdout or b"").decode("utf-8", "replace")
 
 
+STDIN_WAIT = 120  # seconds stdin may stay silent BEFORE its first byte (C-239); once data has come it is read to the end, however slow
+FILE_STDIN_WAIT = 3  # with --file the text is only a caption: stdin silent that long means there is none
+
+
+def read_stdin(wait=None, fd=None, quiet=False):
+    """The text on stdin; "" on a terminal. A pipe that gives nothing at all for `wait` seconds (no data, no end) is
+    an error that says so, not a wait without end: `dc post <channel> --file x` run where stdin is open and empty
+    (a Claude's Bash tool, a background job) hung for hours with nothing posted (C-239). quiet (--file, whose text is
+    only a caption): the silence is no text, not an error; what came is kept."""
+    if fd is None:
+        try:
+            fd = sys.stdin.fileno()
+        except (OSError, ValueError, AttributeError):  # a stdin that is no file (a stream put in its place): as it was read
+            return "" if getattr(sys.stdin, "isatty", lambda: False)() else sys.stdin.read()
+    if wait is None:
+        try:
+            wait = float(os.environ.get("ALT_POST_STDIN_WAIT") or STDIN_WAIT)
+        except ValueError:
+            wait = STDIN_WAIT
+    if os.isatty(fd):
+        return ""
+    chunks = []
+    while True:
+        try:
+            ready = select.select([fd], [], [], None if chunks else wait)[0]  # (a limit only until the first byte)
+        except (OSError, ValueError):
+            ready = [fd]  # a stdin select cannot watch: read it as it always was
+        if not ready:
+            if quiet:  # (said: a command that is only slow would lose its text without a word)
+                print(alt_text.t("post.stdin_silent_file", seconds=wait), file=sys.stderr, flush=True)
+                return ""
+            sys.exit(alt_text.t("post.stdin_silent", seconds=wait))
+        got = os.read(fd, 65536)
+        if not got:
+            return b"".join(chunks).decode("utf-8", "replace")
+        chunks.append(got)
+
+
+read_stdin.for_file = lambda: read_stdin(FILE_STDIN_WAIT, quiet=True)
+
+
 def main():
     host = socket.gethostname().split(".")[0]
     from altention.dc import sender
-    post = build(sys.argv[1:], lambda: "" if sys.stdin.isatty() else sys.stdin.read(), os.environ, host, os.getcwd(),
+    post = build(sys.argv[1:], read_stdin, os.environ, host, os.getcwd(),
                  this_machine(host), sender.claude_env())
     code, said = deliver(post)
     if said:

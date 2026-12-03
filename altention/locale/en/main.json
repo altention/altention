@@ -69,6 +69,7 @@
  "main.recap_none": "This channel has no conversation yet.",
  "main.recap": "📜 **The last {n:d} turns**\n\n{turns}",
  "main.recap_unreadable": "This conversation's content cannot be read.",
+ "main.recap_elsewhere": "This conversation is on {machine}, and /recap cannot read another machine's record yet (it never shows another conversation of this machine instead). To see a turn in full, press 📋 on its reply.",
  "main.detach_nothing": "This channel is not attached to your tmux; there is nothing to detach (to end the conversation use `/reset`).",
  "main.window_in": "a window in tmux `{session}`",
  "main.detached_not_archived": "Detached, but the channel was not moved to the archive ({e}). The conversation goes on: {where}",

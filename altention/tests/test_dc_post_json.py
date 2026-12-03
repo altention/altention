@@ -11,6 +11,9 @@ import os
 import shutil
 import tempfile
 import unittest
+import time
+import threading
+from unittest import mock
 
 from altention.dc import post
 
@@ -218,6 +221,89 @@ class ResumeWhy(Build):
     def test_the_why_goes_with_it(self):
         got, _ = self.build("lab", "--resume", "1a2b", "--why", "使用者說的")
         self.assertEqual((got["resume"], got["why"]), ("1a2b", "使用者說的"))
+
+
+class StdinNotForEver(Build):
+    """C-239: `dc post <channel> --file x` with no text read stdin, and an open pipe with nothing in it held it for
+    hours with nothing posted."""
+
+    def test_a_file_takes_the_text_on_stdin_as_a_caption(self):
+        f = os.path.join(self.dir, "p.json")
+        got, read = self.build("lab", "--file", f, stdin="a caption\n")
+        self.assertEqual((read, got["text"], got["file_name"]), ([1], "a caption", "p.json"))
+        got, read = self.build("lab", "--file", f, "--file", f, "週報")
+        self.assertEqual((read, got["text"], len(got["more_files"])), ([], "週報", 1))
+
+    def test_a_file_with_a_stdin_that_stays_silent_goes_without_text(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(post.read_stdin(0.3, self.pipe(close=False), quiet=True), "")
+        self.assertIn("0.3", err.getvalue())  # said on stderr: a command that is only slow would lose its text in silence
+        self.assertIn("altention dc post", err.getvalue())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):  # text that came and ended in time: nothing said
+            self.assertEqual(post.read_stdin(0.3, self.pipe(b"whole\n"), quiet=True), "whole\n")
+        self.assertEqual(err.getvalue(), "")
+        self.assertTrue(callable(post.read_stdin.for_file))  # (main() hands build() this one when a file is given)
+        self.assertLessEqual(post.FILE_STDIN_WAIT, 5)
+
+    def test_a_pause_after_the_first_byte_loses_nothing(self):
+        # the limit is only for a stdin that gives nothing at all: (echo a; sleep; echo b) | dc post ch (reviewer, C-239)
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+
+        def feed():
+            os.write(w, b"part1\n")
+            time.sleep(1.0)  # longer than the 0.3 limit below
+            os.write(w, b"part2\n")
+            os.close(w)
+        th = threading.Thread(target=feed)
+        th.start()
+        self.assertEqual(post.read_stdin(0.3, r), "part1\npart2\n")
+        th.join()
+        r2, w2 = os.pipe()
+        self.addCleanup(os.close, r2)
+        self.addCleanup(os.close, w2)
+        with self.assertRaises(SystemExit):  # nothing at all: still an error
+            post.read_stdin(0.3, r2)
+        self.assertGreaterEqual(post.STDIN_WAIT, 120)
+
+    def test_no_text_and_no_file_still_reads_stdin(self):
+        got, read = self.build("lab", stdin="from a pipe\n")
+        self.assertEqual((read, got["text"]), ([1], "from a pipe"))
+
+    def pipe(self, data=b"", close=True):
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        if data:
+            os.write(w, data)
+        if close:
+            os.close(w)
+        else:
+            self.addCleanup(os.close, w)
+        return r
+
+    def test_the_text_on_a_pipe_is_read_to_its_end(self):
+        line = "日本語 and more\n"  # (kept under what a pipe holds: the writer here is this test, not another process)
+        self.assertEqual(post.read_stdin(1, self.pipe(line.encode() * 2000)), line * 2000)
+        self.assertEqual(post.read_stdin(1, self.pipe()), "")
+
+    def test_an_open_pipe_with_nothing_on_it_is_said_not_waited_on(self):
+        with self.assertRaises(SystemExit) as e:
+            post.read_stdin(0.3, self.pipe(close=False))
+        self.assertIn("0.3", str(e.exception.code))
+
+    def test_a_stdin_that_is_no_file_is_read_as_it_was(self):
+        with mock.patch("sys.stdin", io.StringIO("put in its place\n")):
+            self.assertEqual(post.read_stdin(0.2), "put in its place\n")
+        with mock.patch("sys.stdin", io.StringIO("and for a file\n")):
+            self.assertEqual(post.read_stdin.for_file(), "and for a file\n")
+
+    def test_a_terminal_is_no_text(self):
+        master, slave = __import__("pty").openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.assertEqual(post.read_stdin(0.2, slave), "")
 
 
 if __name__ == "__main__":

@@ -19,5 +19,8 @@
  "update_cards.handed": "Handed to the Claude in <#{channel_id:d}>; go there and work through it together.",
  "update_cards.give_file": "Give the attached file to the Claude of any channel (for example, say \"read this file and follow the update skill\"); it will walk you through it.",
  "update_cards.setup_no_claude": "The #{channel} channel has no Claude to hand this to yet: the text for Claude is in the attached file below.",
- "update_cards.setup_missing": "There is no #{channel} channel yet: the text for Claude is in the attached file below."
+ "update_cards.setup_missing": "There is no #{channel} channel yet: the text for Claude is in the attached file below.",
+ "update_cards.language_failed": "The language was not changed: {said}",
+ "update_cards.language_still_drawing": "The language is changed; the boards are still being redrawn and change within a few minutes.",
+ "update_cards.language_timeout": "Changing the language took more than {n} seconds and the setting is not changed yet; press again, or tell Claude in #chat."
 }

@@ -90,6 +90,7 @@
  "tmuxb.lap_none_slow": "（0.2 秒を超えた部分なし）",
  "tmuxb.job_foot": "（{v1}）",
  "tmuxb.retry_how": "\n-# 「もう一度」を押すと、中断したところから Claude に続けてもらいます",
+ "tmuxb.login_retry_how": "\n-# ログインが切れている間は、もう一度試しても直りません。{how}。ログインしたら、メッセージを送り直してください",
  "tmuxb.with_reply": "（返信を含む）",
  "tmuxb.and": "と",
  "tmuxb.tmux_lost_kept": "会話は残っています：tmux でウィンドウを開き、`{v1}` で `{v2}` を実行してから `/attach` で選ぶと、このチャンネルに戻ります。",

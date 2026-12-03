@@ -111,5 +111,6 @@
  "update.installing": "Installing…",
  "update.lock_busy": "Someone else holds the git lock",
  "update.not_updated_why": "Not updated: {why}",
- "update.not_updated": "Not updated"
+ "update.not_updated": "Not updated",
+ "update.unchosen_line": "🌐 New version {tag} is out. No language has been chosen for this installation yet, so it speaks Traditional Chinese: to have everything in English, tell Claude \"switch the language to English\"."
 }

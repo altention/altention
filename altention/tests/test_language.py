@@ -412,5 +412,40 @@ class Boards(unittest.TestCase):
         self.assertEqual(said, [text.t("language.boards_none")], "no check here (a machine that is not the bot's): not said")
 
 
+class Unchosen(unittest.TestCase):
+    """C-224: an installation that chose no language (core.language not set) is told apart from one that chose
+    zh-TW; while none is chosen the release notice starts with one sentence in each language."""
+
+    def test_chosen_only_when_set_to_a_language_known(self):
+        for said, want in ((None, None), ("zh-TW", "zh-TW"), ("en", "en"), ("xx", None), ("fr", None), (3, None)):
+            with mock.patch.object(config, "setting", lambda p, d=None, said=said: said if p == "core.language" else d):
+                self.assertEqual(text.chosen(), want, said)
+        with mock.patch.object(config, "setting", side_effect=config.ConfigError("broken")):
+            self.assertIsNone(text.chosen())
+
+    def test_the_release_notice_says_it_in_every_language_while_none_is_chosen(self):
+        from altention import update
+        with mock.patch.object(update, "chosen", lambda: False):
+            lines = update.unchosen_lines("v0.8.1").split("\n")
+        self.assertEqual(len([x for x in lines if x.startswith("-# 🌐")]), 3)
+        self.assertIn("New version v0.8.1 is out", lines[list(text.LANGUAGES).index("en")])
+        self.assertIn("v0.8.1が出ました", lines[list(text.LANGUAGES).index("ja")])
+        self.assertIn("新版本 v0.8.1 出了", lines[list(text.LANGUAGES).index("zh-TW")])
+        self.assertEqual(lines[-2:], ["", ""], "a blank line before the notice itself")
+        with mock.patch.object(update, "chosen", lambda: True):
+            self.assertEqual(update.unchosen_lines("v0.8.1"), "")
+        with mock.patch.object(update, "chosen", lambda: False), mock.patch.object(update, "card_of", lambda r, t: False), \
+                mock.patch.object(update, "release_in", lambda r: (None, {})), \
+                mock.patch.object(update, "releases_between", lambda *a: []), \
+                mock.patch.object(update, "notes_of", lambda *a: ""), mock.patch.object(update, "send", lambda t: t):
+            said = update.tell_release(None, "v0.8.1")
+        self.assertTrue(said.startswith("-# 🌐"), said[:40])
+        self.assertIn(text.t("update.new_version", tag="v0.8.1"), said)
+
+        for core, want in (({"language": "ja"}, True), ({}, False), ({"language": "fr"}, False), (None, True)):
+            with mock.patch.object(update, "instance_core", lambda core=core: (core, "", "")):
+                self.assertEqual(update.chosen(), want, core)
+
+
 if __name__ == "__main__":
     unittest.main()

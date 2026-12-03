@@ -1,6 +1,6 @@
 ---
 name: report
-description: Reports this session's progress. Used when the user types /report, says "report your progress" (「回報一下進度」, 「做個匯報」, 「進捗を報告して」), or a piece of work has come to a stop and they want a formal record of it. The report is written in the conversation; chatlog sends it to the records repo at once, and the progress plugin reads it within minutes and updates the project's progress.
+description: "Reports this session's progress. Used when the user types /report, says \"report your progress\" (「回報一下進度」, 「做個匯報」, 「進捗を報告して」), or a piece of work has come to a stop and they want a formal record of it. The report is written in the conversation; chatlog sends it to the records repo at once, and the progress plugin reads it within minutes and updates the project's progress."
 ---
 
 # Progress report

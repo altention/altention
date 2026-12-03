@@ -10,6 +10,8 @@ the owner presses must do what the bot knows it does.
   details     the card's details posted under it (a file when long); the card stays
   ask_claude  the text handed to the setup channel's Claude (SETUP_CHANNEL; a link on the card); no such channel: the
               text posted as a file with what to do with it; over ASK_MAX characters: not sent, said on the card
+  language    a language code: `bin/altention language set <code>` (C-224's question, bot/language_ask.py, which the
+              bot posts itself); what it printed goes on the card, the buttons back when it failed
 
 The cards live in state/update-cards/<id>.json (channel, message, text, buttons, details), so a press works after a
 restart, including the one the update itself causes. Only the owner presses (as every button here). A card post that
@@ -33,7 +35,7 @@ PREFIX = "upd"
 FOLDER = os.path.join(config.STATE, "update-cards")
 ID = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 VERSION = re.compile(r"^v\d+\.\d+\.\d+$")
-ACTIONS = ("update_go", "later", "details", "ask_claude")
+ACTIONS = ("update_go", "later", "details", "ask_claude", "language")
 STYLES = {"primary": discord.ButtonStyle.primary, "secondary": discord.ButtonStyle.secondary,
           "danger": discord.ButtonStyle.danger}
 TEXT_MAX, ASK_MAX = 1800, 6000
@@ -69,7 +71,8 @@ def usable(buttons):
     for b in buttons or []:
         ok = isinstance(b, dict) and isinstance(b.get("id"), str) and re.match(r"^[A-Za-z0-9._-]{1,20}$", b["id"]) \
             and isinstance(b.get("label"), str) and b["label"].strip() and b.get("action") in ACTIONS \
-            and (b["action"] != "update_go" or (isinstance(b.get("arg"), str) and VERSION.match(b["arg"])))
+            and (b["action"] != "update_go" or (isinstance(b.get("arg"), str) and VERSION.match(b["arg"]))) \
+            and (b["action"] != "language" or b.get("arg") in alt_text.LANGUAGES)
         (kept if ok else dropped).append(b)
     return kept[:5], dropped
 
@@ -106,6 +109,26 @@ def start_update(version, card_id):
                                 cwd=ENGINE, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                 start_new_session=True)
     return proc.pid
+
+
+LANGUAGE_WAIT = 300  # seconds a press waits for `language set`; it may take longer (doctor's records, then each board)
+
+
+def set_language(code):
+    """bin/altention language set <code>: (ok, what it printed). Not done within LANGUAGE_WAIT: the setting read
+    again; already `code` (written and committed, the records and boards still being drawn) is a success, said so
+    (#code-review on d5e830e9: the setting was changed while the card said it was not, the buttons put back)."""
+    try:
+        r = subprocess.run([os.path.join(ENGINE, "bin", "altention"), "language", "set", code], cwd=ENGINE,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True, errors="replace", timeout=LANGUAGE_WAIT)
+    except subprocess.TimeoutExpired:
+        if alt_text.chosen() == code:
+            return True, alt_text.t("update_cards.language_still_drawing")
+        return False, alt_text.t("update_cards.language_timeout", n=LANGUAGE_WAIT)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, "%s: %s" % (type(e).__name__, e)
+    return r.returncode == 0, (r.stdout or "").strip()[-800:]
 
 
 class Cards(object):
@@ -219,6 +242,18 @@ class Cards(object):
     async def do_later(self, interaction, card_id, card, b):
         card["buttons"] = []
         card.setdefault("notes", []).append(alt_text.t("update_cards.later"))
+        await self.put(card_id, card)
+
+    async def do_language(self, interaction, card_id, card, b):
+        kept, card["buttons"] = card.get("buttons") or [], []  # taken away first: one press, one change
+        await self.put(card_id, card)
+        ok, said = await asyncio.get_event_loop().run_in_executor(None, set_language, b["arg"])
+        notes = card.setdefault("notes", [])
+        if ok:
+            notes.append(said)
+        else:
+            notes.append(alt_text.t("update_cards.language_failed", said=said or "?"))
+            card["buttons"] = kept  # (pressed again once what stopped it is fixed)
         await self.put(card_id, card)
 
     async def do_details(self, interaction, card_id, card, b):

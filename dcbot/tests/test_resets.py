@@ -21,7 +21,7 @@ class Closing(Tmux):
         super().__init__()
         self.closed, self.rts = [], {}
 
-    async def close(self, ch, kill=True):
+    async def close(self, ch, kill=True, forget=False):
         self.closed.append(ch.id)
 
 
@@ -171,7 +171,7 @@ class ThroughTheBridge(test_calls.Base):
         host.channels_state["5"] = {"tmux": "dc-c", "session_id": "s1", "cwd": "/w"}
         self.closed, self.typed = [], []
 
-        async def close(ch, kill=True):
+        async def close(ch, kill=True, forget=False):
             self.closed.append(ch.id)
 
         async def submit(origin, text, **kw):
@@ -220,6 +220,88 @@ class ThroughTheBridge(test_calls.Base):
         st = self.asked_in("p1")
         self.assertIsNone(self.resets.after_turn(self.ch, st, "p9"))
         self.assertIn("reset_after", st, "kept: the asking turn's own end, or a new turn, settles it")
+
+
+class BackOnTheOld(Base):
+    """#workflow 12-01: a channel's own --reset; when its turn ended a message from another channel was queued, the
+    new window opened with --resume of the old session, and #audit said a new conversation was opened. The channel
+    back on the old session is said there and in #audit, never reported done."""
+    def back_on_old(self, cid, sid):
+        tmux = self.bot.tmux
+
+        async def submit(message, text):
+            tmux.given.append((message.channel.id, text))
+            self.bot.channels_state[str(cid)]["session_id"] = sid  # (the receipt's event: the old conversation)
+        tmux.submit = submit
+
+    def test_its_own_reset_back_on_the_old_session_is_said_not_done(self):
+        self.back_on_old(1, "aaaa-1")
+        r = self.handled(channel="st-1")
+        self.assertFalse(r["ok"], r)
+        self.assertIn("沒有開成新對話", r["text"])
+        self.assertIn("新對話沒有開成", self.a.sent[-1])
+        self.assertIn("aaaa-1", self.a.sent[-1])
+        self.assertEqual(len(self.bot.audits), 1, self.bot.audits)
+        self.assertIn("#st-1 沒有開成新對話", self.bot.audits[0])
+        self.assertNotIn("開了新對話", self.bot.audits[0] + self.a.sent[-1])
+
+    def test_a_new_session_is_reported_done(self):
+        self.back_on_old(1, "dddd-9")
+        r = self.handled(channel="st-1")
+        self.assertTrue(r["ok"], r)
+        self.assertIn("🔄 這個頻道的 Claude 開了新對話", self.a.sent[-1])
+        self.assertIn("讓 #st-1 開了新對話", self.bot.audits[-1])
+
+    def test_another_channels_then_back_on_the_old_session_is_said(self):
+        tmux = self.bot.tmux
+        give = self.p.give
+
+        async def given(ch, by, fr, text, extra):
+            await give(ch, by, fr, text, extra)
+            self.bot.channels_state["2"]["session_id"] = "bbbb-2"
+        self.p.give = given
+        r = self.handled(channel="st-0", then="讀 h.md")
+        self.assertFalse(r["ok"], r)
+        self.assertIn("#st-0 沒有開成新對話", self.bot.audits[-1])
+        self.assertEqual(len(tmux.given), 1)
+
+
+class CloseForgets(test_calls.Base):
+    """The id is let go of before close() awaits anything: a message sent while the window is being killed opens a
+    new conversation, not the old one with --resume (#workflow 12-01)."""
+    def test_forget_lets_go_of_the_id_before_the_kill(self):
+        from bot import tmux_bridge
+        st = self.bridge.host.chan(self.ch)
+        st.update({"home": True, "pane": {"id": "%7", "session": "dc", "target": "dc:1"}, "session_id": "s1"})
+        seen = []
+
+        async def kill_pane(pane):
+            seen.append(st.get("session_id"))
+        real = tmux_bridge.tmuxio.kill_pane
+        tmux_bridge.tmuxio.kill_pane = kill_pane
+        try:
+            asyncio.run(self.bridge.close(self.ch, forget=True))
+        finally:
+            tmux_bridge.tmuxio.kill_pane = real
+        self.assertEqual(seen, [None], "no id while the window is killed")
+        self.assertEqual(st["history"][-1], "s1", "kept for !resume")
+        self.assertEqual(self.bridge.rt(self.ch).closed[-1]["session"], "s1", "its end still told apart")
+
+    def test_without_forget_the_id_stays(self):
+        from bot import tmux_bridge
+        st = self.bridge.host.chan(self.ch)
+        st.update({"home": True, "pane": {"id": "%7", "session": "dc", "target": "dc:1"}, "session_id": "s1"})
+        seen = []
+
+        async def kill_pane(pane):
+            seen.append(st.get("session_id"))
+        real = tmux_bridge.tmuxio.kill_pane
+        tmux_bridge.tmuxio.kill_pane = kill_pane
+        try:
+            asyncio.run(self.bridge.close(self.ch))
+        finally:
+            tmux_bridge.tmuxio.kill_pane = real
+        self.assertEqual((seen, st["session_id"]), (["s1"], "s1"), "!cwd, !mode: reopened with --resume")
 
 
 class TheBridge(unittest.TestCase):

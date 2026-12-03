@@ -324,8 +324,8 @@ def _read_words():
         language = notes_language()
     except Exception:  # the words must not stop the update
         pass
-    for one in dict.fromkeys((language if language in _LANGUAGES else _DEFAULT, _FALLBACK, _DEFAULT)):
-        _table(one, "update")
+    for one in dict.fromkeys((language if language in _LANGUAGES else _DEFAULT, _FALLBACK, _DEFAULT) + _LANGUAGES):
+        _table(one, "update")  # (every language: unchosen_lines() says one sentence in each, C-224)
 
 
 class alt_text(object):  # noqa: N801 (read as everywhere else: alt_text.t(…))
@@ -430,6 +430,29 @@ def available(found, rnd=None, later=False):
 NOT_THE_BOT_MACHINE = 3  # altention update card's exit when the bot runs elsewhere (altention/update_go.py)
 
 
+def chosen():
+    """Did the installation choose a language (core.language one the engine knows)? text.chosen(), read here as
+    notes_language() reads it (this module imports nothing of the engine); not readable: taken as chosen, so a
+    broken settings file adds nothing to a notice."""
+    try:
+        core = instance_core()[0]
+    except Exception:
+        return True
+    if core is None:
+        return True
+    lang = core.get("language")
+    return isinstance(lang, str) and lang.strip() in _LANGUAGES
+
+
+def unchosen_lines(tag):
+    """While the installation chose no language (C-224): one sentence in each language that `tag` is out and how to
+    choose one, put first on the notice, so a person who reads no zh-TW knows what it is; "" once one is chosen."""
+    if chosen():
+        return ""
+    return "".join("-# " + _fill(_lookup("update.unchosen_line", one) or "", {"tag": tag}) + "\n"
+                   for one in _LANGUAGES) + "\n"
+
+
 def tell_release(rnd, tag):
     """The notice that `tag` is out (to update_channel()), with what it brings since the release HEAD has (every
     version between, newest first) and how to take it, in plain words (C-57). On the bot's machine a card with the
@@ -440,7 +463,7 @@ def tell_release(rnd, tag):
         return True  # posted as a card, or the bot's machine tells it (U5: one 🆕 for the whole installation)
     now, found = release_in(rnd)
     newer = releases_between(rnd, found[now] if now else None, tag)
-    text = alt_text.t("update.new_version", tag=tag)
+    text = unchosen_lines(tag) + alt_text.t("update.new_version", tag=tag)
     text += alt_text.t("update.this_machine_now", now=now) if now else alt_text.t("update.sentence_end")
     text += notes_of(rnd, tag, newer)
     text += (alt_text.t("update.how_to_update"))
@@ -461,6 +484,20 @@ def card_of(rnd, tag):
     if r.returncode not in (0, NOT_THE_BOT_MACHINE):
         SKIPPED.append(alt_text.t("update.card_failed", said=" ".join((r.stdout or "").split())[-160:]))
     return r.returncode in (0, NOT_THE_BOT_MACHINE)
+
+
+def settle_card(now):
+    """After an update nobody pressed a card for (update.py --release in a terminal, a sync, the cron round): the 🆕
+    card of this release or an older one, still saying the old version with its 更新 button, is closed (altention
+    update settle, C-230; the bot's machine only: exit 3 elsewhere). Never stops the round."""
+    try:
+        r = subprocess.run([os.path.join(ENGINE, "bin", "altention"), "update", "settle", now], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, errors="replace",
+                           timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if r.returncode not in (0, NOT_THE_BOT_MACHINE):
+        SKIPPED.append(alt_text.t("update.card_failed", said=" ".join((r.stdout or "").split())[-160:]))
 
 
 def releases_between(rnd, floor, tag):
@@ -631,9 +668,10 @@ def tell_updated(rnd, start=False):
         between = sorted((t for t, v in found.items() if floor < v < found[now]), key=found.get)
         if os.environ.get(ON_A_CARD):  # altention update go: its card says it (C-57 U2), the record is written
             SAID.append(alt_text.t("update.updated_on_card", now=now))
-        elif not tell_version(rnd, now, between):
-            return
         else:
+            settle_card(now)  # (the card of the release this machine now runs, C-230: first, whatever the notice does)
+            if not tell_version(rnd, now, between):
+                return
             SAID.append(alt_text.t("update.told_updated", now=now))
     os.makedirs(state_dir(), exist_ok=True)
     write_stamped(path, {"tag": now, "at": time.time()})

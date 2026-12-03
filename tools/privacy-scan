@@ -4,6 +4,7 @@
   privacy-scan [REV]                 personal information in the tree of REV (a commit or a tree; default HEAD)
   privacy-scan [REV] --settings      the other list: settings of one instance written into the code
   privacy-scan [REV] --all           both, reported apart
+  privacy-scan [REV] --third-party PATTERN ...   files that are somebody else's (see below)
 
 What is scanned is what git has, never the working directory: file contents and file names; with --meta
 also the commit's message, author and committer.
@@ -16,7 +17,18 @@ Two layers of rules for personal information:
   lists in its privacy.json. Without an instance only the general patterns run, and the report says so.
 
 Made-up values pass: IDs 1000000000000000xx, machines host-a, the account alice, example.com, the
-documentation networks.
+documentation networks. A test's made-up home is /home/alice (/Users/alice on a mac): the one fixed fake path, in
+the test data rule of code-style.md (C-250); a home under any other name is found (B2, C-244).
+
+Third-party files (C-237): a plugin may keep files it must not change, other people's licenses, a lock file, a
+vendored library, whose authors' e-mail addresses and GitHub accounts are theirs. Its own privacy.json lists them
+in "third_party" (release.py check-plugin and publish-plugin pass the list as --third-party). A pattern is an
+exact path, or a folder written out and a glob under it (`licenses/*.LICENSE*`, `vendor/lib/**`): `*` stays in one
+folder, `**` is only the last part; `*`, `**`, `*.txt`, `**/x` (no folder named first) are refused, and so is
+anything else the tool cannot read. A file that matches is still compared with this instance's own blacklist
+(machines, accounts, the authors of the private repo, its privacy.json terms): only the general patterns, which
+find other people's addresses as well, are waived. The report lists the files and how many findings each one
+waived, and a pattern that matched nothing.
 
 The second list (--settings) is not personal but belongs to one instance: time zones, channels named in
 Chinese, the instance's own channel names, the names the repos had before.
@@ -62,24 +74,39 @@ def _ipv4_ok(m):
 
 def _mail_ok(m):
     local, domain = m.group(1).lower().lstrip("-._%+"), m.group(2).lower()  # "${X:-git@host:...}"
+    tld = domain.rsplit(".", 1)[-1]
+    if len(local) <= 2 and not (tld.isalpha() and len(tld) >= 2 or tld.startswith("xn--")):
+        return True  # "5@qOOQQ1G.p1G.p": a short piece and a "domain" no top level ends like: an encoded table in minified
+        # code, not an address. A real account on an inside host has a longer name before the @ and is still found
     return (local in SAFE_MAIL_LOCAL or "noreply" in local or domain in SAFE_MAIL_DOMAINS
             or domain.endswith((".example", ".test", ".invalid")))
 
 
+FILE_NAME = re.compile(r"\.(?:js|mjs|cjs|ts|tsx|jsx|py|json|md|html|css|txt|sh|svg|png|ico)$", re.I)
+
+
 def _home_ok(m):
-    user = m.group(1)  # one or two letters (/home/u) is nobody's account
+    pre, user = m.group("pre"), m.group("user")  # one or two letters (/home/u) is nobody's account
+    if pre and pre[0] not in "/~":
+        return True  # "pages/home/page.js": the path starts with a plain name, so home is a folder of it (C-237)
+    if FILE_NAME.search(user):
+        return True  # "/p/demo/home/page.js": an address of a page, "page.js" is a file, not an account
     return len(user) < 3 or user.lower() in SAFE_USERS or bool(PLACEHOLDER.search(user))
 
 
-def general_rules(public_repos=(), allow_owners=()):
+def general_rules(public_repos=(), allow_owners=(), official=()):
+    """official: the project's own organization(s): its name alone (github.com/<org>, its avatar) passes; a
+    repository under it is only as public as public_repos says (C-237)."""
     owners = SAFE_OWNERS | {o.lower() for o in allow_owners}
     repos = {r.lower() for r in public_repos}
+    orgs = {o.lower() for o in official}
 
     def owner_ok(m):
         owner, repo = m.group(1).lower(), (m.group(2) or "").lower().rstrip(".")  # the end of a sentence
         if repo.endswith(".git"):
             repo = repo[:-4]
-        return owner in owners or (owner + "/" + repo) in repos or bool(PLACEHOLDER.search(m.group(0)))
+        return (owner in owners or (owner + "/" + repo) in repos or bool(PLACEHOLDER.search(m.group(0)))
+                or (owner in orgs and not repo))
 
     return [
         ("discord-id", re.compile(r"(?<![0-9A-Za-z_.])\d{17,20}(?![0-9A-Za-z_]|\.\d)"),
@@ -87,7 +114,10 @@ def general_rules(public_repos=(), allow_owners=()):
         ("ipv4", re.compile(r"(?<![0-9.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9]|\.\d)"), _ipv4_ok),
         ("email", re.compile(r"(?<![A-Za-z0-9._%+\-])([A-Za-z0-9._%+\-]+)@([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+)"),
          _mail_ok),
-        ("home-path", re.compile(r"/(?:home|Users)/([A-Za-z0-9._<>{}$%*\-]+)"), _home_ok),
+        # pre = the path from its start up to /home/: absolute ("/nfs/home/bob", "~/..", "file:///home/x") is checked,
+        # one that starts with a plain name ("pages/home/page.js", "src/Users/list.js") is a relative path (C-237)
+        ("home-path", re.compile(r"(?<![A-Za-z0-9._~/\-])(?P<pre>[A-Za-z0-9._~/\-]*?)/(?:home|Users)/"
+                                 r"(?P<user>[A-Za-z0-9._<>{}$%*\-]+)"), _home_ok),
         ("github-owner", re.compile(r"github\.com[:/]([A-Za-z0-9<>{}$%*][A-Za-z0-9<>{}$%*\-]*)"
                                     r"(?:/([A-Za-z0-9._\-]+))?"), owner_ok),
     ]
@@ -111,6 +141,37 @@ SETTING_RULES = [
 ORDINARY = {"mac", "local", "localhost", "git", "github", "main", "master", "root", "user", "users", "admin",
             "home", "work", "host", "server", "bot", "none", "true", "false", "claude", "linux", "macos"}
 MIN_TERM = 3
+
+
+def third_party_matcher(pattern):
+    """The regex of one third_party pattern; ValueError (saying why) when it is not one that is allowed."""
+    if not isinstance(pattern, str) or not pattern.strip():
+        raise ValueError("a pattern must be a path written as a string")
+    parts = pattern.strip().split("/")
+    if pattern.strip().startswith("/") or "\\" in pattern or "" in parts or ".." in parts or "." in parts:
+        raise ValueError("%r: a path inside the repository, written with / and no .. or empty parts" % pattern)
+    if any(c in pattern for c in "[]{}!"):
+        raise ValueError("%r: only * ? and a last ** are understood (no [ ] { } !)" % pattern)
+    if not any(c in pattern for c in "*?"):
+        return re.compile(re.escape("/".join(parts)) + r"\Z")  # an exact path (not before a trailing newline)
+    if any(c in parts[0] for c in "*?") or len(parts) < 2:
+        raise ValueError("%r: a pattern with * must start with a folder written out (licenses/*.LICENSE), "
+                         "not take a whole repository" % pattern)
+    out = []
+    for i, part in enumerate(parts):
+        if part == "**":
+            if i != len(parts) - 1:
+                raise ValueError("%r: ** only as the last part (vendor/lib/**)" % pattern)
+            out.append(".+")
+        elif "**" in part:
+            raise ValueError("%r: ** stands alone as the last part" % pattern)
+        else:
+            out.append("".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in part))
+    return re.compile("/".join(out) + r"\Z")
+
+
+def third_party_matchers(patterns):
+    return [(p.strip(), third_party_matcher(p)) for p in patterns]
 
 
 def _git(repo, *args):
@@ -339,22 +400,38 @@ def selected(path, only, exclude):
     return (not only or any(under(p) for p in only)) and not any(under(p) for p in exclude)
 
 
-def scan(repo, rev, rule_sets, allowed_spans=None, only=(), exclude=(), meta=False):
-    """rule_sets: {kind: rules}. Returns (findings, info). A finding: kind, rule, path, line, col, snippet."""
+def scan(repo, rev, rule_sets, allowed_spans=None, only=(), exclude=(), meta=False, third=(), own_rules=()):
+    """rule_sets: {kind: rules}. Returns (findings, info). A finding: kind, rule, path, line, col, snippet.
+    third: [(pattern, regex)] of third-party files (third_party_matchers): of those only own_rules (this instance's
+    blacklist) are looked for, and info["third_party"] says what was waived."""
     files, tree = tree_files(repo, rev)
     files = [f for f in files if selected(f[0], only, exclude)]
     blobs = read_blobs(repo, sorted({sha for _, sha, kind in files if kind != "submodule"}))
     findings, skipped = [], []
+    waived, used = {}, {p: 0 for p, _ in third}  # path -> findings the general patterns would have made
 
-    def check(path, line_no, text):
+    def check(path, line_no, text, theirs=False):
         for kind, rules in rule_sets.items():
+            if theirs:
+                if kind != "personal":
+                    continue  # (the settings list is not about other people's files either)
+                full = scan_text(text, rules, allowed_spans)
+                mine = {(s, e) for _, s, e in scan_text(text, list(own_rules), allowed_spans)}
+                waived[path] += sum(1 for _, s, e in full if (s, e) not in mine)
+                rules = list(own_rules)
             for rule, start, end in scan_text(text, rules, allowed_spans):
                 findings.append({"kind": kind, "rule": rule, "path": path, "line": line_no, "col": start + 1,
                                  "snippet": mask(text[start:end])})
 
     for path, sha, kind in files:
         shown = path.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
-        check(shown, NAME_LINE, shown)
+        hit = [p for p, rx in third if rx.match(shown)]
+        theirs = bool(hit) and kind == "blob"
+        for p in hit:
+            used[p] += 1
+        if theirs:
+            waived[shown] = 0
+        check(shown, NAME_LINE, shown, theirs)
         if kind == "submodule":
             skipped.append({"path": shown, "why": "submodule"})
             continue
@@ -366,7 +443,7 @@ def scan(repo, rev, rule_sets, allowed_spans=None, only=(), exclude=(), meta=Fal
             skipped.append({"path": shown, "why": "binary"})
             continue
         for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
-            check(shown, n, line)
+            check(shown, n, line, theirs)
     if meta:
         text = commit_meta(repo, rev)
         if text is None:
@@ -374,7 +451,9 @@ def scan(repo, rev, rule_sets, allowed_spans=None, only=(), exclude=(), meta=Fal
         else:
             for n, line in enumerate(text.splitlines(), 1):
                 check("<commit>", n, line)
-    return findings, {"tree": tree, "files": len(files), "skipped": skipped}
+    return findings, {"tree": tree, "files": len(files), "skipped": skipped,
+                      "third_party": {"files": [{"path": p, "waived": n} for p, n in sorted(waived.items())],
+                                      "patterns": [{"pattern": p, "files": n} for p, n in used.items()]}}
 
 
 # ----------------------------------------------------------------------------------------------- reporting
@@ -405,6 +484,16 @@ def print_report(findings, summary, kinds, info, black_source, notes, summary_on
     print("掃了 %d 個檔案（tree %s）" % (info["files"], info["tree"][:10]))
     if info["skipped"]:
         print("只看檔名、沒看內容：%d 個（二進位、太大或 submodule）" % len(info["skipped"]))
+    third = info.get("third_party") or {}
+    if third.get("patterns"):
+        mine = third["files"]
+        print("第三方檔：%d 個檔、豁免通用樣式 %d 筆（本安裝自己的黑名單照樣比對）"
+              % (len(mine), sum(f["waived"] for f in mine)))
+        for pat in third["patterns"]:
+            print("  %s：%d 個檔%s" % (pat["pattern"], pat["files"], "" if pat["files"] else "（沒對到任何檔）"))
+        shown = [f for f in mine if f["waived"]] if summary_only else mine
+        for f in sorted(shown, key=lambda f: (-f["waived"], f["path"]))[:10 if summary_only else None]:
+            print("    %4d  %s" % (f["waived"], f["path"]))
     for kind in kinds:
         s = summary[kind]
         print("\n== %s：%d 筆，%d 個檔案" % (KIND_TITLE[kind], s["total"], s["files"]))
@@ -438,6 +527,8 @@ def main(argv=None):
     ap.add_argument("--public-repo", action="append", default=[], metavar="OWNER/NAME", help="公開 repo 自己，放行它的網址")
     ap.add_argument("--allow-owner", action="append", default=[], metavar="OWNER", help="放行這個 GitHub owner")
     ap.add_argument("--channels-file", metavar="FILE", help="頻道和分類名稱，一行一個（實例的 privacy.json 沒列時用）")
+    ap.add_argument("--third-party", action="append", default=[], metavar="PATTERN",
+                    help="別人的檔（精確路徑，或先寫出資料夾再用 glob）：不套通用樣式，仍比對本安裝的黑名單")
     ap.add_argument("--path", action="append", default=[], metavar="DIR", help="只掃這個路徑底下")
     ap.add_argument("--exclude", action="append", default=[], metavar="DIR", help="不掃這個路徑底下")
     try:
@@ -445,6 +536,11 @@ def main(argv=None):
     except SystemExit as e:
         return CLEAN if e.code == 0 else FAILED
 
+    try:
+        third = third_party_matchers(args.third_party)
+    except ValueError as e:
+        sys.stderr.write("privacy-scan: third_party: %s\n" % e)
+        return FAILED
     own = config.load("privacy.json")[0] or {}
     public = args.public_repo + list(own.get("public_repos") or [])
     plugins = config.setting("release.plugins") or {}  # the public repos releases go to are too (ops/release.py)
@@ -453,6 +549,7 @@ def main(argv=None):
     for got in filter(None, (_owner_repo(u) if isinstance(u, str) else None for u in urls)):
         public.append(got[0] + "/" + got[1])
     owners = args.allow_owner + list(own.get("allow_owners") or [])
+    official = _owner_repo(config.setting("release.repo") or "")  # the project's own organization: its avatar, its page
     try:
         black, source, notes = build_blacklist(args.repo, args.rev if commit_meta(args.repo, args.rev) else "HEAD",
                                                public, args.channels_file)
@@ -464,12 +561,13 @@ def main(argv=None):
     kinds = ["settings"] if args.settings else ["personal", "settings"] if args.all else ["personal"]
     rule_sets = {}
     if "personal" in kinds:
-        rule_sets["personal"] = general_rules(public, owners) + blacklist_rules(black or {})
+        rule_sets["personal"] = general_rules(public, owners, [official[0]] if official else []) + blacklist_rules(black or {})
     if "settings" in kinds:
         named = channel_rule((black or {}).get("channels", ()))
         rule_sets["settings"] = SETTING_RULES + ([named] if named else [])
     try:
-        findings, info = scan(args.repo, args.rev, rule_sets, public_spans(public), args.path, args.exclude, args.meta)
+        findings, info = scan(args.repo, args.rev, rule_sets, public_spans(public), args.path, args.exclude, args.meta,
+                              third, blacklist_rules(black or {}))
     except RuntimeError as e:
         sys.stderr.write("privacy-scan: %s\n" % e)
         return FAILED
@@ -479,6 +577,7 @@ def main(argv=None):
     if args.json:
         print(json.dumps({
             "rev": args.rev, "tree": info["tree"], "files": info["files"], "skipped": info["skipped"],
+            "third_party": info["third_party"],
             "blacklist": {"source": source, "usable": has_blacklist, "notes": notes,
                           "terms": {r: len(t) for r, t in sorted((black or {}).get("terms", {}).items())},
                           "channels": len((black or {}).get("channels", ()))},

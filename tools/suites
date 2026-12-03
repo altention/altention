@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""suites: run every test suite deploy.sh runs, on a git checkout, and say each one's skipped next to main's (C-247).
+
+  suites [--root DIR] [--allow-archive] [--only a,b] [--against REV]
+        run the suites of DIR (default: this engine) as deploy.sh does, all at once, and print a summary to paste
+        into the review request: per suite how many ran, skipped and failed, and the skipped of REV (default main)
+        beside them. Exit 0 when all pass, 1 when one fails, 2 when DIR is not a git checkout.
+  suites summarize DIR [--commit HASH] [--record FILE]
+        (deploy.sh) read the outputs in DIR (one file per suite, named by it) and print one line of skipped counts;
+        with --record, keep them as HASH's counts in FILE, the numbers a later run compares with.
+
+Why a git checkout (manager 11-30): a tree unpacked from git archive has no .git, and tests that need it skip
+there (a skip is green), so a run on it can miss a real failure: dd41145f went through that way. Off a checkout
+it stops; --allow-archive runs anyway and says the numbers are not good for a review.
+
+The numbers to compare with: each deploy (deploy.sh --commit) records its suites' skipped counts for the commit it
+puts live, in the repository's own folder (git-common-dir/altention-deploy-skipped.json: not inside
+altention-deploy/, which each deploy wipes), shared by every worktree.
+When the record is of another commit than REV, the line says so; skipped above the record's are listed with their
+reasons, to be explained in the review request (manager 11-30).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# the order deploy.sh runs them; dcbot first (its own venv), then the engine's shared code with the system python
+SUITES = ("dcbot", "altention", "chatlog", "bin", "ops", "tools", "progress")
+RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
+END = re.compile(r"^(OK|FAILED)(?: \(([^)]*)\))?\s*$", re.M)
+# -v: "test_x (mod.Class) ... skipped 'why'"; from Python 3.11 "(mod.Class.test_x)"; a test with a docstring has its
+# first line on a line of its own, the "... skipped" after it (#code-review, C-247)
+SKIP = re.compile(r"^(\w+) \(([\w.]+)\)(?:\n[^\n]*?)? \.\.\. skipped '(.*)'$", re.M)
+RECORD = "altention-deploy-skipped.json"  # beside altention-deploy/, which each deploy wipes
+PYTHON = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          universal_newlines=True, timeout=60)
+
+
+def is_checkout(root):
+    """DIR is the top of a git work tree (a clone or a worktree), not a tree unpacked from an archive."""
+    r = git(root, "rev-parse", "--show-toplevel")
+    return r.returncode == 0 and os.path.realpath(r.stdout.strip()) == os.path.realpath(root)
+
+
+def common_dir(root):
+    r = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def record_path(root):
+    gcd = common_dir(root)
+    return os.path.join(gcd, RECORD) if gcd else None
+
+
+def parse(text):
+    """{ran, skipped, failures, errors, ok, reasons: [(test, why)]} from a unittest run's output; ran None when the
+    run never got to its summary (a crash, a guard that stopped it): no number to trust."""
+    ran = RAN.findall(text)
+    end = END.findall(text)
+    out = {"ran": int(ran[-1]) if ran else None, "skipped": 0, "failures": 0, "errors": 0,
+           "ok": bool(end) and end[-1][0] == "OK" and bool(ran)}
+    if end:
+        for part in (end[-1][1] or "").split(","):
+            k, _, v = part.strip().partition("=")
+            if k in ("skipped", "failures", "errors") and v.isdigit():
+                out[k] = int(v)
+    out["reasons"] = sorted({(cls if cls.endswith("." + name) else "%s.%s" % (cls, name), why)
+                             for name, cls, why in SKIP.findall(text)})
+    return out
+
+
+def dcbot_python(root):
+    """deploy.sh tests dcbot with the bot's venv; a worktree has none: the main tree's, then ALT_DCBOT_PYTHON."""
+    for venv in (os.path.join(root, "dcbot", ".venv", "bin", "python"),):
+        if os.path.exists(venv):
+            return venv
+    gcd = common_dir(root)
+    if gcd:  # git-common-dir is <main tree>/.git for a worktree (not from RECORD's path: C-247 e0522c4 moved it a level)
+        venv = os.path.normpath(os.path.join(gcd, "..", "dcbot", ".venv", "bin", "python"))
+        if os.path.exists(venv):
+            return venv
+    return os.environ.get("ALT_DCBOT_PYTHON") or sys.executable
+
+
+def command(root, suite):
+    """(argv, cwd, env) to run `suite` as deploy.sh does, verbose so a skip says why."""
+    env = dict(os.environ)
+    if suite == "dcbot":
+        env["DCBOT_SUPERVISOR_TESTS"] = "skip"  # deploy.sh runs them apart, only when supervisor.py changed
+        return [dcbot_python(root), "-m", "unittest", "discover", "-s", "tests", "-v"], os.path.join(root, "dcbot"), env
+    top = ["-t", "."] if os.path.exists(os.path.join(root, suite, "__init__.py")) else []
+    return [PYTHON, "-m", "unittest", "discover", "-v", "-s", "%s/tests" % suite] + top, root, env
+
+
+def present(root, only=None):
+    names = [s for s in SUITES if os.path.isdir(os.path.join(root, s, "tests"))]
+    return [s for s in names if not only or s in only]
+
+
+def run_all(root, suites, outdir):
+    """Start every suite at once (as deploy.sh: each in its own temporary folders), wait for all; {suite: output}."""
+    procs = {}
+    for s in suites:
+        argv, cwd, env = command(root, s)
+        f = open(os.path.join(outdir, s), "w")
+        procs[s] = (subprocess.Popen(argv, cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT), f)
+    out = {}
+    for s, (p, f) in procs.items():
+        try:
+            p.wait(timeout=1800)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        f.close()
+        with open(os.path.join(outdir, s), encoding="utf-8", errors="replace") as fh:
+            out[s] = fh.read()
+    return out
+
+
+def lock_holders(path):
+    """Pids holding a flock on `path` (/proc/locks), as deploy.sh's heavy_pids."""
+    try:
+        ino = os.stat(path).st_ino
+        with open("/proc/locks") as f:
+            rows = [l.split() for l in f]
+    except OSError:
+        return set()
+    return {int(r[4]) for r in rows if len(r) > 5 and r[1] == "FLOCK" and r[5].split(":")[-1] == str(ino)}
+
+
+def held_by_ancestor(holders):
+    p, n = os.getpid(), 0
+    while p > 1 and n < 64:
+        if p in holders:
+            return True
+        try:
+            with open("/proc/%d/status" % p) as f:
+                p = int(next(l.split()[1] for l in f if l.startswith("PPid:")))
+        except (OSError, StopIteration, ValueError):
+            return False
+        n += 1
+    return False
+
+
+def heavy_lock():
+    """The machine's full-suite lock (deploy.sh's, manager 12-01: one full run at a time); an open file holding it,
+    or None when it cannot be had (none to open: run anyway, as deploy.sh) or an ancestor (deploy.sh, a flock
+    wrapper) holds it already."""
+    path = os.environ.get("HEAVY_TESTS_LOCK", "/var/tmp/heavy-tests.lock")
+    wait = int(os.environ.get("HEAVY_TESTS_WAIT", "2400"))
+    try:
+        f = open(path, "a")
+    except OSError:
+        print("（開不了測試鎖 %s，不排隊直接跑）" % path)
+        return None
+    import fcntl
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        pass
+    if held_by_ancestor(lock_holders(path)):
+        f.close()
+        print("（上層已經拿著測試鎖，直接跑）")
+        return None
+    print("== 等測試鎖 %s（最多 %d 秒），拿著的行程：%s" % (path, wait, " ".join(map(str, sorted(lock_holders(path))))))
+    sys.stdout.flush()
+    # a blocking wait, as flock -w: a try every few seconds loses its turn to every blocking waiter (09:31, C-247)
+    import signal
+
+    def late(*_):
+        raise TimeoutError()
+    old = signal.signal(signal.SIGALRM, late)
+    signal.alarm(max(wait, 1) if wait else 1)
+    try:
+        if wait:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            return f
+    except TimeoutError:
+        pass
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+    f.close()
+    raise SystemExit("✗ 等了 %d 秒還沒輪到全套測試，什麼都沒跑" % wait)
+
+
+def load_record(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data.get("suites"), dict) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def save_record(path, commit, counts):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"commit": commit, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "suites": counts}, f,
+                  ensure_ascii=False, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def skipped_line(results):
+    """dcbot 1、altention 0、…; a suite with no summary is said as such."""
+    return "、".join("%s %s" % (s, r["skipped"] if r["ran"] is not None else "?（沒跑完）") for s, r in results.items())
+
+
+def summarize(argv):
+    folder = argv[0]
+    commit = argv[argv.index("--commit") + 1] if "--commit" in argv else None
+    rec = argv[argv.index("--record") + 1] if "--record" in argv else None
+    results = {}
+    for s in SUITES:
+        p = os.path.join(folder, s)
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8", errors="replace") as f:
+                results[s] = parse(f.read())
+    if not results:
+        print("（略過數：沒有測試輸出可讀）")
+        return 0
+    print("略過：%s" % skipped_line(results))
+    if rec and commit and all(r["ran"] is not None for r in results.values()):
+        try:
+            save_record(rec, commit, {s: {"ran": r["ran"], "skipped": r["skipped"]} for s, r in results.items()})
+        except OSError as e:
+            print("（略過數沒記下來：%s）" % e)
+    return 0
+
+
+def report(root, results, record, against, archive, seconds):
+    """The lines to paste into a review request."""
+    head = git(root, "rev-parse", "--short=8", "HEAD").stdout.strip() if not archive else "?"
+    lines = []
+    if archive:
+        lines.append("⚠ 不是 git checkout（--allow-archive）：要 git 的測試會略過，這些數字不能拿去送審")
+    base = None
+    if record:
+        want = git(root, "rev-parse", "--short=8", against).stdout.strip() if not archive else ""
+        base = record["suites"]
+        rc = (record.get("commit") or "?")[:8]
+        if want and not want.startswith(rc[:7]) and not rc.startswith(want[:7]):
+            lines.append("（對照的是上次部署的 %s 記下的數字，%s 現在是 %s）" % (rc, against, want))
+        else:
+            lines.append("（對照：%s %s，上次部署記下的）" % (against, rc))
+    else:
+        lines.append("（沒有 %s 的略過數可以對照：還沒有部署記下過，請在 main 的 worktree 也跑一次）" % against)
+    parts, more = [], []
+    for s, r in results.items():
+        if r["ran"] is None:
+            parts.append("%s 沒跑完" % s)
+            continue
+        bad = r["failures"] + r["errors"]
+        text = "%s %d%s、略過 %d" % (s, r["ran"], "（失敗 %d）" % bad if bad else "", r["skipped"])
+        if base and s in base:
+            text += "（%s %d）" % (against, base[s].get("skipped", 0))
+            if r["skipped"] > base[s].get("skipped", 0):
+                more.append((s, r["skipped"] - base[s].get("skipped", 0), r["reasons"]))
+        parts.append(text)
+    lines.insert(0, "全套測試（git checkout %s，%d 秒）：%s" % (head, seconds, "；".join(parts)))
+    if base:
+        if more:
+            lines.append("⚠ 略過比 %s 多，送審要說明：" % against)
+            for s, n, reasons in more:
+                lines.append("  %s 多 %d；這次略過的：" % (s, n))
+                lines.extend("    %s：%s" % (t, why) for t, why in reasons[:20])
+                unread = results[s]["skipped"] - len(reasons)
+                if unread > 0:
+                    lines.append("    （有 %d 個略過沒認出原因：看 -v 的輸出）" % unread)
+        else:
+            lines.append("略過沒有比 %s 多" % against)
+    return lines
+
+
+def main(argv):
+    if argv[:1] == ["summarize"]:
+        return summarize(argv[1:])
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    root, against, only = ENGINE, "main", None
+    archive_ok = "--allow-archive" in argv
+    for flag in ("--root", "--against", "--only"):
+        if flag in argv:
+            val = argv[argv.index(flag) + 1]
+            if flag == "--root":
+                root = os.path.abspath(val)
+            elif flag == "--against":
+                against = val
+            else:
+                only = set(val.split(","))
+    archive = not is_checkout(root)
+    if archive and not archive_ok:
+        print("✗ %s 不是 git checkout（像 git archive 解出來的）：要 git 的測試會略過、看起來全過（dd41145f）。"
+              "請在 worktree 或 clone 裡跑（git worktree add <資料夾> <commit>）；真的要跑加 --allow-archive，"
+              "數字不能拿去送審。" % root)
+        return 2
+    suites = present(root, only)
+    if not suites:
+        print("✗ %s 底下沒有測試套件（%s）" % (root, "、".join(SUITES)))
+        return 2
+    lock = heavy_lock() if len(suites) > 1 else None  # one suite by name is light; the whole run waits its turn
+    t0 = time.time()
+    try:
+        with tempfile.TemporaryDirectory() as outdir:
+            outs = run_all(root, suites, outdir)
+    finally:
+        if lock:
+            lock.close()
+    seconds = int(time.time() - t0)
+    results = {s: parse(outs[s]) for s in suites}
+    rec = record_path(root) if not archive else None
+    record = load_record(rec) if rec else None
+    for line in report(root, results, record, against, archive, seconds):
+        print(line)
+    failed = [s for s, r in results.items() if not r["ok"]]
+    for s in failed:
+        print("---- %s 沒過：" % s)
+        text = outs[s]
+        m = re.search(r"^(FAIL|ERROR): ", text, re.M)
+        print((text[m.start():m.start() + 4000] if m else text[-3000:]).rstrip())
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

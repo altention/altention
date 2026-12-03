@@ -80,5 +80,6 @@
  "release.merged_back_no": "v{version} 不在 {rev}（{commit}）的歷史裡：deploy.sh --commit 合回只有一個父。補法：從 {rev} 開 worktree，git merge -s ours v{version}（tree 不變），審過後在正式樹 bin/home-git merge --ff-only 那個 commit 再 bin/home-git push，然後重跑這個指令",
  "release.merged_back_no_tag": "這個 repo 沒有 tag v{version}（先 git fetch --tags）",
  "release.merged_back_no_rev": "找不到 {rev}",
- "release.merged_back_failed": "沒有檢查：{error}"
+ "release.merged_back_failed": "沒有檢查：{error}",
+ "release.third_party_unreadable": "插件的 privacy.json 裡 third_party 讀不懂：要寫成路徑樣式（字串）的清單。"
 }

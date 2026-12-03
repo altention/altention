@@ -76,6 +76,16 @@ def lang():
     return said if isinstance(said, str) and known(said) else DEFAULT
 
 
+def chosen():
+    """The language the installation chose (core.language, one this engine knows), None while it says none: such an
+    installation speaks DEFAULT, and asks once whether to switch (C-224)."""
+    try:
+        said = config.setting("core.language")
+    except config.ConfigError:
+        return None
+    return said if isinstance(said, str) and said != FAKE and known(said) else None
+
+
 def for_claude(language=None):
     """The installation's language (or `language`) as Claude is told it: "Traditional Chinese (Taiwan)"…"""
     language = lang() if language is None else language

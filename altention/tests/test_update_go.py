@@ -1123,9 +1123,17 @@ class NewCard(GoRig):
 
     def setUp(self):
         super().setUp()
+        chosen = mock.patch.object(update, "chosen", lambda: True)  # (C-224's lines while none is chosen: their own test)
+        chosen.start()
+        self.addCleanup(chosen.stop)
         self.told_cards = []
 
     def fake_run(self, argv, *a, **k):
+        if argv and str(argv[0]).endswith("altention") and argv[1:3] == ["update", "settle"]:
+            with redirect_stdout(io.StringIO()):
+                code = update_go.main(argv[1:][1:])
+            self.settled = getattr(self, "settled", []) + [argv[-1]]
+            return subprocess.CompletedProcess(argv, code, "")
         if argv and str(argv[0]).endswith("altention") and argv[1:3] == ["update", "card"]:
             with mock.patch.dict(os.environ, {"ALT_GIT_LOCK_FD": (k.get("env") or {}).get("ALT_GIT_LOCK_FD", "")}), \
                     redirect_stdout(io.StringIO()):
@@ -1160,6 +1168,39 @@ class NewCard(GoRig):
         self.assertEqual(self.cards[-1][0], "update-v0.3.0")
         self.assertEqual([c[0] for c in self.closed], ["update-v0.2.0"], "the older card closed")
         self.assertIn("v0.3.0", self.closed[0][1])
+
+    def test_a_terminal_update_closes_the_card_it_made_out_of_date_c230(self):
+        """v0.8.0 C5 real test: update.py --release in a terminal left the 🆕 card saying the old version, with its
+        更新 button. Now the card of the release this machine runs (or an older one) is closed, its record dropped;
+        a card for a newer release stays."""
+        self.start()
+        self.round()
+        self.release("0.2.0", ("Two.",))
+        self.round()
+        self.assertEqual(self.cards[-1][0], "update-v0.2.0")
+        self.assertEqual(update_go.last_card(), "update-v0.2.0")
+        with self.notify, redirect_stdout(io.StringIO()):
+            update.main(["--release"])
+        self.assertEqual(self.settled, ["v0.2.0"])
+        self.assertEqual([c[0] for c in self.closed], ["update-v0.2.0"])
+        self.assertIn("v0.2.0", self.closed[0][1])
+        self.assertIsNone(update_go.last_card(), "the record of the card dropped with it")
+        self.assertEqual(len([t for t in self.told if "已更新到 v0.2.0" in t]), 1, "the notice that it was updated still goes out")
+
+    def test_settle_leaves_a_newer_card_and_no_card_alone_c230(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(update_go.settle("v0.2.0"), 0)
+        self.assertEqual(self.closed, [])
+        update_go.write_card_state({"id": "update-v0.3.0"})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(update_go.settle("v0.2.0"), 0)
+        self.assertEqual(self.closed, [])
+        self.assertEqual(update_go.last_card(), "update-v0.3.0")
+        update_go.write_card_state({"id": "update-v0.1.0-ab12cd34", "base": "update-v0.1.0"})  # a plugins' card of an older one
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(update_go.settle("v0.2.0"), 0)
+        self.assertEqual([c[0] for c in self.closed], ["update-v0.1.0-ab12cd34"])
+        self.assertIsNone(update_go.last_card())
 
     def new_card(self, tag):
         git(self.engine, "fetch", "-q", "--tags")  # (as update.py's round has just done)
@@ -1292,6 +1333,9 @@ class Plugins(GoRig):
 
     def setUp(self):
         super().setUp()
+        chosen = mock.patch.object(update, "chosen", lambda: True)  # (C-224's lines while none is chosen: their own test)
+        chosen.start()
+        self.addCleanup(chosen.stop)
         self.root = os.path.join(self.tmp, "root")
         self.work = os.path.join(self.tmp, "demo-work")
         self.src = os.path.join(self.tmp, "demo.git")

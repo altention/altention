@@ -348,6 +348,94 @@ class AgainstARevision(Base):
                              lint.FAILED)
 
 
+class Privacy(Base):
+    """C-250: with --against-rev, the privacy scan deploy.sh runs (the tree's own tools/privacy-scan and the
+    instance's blacklist) on the files changed since: a finding the rev did not have fails, before the review. The
+    three shapes deploy found on 12-02/03, each made up here: a home in a test (B2 b37e8451), homes in a tuple
+    (C-244 5d4a36bc), a machine's name in a comment (C-243 0e7449b5)."""
+    J = "".join
+    MACHINE = "zebrabox7"
+    HOME = J(["/ho", "me/", "someone"])
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.tmp, "home")
+        inst = os.path.join(self.home, "altention", "instance")
+        write(os.path.join(inst, "machines.json"), json.dumps({"machines": {self.MACHINE: {"ssh": [self.MACHINE]}}}))
+        write(os.path.join(inst, "privacy.json"), json.dumps({"terms": ["Project Nightjar"], "allow_authors": []}))
+        env = mock.patch.dict(os.environ, {"HOME": self.home, "GIT_CONFIG_NOSYSTEM": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("ALT_INSTANCE", "ALT_ROOT"):
+            os.environ.pop(k, None)
+        # this engine's tool (the tree here has none: copied in, its own lint and links would be counted too)
+        tool = mock.patch.object(lint, "privacy_tool", lambda root: os.path.join(os.path.dirname(HERE), "privacy-scan"))
+        tool.start()
+        self.addCleanup(tool.stop)
+        self.say([])
+        write(os.path.join(self.root, "dcbot", "tests", "test_old.py"), "HOME = %r\n" % (self.HOME + "/old",))
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "the tool, and a finding from before")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=rig", "-c", "user.email=rig@example.com"] +
+                       list(args), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=True)
+
+    def change(self, path, text):
+        write(os.path.join(self.root, path), text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "change")
+        return self.lint("--against-rev", "HEAD~1")
+
+    def test_a_home_in_a_test_b2(self):
+        code, out = self.change("dcbot/tests/test_guard.py", "cmd = 'ls %s/x'\n" % self.HOME)
+        self.assertEqual(code, lint.NEW, out)
+        self.assertIn("個資掃描（跟部署同一套）：改到的檔案裡有 1 筆新的", out)
+        self.assertIn("dcbot/tests/test_guard.py:1 home-path", out)
+
+    def test_homes_in_a_tuple_c244(self):
+        mac = self.J(["/Us", "ers/", "someone"])
+        code, out = self.change("dcbot/tests/test_secret_lists.py", "HOMES = (%r, %r)\n" % (self.HOME, mac))
+        self.assertEqual(code, lint.NEW, out)
+        self.assertIn("有 2 筆新的", out)
+
+    def test_a_machine_in_a_comment_c243(self):
+        code, out = self.change("dcbot/bot/main.py", "x = 1  # read on %s's pane\n" % self.MACHINE)
+        self.assertEqual(code, lint.NEW, out)
+        self.assertIn("dcbot/bot/main.py:1 machine", out)
+        self.assertNotIn("沒有黑名單", out)
+
+    def test_the_made_up_home_passes(self):
+        code, out = self.change("dcbot/tests/test_guard.py", "HOMES = ('/home/alice/x', '/Users/alice')\n")
+        self.assertEqual(code, lint.OK, out)
+        self.assertNotIn("個資", out)
+
+    def test_a_finding_the_rev_had_is_not_new(self):
+        """test_old.py had one; a line added above it does not make it new (file, rule and text, not the line)."""
+        code, out = self.change("dcbot/tests/test_old.py", "import os\nHOME = %r\n" % (self.HOME + "/old",))
+        self.assertEqual(code, lint.OK, out)
+        code, out = self.change("dcbot/tests/test_old.py", "import os\nHOME = %r\nTWO = %r\n"
+                                % (self.HOME + "/old", self.HOME + "/old"))
+        self.assertEqual(code, lint.NEW, out)  # one more of the same: new
+        self.assertIn("有 1 筆新的", out)
+
+    def test_without_the_instance_it_says_so(self):
+        shutil.rmtree(os.path.join(self.home, "altention"))
+        code, out = self.change("dcbot/tests/test_guard.py", "cmd = 'ls %s/x'\n" % self.HOME)
+        self.assertEqual(code, lint.NEW, out)
+        self.assertIn("沒有黑名單", out)
+        code, out = self.change("dcbot/bot/main.py", "x = 1  # read on %s's pane\n" % self.MACHINE)
+        self.assertEqual(code, lint.OK, out)  # the machine is not known: said above, not passed silently
+
+    def test_without_against_rev_no_scan(self):
+        write(os.path.join(self.root, "dcbot", "tests", "test_guard.py"), "cmd = 'ls %s/x'\n" % self.HOME)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "change")
+        code, out = self.lint()
+        self.assertEqual(code, lint.OK, out)
+
+
 class NoTimeout(Base):
     def check(self, source, name="b.py"):
         write(os.path.join(self.root, name), source)

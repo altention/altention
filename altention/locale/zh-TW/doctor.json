@@ -531,6 +531,7 @@
  "doctor.watch_log.other": "{at} 看了 {n:d} 台：{items}",
  "doctor.unknown_args": "doctor：不認得 {args}（可以用 --json、--fix、--watch）",
  "doctor.not_bot_now": "{at} 這台現在不是機器人（{other} 是），系統檢查由那台跑",
+ "doctor.watch_busy": "{at} 另一輪系統檢查等了 {secs} 秒還在跑，這一輪跳過",
  "doctor.unreachable_row": "{channel}（從 {since}，丟了 {events} 個事件）",
  "doctor.parked_row": "{channel}（從 {since}）",
  "doctor.parked_unanswered.one": "；其中 {n:d} 個最近一則訊息打進去後沒有回音（{channels}）",

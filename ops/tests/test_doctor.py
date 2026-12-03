@@ -307,6 +307,26 @@ class Records(unittest.TestCase):
             subprocess.run(["tmux", "-S", sock, "kill-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
             shutil.rmtree(home, ignore_errors=True)
 
+    def test_the_probe_knows_the_global_notes_by_either_first_line(self):
+        """C-217: sync writes the English first line from v0.8.1; the zh-TW one older engines wrote is still ours."""
+        from altention import sync
+        home = tempfile.mkdtemp(prefix="家 目錄 ")
+        try:
+            eng = os.path.join(home, "engine")
+            os.makedirs(os.path.join(eng, "dcbot", "state"))
+            os.makedirs(os.path.join(home, ".claude"))
+            for first, state in ((sync.GLOBAL_MARK, "composed"), (sync.OLD_GLOBAL_MARKS[0], "composed"),
+                                 ("# my own notes", "own")):
+                with open(os.path.join(home, ".claude", "CLAUDE.md"), "w", encoding="utf-8") as f:
+                    f.write(first + "\n# notes\n")
+                r = subprocess.run([sys.executable, "-"], input="ENGINE = %r\n" % eng + doctor.PROBE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                                   env=dict(os.environ, HOME=home), cwd=home, timeout=120)
+                o = json.loads(r.stdout.strip().splitlines()[-1])
+                self.assertEqual(o.get("global_md_state"), state, first)
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+
     def test_the_probe_reads_how_progress_last_failed(self):
         """progress notes a round that stopped (state.json last_failed); the probe also takes cron.out's last line."""
         home = tempfile.mkdtemp(prefix="家 目錄 ")
@@ -2030,6 +2050,56 @@ class Records(unittest.TestCase):
             if not runs:
                 self.assertEqual(code, 0)
                 self.assertIn("這台現在不是機器人（host-b 是），系統檢查由那台跑", text)
+
+    def test_one_watch_round_at_a_time(self):
+        """C-221: a --watch round waits for one already running (the lock on cron-watch.log), then runs: a round asked
+        for by hand (altention language set) still runs; a round still held after WATCH_WAIT is skipped, asking no
+        machine and telling nothing. The lock is the process's: gone when it ends."""
+        import fcntl
+        import threading
+        now = 2000000000
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        from altention import update
+        probes = {"host-a": healthy(now=now, last_ok={"sync": now - 9999, "update": now}, alerts=[])}
+        path = os.path.join(os.path.expanduser("~/.local/state/altention"), doctor.WATCH_LOCK)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.addCleanup(lambda: os.path.exists(os.path.join(update.state_dir(), "watch-check-error.json")) and os.remove(
+            os.path.join(update.state_dir(), "watch-check-error.json")))
+        for name in (doctor.RECORDS, doctor.RECORDS + ".tmp"):
+            self.addCleanup(lambda n=name: os.path.exists(os.path.join(update.state_dir(), n)) and os.remove(
+                os.path.join(update.state_dir(), n)))
+
+        def round_(wait, release_after=None):
+            told, asked = [], []
+            real = doctor.collect
+
+            def collect(*a, **k):
+                asked.append(a)
+                return real(*a, **k)
+            other = open(path, "a")  # the round already running
+            fcntl.flock(other, fcntl.LOCK_EX)
+            timer = threading.Timer(release_after, other.close) if release_after is not None else None
+            if timer:
+                timer.start()
+            try:
+                with mock.patch.object(update, "alert", lambda *a, **k: told.append(a)), \
+                        mock.patch.object(update, "verdict", return_value=("ok", "")), \
+                        mock.patch.object(doctor, "watch_elsewhere", return_value=None), \
+                        mock.patch.object(doctor, "collect", collect), \
+                        mock.patch.object(doctor, "WATCH_WAIT", wait), mock.patch.object(doctor, "WATCH_POLL", 0.05):
+                    code, text = self.run_doctor(probes, ["--watch"])
+            finally:
+                if timer:
+                    timer.join()
+                other.close()
+            return code, text, told, asked
+        code, text, told, asked = round_(0.3)
+        self.assertEqual((code, told, asked), (0, [], []), "still held after the wait: skipped, nothing asked or told")
+        self.assertIn("另一輪系統檢查等了 0.3 秒還在跑，這一輪跳過", text)
+        code, text, told, asked = round_(30, release_after=0.3)
+        self.assertTrue(asked and told, "the round running ended: this one runs after it")
+        with open(path, "a") as f:  # and its lock went with it
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_a_cron_line_that_says_it_did_not_run_shows(self):
         now = 2000000000

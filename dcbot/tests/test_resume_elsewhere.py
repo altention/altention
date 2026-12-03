@@ -123,7 +123,7 @@ class Elsewhere(unittest.TestCase):
         async def nothing(*a, **k):
             return None
 
-        async def close(ch, kill=True):
+        async def close(ch, kill=True, forget=False):
             self.closed.append(ch.id)
         self.bot.audit = nothing
         self.bot.tmux.close = close

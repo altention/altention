@@ -27,6 +27,9 @@ from .util import target
 
 KEEP = 20             # notices with a button kept in a channel (the oldest go)
 KEEP_SECS = 24 * 3600
+LOOKS = (5, 10, 20, 40, 60, 120)  # seconds between looks at the screen of a channel with posts held (C-241): no event
+# may ever come to hand them (a Claude just started has none), and the 10-minute chores are long; after these, those
+STILL_SECS = 15 * 60  # a post held this long: said once where it came from (C-241: never a silence)
 AGAIN = re.compile(r"再(?:把兩則)?重?發(?:一次|這一則)?(?:就好)?")  # i18n: keep (how dcbot.json's zh-TW not-sent words end, written by messages.py: "send it again yourself"; other languages get worded()'s line of its own)
 
 
@@ -70,6 +73,7 @@ class Unsent(object):
     def __init__(self, bridge):
         self.bridge = bridge
         self.going = set()  # channel ids whose posts are being handed again (one round at a time)
+        self.timers = {}  # channel id -> the task looking again at LOOKS (one a channel)
 
     def kept(self, st):
         d = st.get("unsent")
@@ -100,6 +104,29 @@ class Unsent(object):
         if src:
             entry["src"] = src
         self.keep(st, token, entry)
+        if auto:
+            self.later(ch)
+
+    def later(self, ch):
+        """The screen of a channel with posts held looked at again after each of LOOKS, until none waits: they went
+        only on an event of the channel's or the 10-minute chores, and a Claude just started may send none (C-241:
+        held 4 minutes, handed only with the next post). One timer a channel; a round that is going is left alone."""
+        if ch is not None and ch.id not in self.timers:
+            self.timers[ch.id] = asyncio.ensure_future(self.look_later(ch))
+
+    async def look_later(self, ch):
+        try:
+            for wait in LOOKS:
+                await asyncio.sleep(wait)
+                st = self.bridge.host.chan(ch)
+                if not self.waiting_posts(st):
+                    return
+                if ch.id not in self.going:
+                    await self.hand_again(ch, st)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self.timers.pop(ch.id, None)
 
     def park(self, st, text, message):
         """A post that came while others wait to be handed again: behind them, no notice of its own (its card is
@@ -184,6 +211,7 @@ class Unsent(object):
                     traceback.print_exc()
                     return
                 if shown != "box":  # the next dialog, the owner's text, a list: not yet
+                    await self.still(ch, st, token, entry)
                     if shown == "dialog" and getattr(self.bridge, "menus", None) is not None:  # C-189: a dialog no
                         await self.bridge.menus.look_again(ch, st)  # menu of ours knows of (a restart): taken in, so
                     return  # --waiting lists it and another Claude may answer it
@@ -221,6 +249,16 @@ class Unsent(object):
                         traceback.print_exc()
         finally:
             self.going.discard(ch.id)
+
+    async def still(self, ch, st, token, entry):
+        """The round's first post held STILL_SECS or more: said once where it came from (C-241)."""
+        held = time.time() - (entry.get("at") or 0)
+        if held < STILL_SECS or entry.get("still_said"):
+            return
+        entry["still_said"] = True
+        self.keep(st, token, entry)
+        await self.say_from(ch, entry, messages.note("resend.still_held", to=ch.name, minutes=int(held // 60),
+                                                     text=(entry.get("text") or "")[:300]))
 
     async def give_up(self, ch, entry):
         await self.say_from(ch, entry, messages.note("resend.given_up", to=ch.name, hours=KEEP_SECS // 3600,

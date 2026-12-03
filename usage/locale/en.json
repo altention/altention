@@ -26,6 +26,7 @@
  "usage.remote_unreadable": "the output of remote.py cannot be read{via}",
  "usage.unreachable": "cannot connect{via}{detail}",
  "usage.remote_failed": "remote.py failed{via} (exit code {returncode:d}{detail})",
+ "usage.no_ccusage": "no ccusage: run usage/install-node.sh first",
  "usage.whys_sep": "; ",
  "usage.no_alias": "the machine list has no alias that can be reached",
  "usage.request_failed": "the request failed: {failed}",

@@ -45,6 +45,26 @@ def entry_of(sockets, sock, local):
     return sock, None
 
 
+def plainly_gone(cid, place, found, here):
+    """Did the look plainly not find this record's pane (judge()'s "gone", the respawned case left out)? Not when the
+    machine or its server could not be read: not known is never gone."""
+    if not found:
+        return False
+    machine = place.get("machine") or here
+    sockets = found.get(machine)
+    if not isinstance(sockets, dict):
+        return False
+    _, v = entry_of(sockets, place.get("socket"), machine == here)
+    if v is None:
+        return True  # (its server not there)
+    if "error" in v:
+        return False
+    p = next((p for p in v.get("panes") or [] if p.get("id") == place.get("pane")), None)
+    if p is None:
+        return True
+    return bool(place.get("pid")) and str(p.get("pid")) != str(place["pid"]) and p.get("channel") != str(cid)
+
+
 def window_of(p):
     return p.get("window_name") or p.get("window")
 
@@ -139,7 +159,7 @@ class Looks(object):
         seen = await asyncio.gather(*(self.machine(h, here) for h in hosts), return_exceptions=True)
         found = {h: (s if isinstance(s, dict) else None) for h, s in zip(hosts, seen)}
         self.last_found = found
-        self.shared = self.sharing(recs, here)
+        self.shared = self.sharing(recs, here, found)
         now, results = time.time(), []
         for cid, rec in recs.items():
             machine = rec["place"].get("machine") or here
@@ -482,13 +502,16 @@ class Looks(object):
         return dict(found, state="here")
 
     @staticmethod
-    def sharing(recs, here):
+    def sharing(recs, here, found=None):
         """{(machine, socket, pane): [channel ids]} two channels' records or more point to (#code-review on 1a4cad50: each look
-        routed and tagged it for one and then the other)."""
+        routed and tagged it for one and then the other). A record whose pane this look plainly did not find (`found`:
+        the machines as the look read them; its server not there, no such pane, or another process in it not tagged
+        for that channel) points to nothing any more and shares nothing: an old record whose pane number a tmux
+        server started again gave to a new window kept that window from being routed for weeks (C-240)."""
         by = {}
         for cid, rec in recs.items():
             place = rec.get("place") or {}
-            if place.get("pane"):
+            if place.get("pane") and not plainly_gone(cid, place, found, here):
                 by.setdefault(shared_key(place.get("machine") or here, place.get("socket"), place["pane"], here),
                               set()).add(cid)
         return {k: sorted(v) for k, v in by.items() if len(v) > 1}

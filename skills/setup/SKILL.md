@@ -1,6 +1,6 @@
 ---
 name: setup
-description: "The settings of a new Altention installation, asked one question at a time in Discord's #setup. Use it in #setup when the bot asks you to (\"Use the setup skill to take the user through setting up.\"), and whenever the person writes there while setup is not done; also when they ask there to put on a plugin from the official list (「裝 <插件>」) or to finish one (「幫我裝完 <插件>」, 「接著裝 <插件>」), or to set up a standby machine for the bot (「設備援」) or the outside notice (「設外部通知」), or to open a plugin's own channel (「開 #<名稱>」). Not for changing settings later in other channels."
+description: "The settings of a new Altention installation, asked one question at a time in Discord's #setup. Use it in #setup when the bot asks you to (\"Use the setup skill to take the user through setting up.\"), and whenever the person writes there while setup is not done; also when they ask there to put on a plugin from the official list (\"install <plugin>\", 「裝 <插件>」, 「<プラグイン>を入れて」) or to finish one (\"finish installing <plugin>\", 「幫我裝完 <插件>」, 「接著裝 <插件>」, 「<プラグイン>の導入を仕上げて」), or to set up a standby machine for the bot (\"set up a standby\", 「設備援」, 「スタンバイを設定」) or the outside notice (\"set up outside notifications\", 「設外部通知」, 「外部通知を設定」), or to open a plugin's own channel (\"open #<name>\", 「開 #<名稱>」, 「#<名前>を開いて」). Not for changing settings later in other channels."
 ---
 
 # Setting up, in #setup

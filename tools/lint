@@ -17,7 +17,9 @@ whose first line is a python #!), symbolic links and .venv, node_modules aside:
   (outside a repository, every link but under .venv and the like): it is one machine's path, a checkout elsewhere
   breaks on it and a release carries it (a test worktree's dcbot/.venv link was committed once, 2c2 d003d16f).
 With --against-rev or --against-upstream, also C-148: each commit in that rev..HEAD (merges aside) that changes a
-golden file (<suite>/tests/golden/) has a line "golden: <case>, … — <why>" naming exactly those (tools/golden).
+golden file (<suite>/tests/golden/) has a line "golden: <case>, … — <why>" naming exactly those (tools/golden);
+and C-250: the privacy scan deploy.sh runs (tools/privacy-scan, the instance's blacklist), on the files rev..HEAD
+changes, fails on a finding rev did not have (a test's made-up home is /home/alice or /Users/alice).
   A call whose lines say "# no-timeout: <why>" (one waiting for a person) is not counted. Only the module's
   attribute is seen: "from subprocess import run" or "import subprocess as sp" are not (none outside tests yet).
 A problem is its file, its rule and the text of its line (stripped), not its line number: code added above it
@@ -366,6 +368,69 @@ def golden_lines(root, rev):
     return OK if p.returncode == 0 else NEW
 
 
+def privacy_tool(root):
+    return os.path.join(root, "tools", "privacy-scan")
+
+
+def privacy_new(root, rev):
+    """C-250: the same privacy scan deploy.sh runs (the tree's own tools/privacy-scan, this instance's blacklist), on
+    the files rev..HEAD changes: a finding there that rev did not have (file, rule and the masked text, as many times)
+    is NEW, said here before a review instead of after the deploy (B2 b37e8451, C-243 0e7449b5, C-244 5d4a36bc).
+    Without the instance's blacklist only the general patterns run, and that is said. What git has is scanned, never
+    the working directory (as deploy.sh). A tree without the tool: OK."""
+    tool = privacy_tool(root)
+    if not os.path.exists(tool):
+        return OK
+    try:
+        d = subprocess.run(["git", "-C", root, "diff", "--name-only", "--diff-filter=AMR", "-z", rev, "HEAD"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Failed("git diff 失敗：%s" % e)
+    if d.returncode != 0:
+        raise Failed("git diff %s HEAD 失敗：%s" % (rev, d.stderr.decode("utf-8", "replace").strip()))
+    changed = [n for n in d.stdout.decode("utf-8", "replace").split("\0") if n]
+    if not changed:
+        return OK
+
+    def scan(at):
+        args = [sys.executable, tool, at, "--repo", root, "--json"]
+        for name in changed:
+            args += ["--path", name]
+        try:
+            p = subprocess.run(args, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                               timeout=300, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise Failed("tools/privacy-scan 失敗：%s" % e)
+        try:
+            return json.loads(p.stdout)
+        except ValueError:
+            raise Failed("tools/privacy-scan 沒辦法檢查 %s（結束碼 %d）：%s" % (at, p.returncode, p.stderr.strip()[-500:]))
+
+    def keys(report):
+        out = {}
+        for f in report.get("findings", []):
+            if f.get("kind") == "personal":
+                k = (f["path"], f["rule"], f.get("snippet", ""))
+                out.setdefault(k, []).append(f)
+        return out
+
+    now, before = scan("HEAD"), scan(rev)
+    if (now.get("blacklist") or {}).get("source") == "none":
+        print("個資掃描：沒有黑名單（這台找不到實例），只跑了通用樣式；機器名、帳號、實例的詞沒有檢查")
+    old = keys(before)
+    new = []
+    for k, found in keys(now).items():
+        new += found[len(old.get(k, [])):]
+    new.sort(key=lambda f: (f["path"], f["line"]))
+    if not new:
+        return OK
+    print("✗ 個資掃描（跟部署同一套）：改到的檔案裡有 %d 筆新的（測試的假路徑用 /home/alice、/Users/alice，見 code-style 的"
+          "測試資料規則）：" % len(new))
+    for f in new:
+        print("    %s:%s %s %s" % (f["path"], f["line"] or "(檔名)", f["rule"], f.get("snippet", "")))
+    return NEW
+
+
 def baseline_at(root, path, rev):
     """A temporary copy of the baseline (path, in root's repository) at commit rev, or None when it has none."""
     rev = resolved(root, rev)
@@ -390,6 +455,8 @@ def check(root, path, ruff, against=None, new_under=None, against_rev=None):
     try:
         code = checked(root, path, ruff, against, new_under)
         if against_rev and golden_lines(root, resolved(root, against_rev)) != OK:
+            code = NEW
+        if against_rev and privacy_new(root, resolved(root, against_rev)) != OK:
             code = NEW
         return code
     finally:

@@ -579,7 +579,7 @@ class CatalogAdd(unittest.TestCase):
         code, out = self.run_("list")
         part = out[out.index("可以裝的"):]
         self.assertIn("draw     v0.3.0  畫圖：把公式畫成圖。", part)
-        self.assertIn("新的排程 clean：每 1h", part)
+        self.assertIn("新的排程 clean：每小時", part)
         self.assertIn("要這些系統工具（不會自己裝）：chrome", part)
         self.assertIn("新的 hook：Stop（它會看到你所有 Claude 對話的內容）", part)
         self.assertIn("裝：到 #setup 跟 Claude 說「裝 draw」", part)
@@ -593,7 +593,7 @@ class CatalogAdd(unittest.TestCase):
         code, out = self.run_("add", "draw", again="python3 /e/ops/setup.py plugin-add")
         self.assertEqual(code, 0, out)
         self.assertIn("官方插件 畫圖（draw v0.3.0）", out)
-        self.assertIn("  - 新的排程 clean：每 1h", out)
+        self.assertIn("  - 新的排程 clean：每小時", out)
         self.assertIn("要裝：python3 /e/ops/setup.py plugin-add draw v0.3.0 --yes\n", out)
         self.assertNotIn("draw", self.instance()["plugins"])
         self.assertEqual(self.git("rev-parse", "HEAD"), before)
@@ -922,7 +922,7 @@ class Lose(unittest.TestCase):
         self.assertEqual(text.splitlines(), [
             "關掉紀錄（logs）會少掉：對話不會存下來",
             "要靠它的也會停：整理",
-            "停掉的排程：sync（每 15m（plugin.json））",
+            "停掉的排程：sync（每 15 分鐘（plugin.json））",
             "拿掉的 hook：Stop、PreToolUse（Bash）（它不再看到 Claude 的對話）",
             "它的資料留著，再打開就接著用。"])
         code, text = self.run_("digest")
@@ -935,6 +935,47 @@ class Lose(unittest.TestCase):
         code, text = self.run_("nope")
         self.assertEqual(code, 1)
         self.assertIn("沒有叫 nope 的插件（有：digest、logs）", text)
+
+
+class ScheduleWords(unittest.TestCase):
+    """C-229: schedule_words() says every, cron '* * * * *' and weekly days in the installed language."""
+
+    def _say(self, lang):
+        items = [{"when": {"every": "15m"}},
+                 {"when": {"every": "1m"}},
+                 {"when": {"every": "1h"}},
+                 {"when": "* * * * *"},
+                 {"when": {"at": "08:00", "days": ["mon", "fri"]}}]
+        with mock.patch.object(plugins.alt_text, "lang", lambda: lang):
+            return [plugins.schedule_words(it) for it in items]
+
+    def test_zh_tw(self):
+        self.assertEqual(self._say("zh-TW"), [
+            "每 15 分鐘（plugin.json）",
+            "每分鐘（plugin.json）",
+            "每小時（plugin.json）",
+            "每分鐘（plugin.json）",
+            "每週一、五 08:00（plugin.json）",
+        ])
+
+    def test_en(self):
+        self.assertEqual(self._say("en"), [
+            "every 15 minutes (plugin.json)",
+            "every minute (plugin.json)",
+            "every hour (plugin.json)",
+            "every minute (plugin.json)",
+            "weekly Mon, Fri 08:00 (plugin.json)",
+        ])
+
+    def test_ja(self):
+        self.assertEqual(self._say("ja"), [
+            "15分ごと（plugin.json）",
+            "毎分（plugin.json）",
+            "1時間ごと（plugin.json）",
+            "毎分（plugin.json）",
+            "毎週月、金 08:00（plugin.json）",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

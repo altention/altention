@@ -19,5 +19,8 @@
  "update_cards.handed": "<#{channel_id:d}>のClaudeに渡しました。そちらで一緒に進めてください。",
  "update_cards.give_file": "添付ファイルをどれかのチャンネルのClaudeに渡してください（たとえば「このファイルを読んで、update skillに従って進めて」と伝えてください）。案内してくれます。",
  "update_cards.setup_no_claude": "#{channel}チャンネルにはまだ渡せるClaudeがいません。Claudeに渡す内容は下の添付ファイルにあります。",
- "update_cards.setup_missing": "#{channel}チャンネルがまだありません。Claudeに渡す内容は下の添付ファイルにあります。"
+ "update_cards.setup_missing": "#{channel}チャンネルがまだありません。Claudeに渡す内容は下の添付ファイルにあります。",
+ "update_cards.language_failed": "言語は変わりませんでした：{said}",
+ "update_cards.language_still_drawing": "言語は切り替わりました。ボードはまだ描き直し中で、数分以内に切り替わります。",
+ "update_cards.language_timeout": "言語の切り替えが{n}秒を超え、設定はまだ変わっていません。もう一度押すか、#chat で Claude に伝えてください。"
 }

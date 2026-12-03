@@ -1467,12 +1467,12 @@ class Overrides(Report):
         from altention import plugin
         core = plugin.load(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                                         "altention", "core.plugin.json"), core=True)
-        for settings, said in (({"sync": {"interval": "1h"}}, "每 1h（各機器錯開）（實例設定 sync.interval）"),
-                               ({"core": {"schedules": {"sync": {"when": {"every": "2h"}}}}}, "每 2h（實例設定 core.schedules）"),
-                               ({}, "每 15m（各機器錯開）（plugin.json）")):
+        for settings, said in (({"sync": {"interval": "1h"}}, "每小時（各機器錯開）（實例設定 sync.interval）"),
+                               ({"core": {"schedules": {"sync": {"when": {"every": "2h"}}}}}, "每 2 小時（實例設定 core.schedules）"),
+                               ({}, "每 15 分鐘（各機器錯開）（plugin.json）")):
             it = next(i for i in plugin.effective_schedules("core", core, settings)[0] if i["name"] == "sync")
             self.assertEqual(plugins.schedule_words(dict(it, core=True)), said, settings)
-        self.assertEqual(plugins.schedule_words({"when": {"every": "1h"}, "source": "instance"}), "每 1h（實例設定 plugins.<名>.schedules）")
+        self.assertEqual(plugins.schedule_words({"when": {"every": "1h"}, "source": "instance"}), "每小時（實例設定 plugins.<名>.schedules）")
 
     def test_cron_interval(self):
         for fields, secs in (("*/10 * * * *", 600), ("3,18,33,48 * * * *", 900), ("33 * * * *", 3600), ("7 */3 * * *", 10800),

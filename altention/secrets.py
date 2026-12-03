@@ -12,6 +12,11 @@ What it covers and what not (written for the owner, docs and GUIDE say the same)
 search a listed path, or a shell command that names one, is refused. A path built at run time (a variable, a
 script that opens the file) is not seen: the token file is also mode 600, and a separate system user for the
 bot is the stronger guard (stage 6).
+
+A known limit (C-244, the manager 12-03): when the guard itself fails (this module cannot be imported, mid-update),
+dchook's FALLBACK, a plain-text match of DEFAULT's folders written into dchook, stands in; it does not know the
+installation's core.secret_paths, since reading them would need the very import that failed. The fallback is kept
+simple and free of settings on purpose; dcbot/tests/test_secret_lists.py holds it to DEFAULT entry by entry.
 """
 import fnmatch
 import glob

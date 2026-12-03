@@ -644,8 +644,8 @@ class Plugins(Rig):
         self.assertIn("沒有 plugin.json", out)
 
     def test_its_words_in_other_languages_c117(self):
-        """text v1: language unsaid is a reminder; i18n written wrong is refused; altention language and
-        altention.text.for_plugin need "text" in uses."""
+        """text v1: language unsaid is a reminder; i18n written wrong is refused; altention language (also run as
+        [launcher, "language"], C-225) and altention.text.for_plugin need "text" in uses."""
         code, out = self.run_("check-plugin", "demo")
         self.assertEqual(code, 0, out)
         self.assertIn("plugin.json 沒寫 language", out)
@@ -660,7 +660,8 @@ class Plugins(Rig):
         self.assertEqual(code, 1, out)
         self.assertIn("guide.nope.title", out)
         for rel, body in (("bin/l.sh", "L=$(altention language)\n"),
-                          ("bin/w.py", "from altention import text\nT = text.for_plugin('demo')\n")):
+                          ("bin/w.py", "from altention import text\nT = text.for_plugin('demo')\n"),
+                          ("bin/v.py", "import subprocess\nr = subprocess.run([launcher, \"language\"], timeout=3)\n")):  # C-225
             self.put("plugin.json", json.dumps(dict(PLUGIN, language="en")))
             self.put(rel, body)
             self.plug_commit("uses " + rel)
@@ -908,6 +909,57 @@ class Plugins(Rig):
         self.assertIn("訊息過不了個資掃描", said[0])
         self.assertEqual(git(self.plug, "rev-parse", "HEAD"), head)
         self.assertEqual(self.plug_main(), "")
+
+    def test_third_party_files_the_plugin_declares_in_its_own_privacy_json_c237(self):
+        """A plugin's privacy.json (in its tree, reviewed with it) lists other people's files: the scan waives the
+        general patterns for them, says so in the report, and the instance's own words are still found."""
+        mail = "".join(["someone", "@", "corp-mail", ".io"])
+        with mock.patch.object(release, "fetch_public", return_value=("", {})):
+            self.put("licenses/a.LICENSE", "by %s\n" % mail)
+            self.plug_commit("license")
+            code, out = self.run_("check-plugin", "demo")
+            self.assertEqual(code, 1, out)
+            self.assertIn("個資掃描找到東西", out)  # not declared: as before
+            self.put("privacy.json", json.dumps({"third_party": ["licenses/*.LICENSE"]}))
+            self.plug_commit("declare")
+            code, out = self.run_("check-plugin", "demo")
+            self.assertEqual(code, 0, out)
+            self.assertIn("第三方檔：1 個檔、豁免通用樣式 1 筆", out)  # (read from the scan's JSON)
+            self.put("licenses/b.LICENSE", "for secretproject\n")  # the instance's own word: still found
+            self.plug_commit("own word")
+            code, out = self.run_("check-plugin", "demo")
+            self.assertEqual(code, 1, out)
+            self.assertIn("個資掃描找到東西", out)
+            git(self.plug, "rm", "-q", "licenses/b.LICENSE")
+            self.put("privacy.json", json.dumps({"third_party": ["*"]}))  # a whole repository: refused
+            self.plug_commit("too wide")
+            code, out = self.run_("check-plugin", "demo")
+            self.assertEqual(code, 1, out)
+            self.assertIn("個資掃描本身失敗", out)
+            self.assertIn("third_party", out)
+            for bad in ('{"third_party": "licenses/*"}', '{"third_party": [1]}', "not json"):
+                self.put("privacy.json", bad)
+                self.plug_commit("unreadable " + bad[:10])
+                code, out = self.run_("check-plugin", "demo")
+                self.assertEqual(code, 1, out)
+                self.assertIn("third_party", out)
+
+    def test_the_engines_own_release_declares_no_third_party_files_c237(self):
+        """Only an external plugin's privacy.json is read for it; a privacy.json in the engine's tree is not."""
+        said = []
+        self.assertEqual(release.third_party("HEAD", said), [])
+        calls = []
+        real = subprocess.run
+
+        def spy(cmd, *a, **k):
+            calls.append(cmd)
+            return real(cmd, *a, **k)
+        self.write("privacy.json", json.dumps({"third_party": ["tool.py"]}))
+        self.commit("a privacy.json in the engine")
+        with mock.patch.object(release.subprocess, "run", spy):
+            release.privacy("HEAD", said)
+        self.assertTrue(any(c[1:2] == [release.SCAN] for c in calls))
+        self.assertFalse(any("--third-party" in c for c in calls))
 
     def test_no_public_repo_set_or_no_repository_nothing_made(self):
         self.settings({"repo": self.public, "author": AUTHOR})

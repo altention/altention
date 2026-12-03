@@ -25,6 +25,9 @@ What is counted, per file the engine runs (git's files; tests, docs and the deve
   person reads (the words altention/plugin.py WORD_FIELDS and WORD_LISTS name) written in Chinese or Japanese
   has its words in the other languages in "i18n" (its English with no Chinese or Japanese in it). Not counted:
   every plugin.json of the engine has them, so one without fails check.
+- the copies of text.py's language and words (C-245): a file that finds the installation's language or reads the
+  tables itself is listed in LANGUAGE_COPIES or WORDS_COPIES (altention/tests/test_language_copies.py holds each to
+  text.py in English and Japanese) or in NOT_COPIES with why; one not listed fails check. Not counted.
 - "skills": the SKILL.md files of the engine whose description (frontmatter) is written in Chinese or Japanese
   (short quoted examples of what a person says, in any language, aside). Claude
   Code has one SKILL.md for every language, so it is written in English (Claude speaks the installation's language
@@ -344,6 +347,63 @@ def write_counts(root, files, held_missing=None, held_skills=None):
     os.replace(path + ".tmp", path)
 
 
+# C-245 (#workflow 12-03, after i18n 3c' D d6125b7a): code that must not depend on the engine loading finds the
+# installation's language and reads the tables itself, a copy of text.py's lang() and t(). Each copy is listed here and
+# held to text.lang() and text.t() in English and Japanese by altention/tests/test_language_copies.py; `check` fails a
+# file that does either without being listed, so a new copy cannot go untested.
+LANGUAGE_COPIES = (  # (file, function, what it says while the installation chose no language this engine knows)
+    ("altention/engine_id.py", "_language", "zh-TW"),
+    ("altention/cron_sync.py", "_language", "zh-TW"),
+    ("altention/cron_schedule.py", "_language", "zh-TW"),
+    ("altention/cron_update.py", "_language", "zh-TW"),
+    ("altention/update.py", "notes_language", "zh-TW"),
+    ("dcbot/bot/wordscore.py", "_language", "zh-TW"),
+    ("dcbot/supervisor.py", "fallback_language", "en"),  # (it may speak before a language was chosen: its docstring)
+)
+WORDS_COPIES = (  # (file, function): a copy of text.t(); the keys it is tested with are those its callers say
+    ("altention/engine_id.py", "_t"),
+    ("altention/cron_sync.py", "_t"),
+    ("altention/cron_schedule.py", "_t"),
+    ("altention/cron_update.py", "_t"),
+    ("altention/update.py", "_t"),
+    ("dcbot/bot/wordscore.py", "t"),
+    ("dcbot/supervisor.py", "words"),  # (its own reading only when altention/text.py cannot load)
+)
+NOT_COPIES = {  # files that read core.language by hand and are no copy, with why
+    "altention/text.py": "the lookup itself",
+    "altention/config.py": "the settings, not the language",
+    "altention/language.py": "writes it (altention language set)",
+    "dcbot/bot/messages.py": "hands it to text.lookup(), which takes a code it does not know as zh-TW, as lang() does",
+    "ops/doctor.py": "says what is set, in text.t()'s words",
+    "ops/setup.py": "says what is set and asks for it",
+}
+WORDS_READER_MARK = "# --- words reader v1:"  # the mark every copy of the reader carries (altention/tests/test_words_reader.py)
+_READS_LANGUAGE = re.compile(r"""(core["']\s*\]\s*\[\s*["']language["']|core\b.*\.get\(\s*["']language["']|setting\(\s*["']core\.language["'])""")
+
+
+def copies_unlisted(root):
+    """[(file, why)]: a file of the engine (tests aside) that reads core.language by hand or carries the words reader
+    without being in LANGUAGE_COPIES, WORDS_COPIES or NOT_COPIES (a listed one that is gone fails the test, which
+    loads each)."""
+    language = set(f for f, _, _ in LANGUAGE_COPIES)
+    words = set(f for f, _ in WORDS_COPIES)
+    out = []
+    for rel in engine_files(root):
+        if kind_of(root, rel) != "py" or rel in NOT_COPIES:
+            continue
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        code = [l for l in lines if not l.lstrip().startswith("#")]
+        if rel not in language and any(_READS_LANGUAGE.search(l) for l in code):
+            out.append((rel, "finds the installation's language itself"))
+        if rel not in words and any(l.startswith(WORDS_READER_MARK) for l in lines):
+            out.append((rel, "reads the tables of words itself"))
+    return out
+
+
 def over(root):
     """[(file, what, now, held, rows)] of each count above what hardcoded.json holds; (file, UNREADABLE, …) for a
     Python file that does not parse."""
@@ -359,6 +419,9 @@ def over(root):
     words = untranslated(root)
     if words:
         bad.append(("plugin.json", "plugin", len(words), 0, words))
+    copies = copies_unlisted(root)
+    if copies:
+        bad.append(("tools/i18n", "copies", len(copies), 0, copies))
     skills = skill_descriptions(root)
     if len(skills) > (read_counts(root, "skills") or 0):
         bad.append(("SKILL.md", "skills", len(skills), read_counts(root, "skills") or 0, skills))
@@ -447,6 +510,13 @@ def check_words(bad, root=None):
                        "English (Claude speaks the installation's language anyway):" % (now, held, COUNTS))
             out += ["  " + f for f in rows]
             continue
+        if what == "copies":
+            out.append("%d files find the installation's language or read the tables of words themselves (a copy of "
+                       "altention/text.py's lang() or t()) and are not listed in tools/i18n. List each in "
+                       "LANGUAGE_COPIES or WORDS_COPIES, so altention/tests/test_language_copies.py holds it to text.py "
+                       "in English and Japanese (or in NOT_COPIES, saying why it is none); better, use text.py:" % now)
+            out += ["  %s %s" % (f, why) for f, why in rows]
+            continue
         if what == UNREADABLE:
             out.append("%s: does not parse as Python, so its words cannot be counted: fix the syntax" % f)
             continue
@@ -509,7 +579,7 @@ def main(argv):
             print(check_words(bad, root))
             return 1
         print("ok: no file has more words written into the code than %s holds; every plugin.json has its other "
-              "languages" % COUNTS)
+              "languages; every copy of text.py's language and words is listed" % COUNTS)
         return 0
     if cmd == "shrink" and not rest:
         held, now = read_counts(root), tally(scan(root))

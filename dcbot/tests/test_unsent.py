@@ -561,5 +561,92 @@ class PostsBehind(unittest.TestCase):
         self.assertEqual(informed, [(1, messages.note("post.held_behind", to="st-0"))])
 
 
+class LookLater(unittest.TestCase):
+    """C-241: a post held looks at the screen again by itself, on a timer: a Claude just started may send no event to
+    hand it with, and it waited (4 minutes, until the next post) for one."""
+    def setUp(self):
+        self.ch = Ch()
+
+        async def send(content, view=None, silent=False, **kw):
+            self.ch.sent.append(content)
+        self.ch.send = send
+        self.ch.get_partial_message = lambda mid: type("P", (), {"id": mid, "edit": staticmethod(send)})()
+        p = mock.patch.object(unsent, "LOOKS", (0.01, 0.01, 0.01))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def held(self, b, at=None, **more):
+        st = b.host.chan(self.ch)
+        st["unsent"] = {"a": dict({"text": "one", "at": at or time.time(), "msg": None, "auto": True, "from": 1,
+                                   "code": "claude_code.dialog"}, **more)}
+        return st
+
+    def run_timer(self, u, screens, also=None):
+        async def main():
+            u.later(self.ch)
+            u.later(self.ch)  # (one timer a channel)
+            if also is not None:
+                also(u)
+            await asyncio.gather(*list(u.timers.values()))
+        with fakepane.use(Screens(screens)):
+            asyncio.run(main())
+
+    def test_the_box_back_it_goes_without_a_second_message(self):
+        b = Bridge(self.ch)
+        u = unsent.Unsent(b)
+        st = self.held(b)
+        self.run_timer(u, [DIALOG, box("❯ ")])  # the dialog at the first look, the box at the second
+        self.assertEqual(b.given, [("Again", "one", True)], "handed once, by the timer alone")
+        self.assertEqual(st["unsent"], {})
+        self.assertEqual(u.timers, {}, "the timer gone once none waits")
+
+    def test_never_twice_with_an_event_at_the_same_time(self):
+        b = Bridge(self.ch)
+        u = unsent.Unsent(b)
+        st = self.held(b)
+        self.run_timer(u, [box("❯ ")], also=lambda u: u.moved(self.ch, st))
+        self.assertEqual(b.given, [("Again", "one", True)])
+
+    def test_a_dialog_all_the_time_nothing_is_typed(self):
+        b = Bridge(self.ch)
+        u = unsent.Unsent(b)
+        st = self.held(b)
+        self.run_timer(u, [DIALOG])
+        self.assertEqual(b.given, [])
+        self.assertEqual(list(st["unsent"]), ["a"], "kept: the 10-minute chores look again after the timer")
+        self.assertEqual(u.timers, {})
+
+    def test_held_long_it_is_said_once_where_it_came_from(self):
+        b = Bridge(self.ch)
+        u = unsent.Unsent(b)
+        said = []
+
+        async def say_from(ch, entry, text):
+            said.append(text)
+        u.say_from = say_from
+        st = self.held(b, at=time.time() - unsent.STILL_SECS - 60)
+        self.run_timer(u, [DIALOG])
+        self.assertEqual(len(said), 1, "once, not at every look")
+        self.assertIn("#%s" % self.ch.name, said[0])
+        self.assertIn(str(unsent.STILL_SECS // 60 + 1), said[0])
+        self.assertTrue(st["unsent"]["a"]["still_said"])
+        said.clear()
+        st2 = self.held(b)  # held a moment ago: nothing said yet
+        self.run_timer(u, [DIALOG])
+        self.assertEqual(said, [])
+        self.assertNotIn("still_said", st2["unsent"]["a"])
+
+    def test_a_post_held_starts_the_timer_the_owners_message_none(self):
+        b = Bridge(self.ch)
+        u = unsent.Unsent(b)
+        with mock.patch.object(u, "later") as later, mock.patch.object(unsent.deliver, "deliver",
+                                                                         mock.AsyncMock(return_value=None)):
+            asyncio.run(u.offer(self.ch, b.host.chan(self.ch), "hi", "words", posts.Origin(self.ch, auto=True, sender=1),
+                                "claude_code.dialog"))
+            self.assertEqual(later.call_count, 1)
+            asyncio.run(u.offer(self.ch, b.host.chan(self.ch), "hi", "words", posts.Origin(self.ch), "claude_code.dialog"))
+            self.assertEqual(later.call_count, 1, "what the owner typed is never sent again by itself")
+
+
 if __name__ == "__main__":
     unittest.main()

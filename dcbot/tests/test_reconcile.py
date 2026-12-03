@@ -770,6 +770,36 @@ class Shared(Base):
         self.assertEqual(sum("好幾個頻道" in a for a in self.bot.audits), 2, "said again when it comes back")
         self.assertEqual(routecore.load()["%s|%s" % (self.work, pane)]["channel"], "1", "the route already there kept")
 
+    def test_an_old_record_of_another_process_shares_nothing(self):
+        """C-240 (#bot-test-mac-0 and #interview-prep, 11-19 to 12-03): an old record whose pane number a tmux server
+        started again gave to a new window is gone, not sharing it: the channel that has the window now is routed and
+        tagged, and no line about two records is said."""
+        pane, pid = self.pane_of(self.work, "st")
+        st = self.bot.channels_state
+        st["3"] = {"pane": dict(st["1"]["pane"], pid="999999"), "pane_session": "st", "cwd": "/w"}
+        self.look()
+        self.assertEqual(routecore.load()["%s|%s" % (self.work, pane)]["channel"], "1")
+        self.assertEqual(tmux(self.work, "show-options", "-p", "-t", pane, "-v", "@altention_channel").stdout.strip(), "1")
+        self.assertFalse(any("好幾個頻道" in a for a in self.bot.audits), self.bot.audits)
+
+
+class SharedNotKnown(unittest.TestCase):
+    """C-240: a machine or a server the look could not read says nothing against a record: still shared."""
+    def test_not_read_is_never_gone(self):
+        recs = {"1": {"place": {"machine": "mac", "socket": "/tmp/tmux-501/default", "pane": "%4", "pid": "1"}},
+                "2": {"place": {"machine": "mac", "socket": "/tmp/tmux-501/default", "pane": "%4", "pid": "2"}}}
+        key = ("mac", "/tmp/tmux-501/default", "%4")
+        for found in (None, {}, {"mac": None}, {"mac": {"/tmp/tmux-501/default": {"error": "x"}}}):
+            self.assertEqual(reconcile.Looks.sharing(recs, "lap", found), {key: ["1", "2"]}, found)
+        seen = {"mac": {"/tmp/tmux-501/default": {"panes": [{"id": "%4", "pid": "2", "channel": None}]}}}
+        self.assertEqual(reconcile.Looks.sharing(recs, "lap", seen), {}, "the record of process 1 is gone")
+        self.assertEqual(reconcile.Looks.sharing(recs, "lap", {"mac": {}}), {}, "their server not there: both gone")
+        self.assertEqual(reconcile.Looks.sharing(recs, "lap", {"mac": {"/tmp/tmux-501/default": {"panes": []}}}), {},
+                         "no such pane: both gone")
+        seen["mac"]["/tmp/tmux-501/default"]["panes"][0]["channel"] = "1"
+        self.assertEqual(reconcile.Looks.sharing(recs, "lap", seen), {key: ["1", "2"]},
+                         "tagged for channel 1: respawned there, its to judge (C-198), not gone")
+
 
 class SharedSpelledOtherwise(Base):
     """#code-review on d4ca3f00 (low), manager 11-18: one socket written two ways (a link, macOS's /private) is one

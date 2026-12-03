@@ -368,6 +368,36 @@ class TheInstallation(Base):
                 self.assertEqual(said[-1].content.split("\n")[0], "🔑 Claude 要重新登入，頻道都停住 <@42>", "one machine: no name")
         asyncio.run(go())
 
+    def test_a_lost_login_offers_no_retry_but_how_to_log_in(self):
+        """C-240 (#interview-prep 12-03): 「再試一次」 was pressed three times on a lost login, each one failing the same
+        way. The card offers no button; it says how to log in again on that machine, then to send it again."""
+        from altention import text as alt_text
+        from bot import messages
+        async def go():
+            with mock.patch.object(tmux_bridge.remote, "inventory", lambda: {"machines": {"box": {}, "lap": {}}}), \
+                    mock.patch.object(tmux_bridge.remote, "this_machine", lambda: "box"):
+                self.bridge.host.chan(self.ch)["home"] = {"host": "lap", "socket": "/s", "session": "w"}
+                await self.bridge.handle(self.ev("UserPromptSubmit", prompt="go"))
+                await self.bridge.handle(self.ev("StopFailure", error="authentication_failed"))
+                cards = [m for m in self.ch.sent if "⚠️" in (m.content or "")]
+                self.assertEqual(len(cards), 1, [m.content for m in self.ch.sent])
+                card = cards[0]
+                self.assertIsNone(getattr(card, "view", None), "no 「再試一次」")
+                self.assertNotIn(alt_text.t("tmuxb.retry_how"), card.content)
+                self.assertTrue(card.content.endswith(alt_text.t("tmuxb.login_retry_how",
+                                                                 how=messages.call("login_how", machine="lap"))), card.content)
+            with mock.patch.object(tmux_bridge.remote, "inventory", lambda: {"machines": {"box": {}}}):
+                await self.bridge.handle(self.ev("UserPromptSubmit", prompt="go"))
+                await self.bridge.handle(self.ev("StopFailure", error="authentication_failed"))
+                self.assertTrue(self.ch.sent[-1].content.endswith(alt_text.t("tmuxb.login_retry_how",
+                                                                             how=messages.call("login_how_one"))))
+                await self.bridge.handle(self.ev("UserPromptSubmit", prompt="go"))
+                await self.bridge.handle(self.ev("StopFailure", error="overloaded_error"))
+                card = next(m for m in reversed(self.ch.sent) if getattr(m, "view", None))  # (a mention line may follow)
+                self.assertEqual(card.view.children[0].custom_id, "retry:5", "other failures keep the button")
+                self.assertTrue(card.content.endswith(alt_text.t("tmuxb.retry_how")))
+        asyncio.run(go())
+
     def down(self, setup):
         """`lap` goes down with this channel on it, as `setup` leaves the channel; its watch before and after
         MACHINE_DOWN_SECS. What the notification channel and #audit got."""

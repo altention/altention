@@ -6,6 +6,7 @@ stream-json` prints an "init" line naming every slash command and skill before i
 process is killed right there, so no request is made). Descriptions come from the skills' SKILL.md files.
 The result is cached in state/catalog.json and refreshed once a day.
 """
+import glob
 import json
 import os
 import re
@@ -30,6 +31,20 @@ KNOWN = ("deep-research", "code-review", "simplify", "loop", "schedule", "run", 
 HIDDEN = {"built-in-browser", "chrome-browser", "computer-use", "docs", "docx", "pdf", "pptx", "xlsx", "google-workspace",
           "dataviz", "claude-api", "workflow-authoring", "plugin-authoring", "design-sync", "import-memory",
           "run-skill-generator", "cowork-plugin-customizer", "create-cowork-plugin", "git-workflow", "update-config"}
+# The skills the engine ships (skills/, .claude/skills/): described in the bot's language by "dcbot.slash.engine.<name>"
+# when the skill Claude Code found is the engine's own (its description's first sentence the same), C-228.
+ENGINE = os.path.dirname(config.ROOT)
+
+
+def engine_sentences():
+    """{name: the first sentence of its SKILL.md description} for each skill the engine ships."""
+    out = {}
+    for pattern in ("skills/*/SKILL.md", ".claude/skills/*/SKILL.md"):
+        for path in sorted(glob.glob(os.path.join(ENGINE, pattern))):
+            got = cc_commands.front_description(path)
+            if got:
+                out.setdefault(got[0], first_sentence(got[1]))
+    return out
 
 
 def clean_env():
@@ -51,19 +66,21 @@ def build(found, descriptions, reserved=()):
     all_names = found.get("slash_commands") or []
     entries, seen = [], set(reserved)
 
-    def add(run, kind, own, description):
+    def add(run, kind, own, description, **more):
         name = cc_commands.short(run)
         if name in seen or not NAME.match(name):
             return
         seen.add(name)
-        entries.append({"name": name, "run": cc_commands.short(run) if cc_commands.short(run) in all_names else run,
-                        "description": description, "kind": kind, "text": own})
+        entries.append(dict({"name": name, "run": cc_commands.short(run) if cc_commands.short(run) in all_names else run,
+                             "description": description, "kind": kind, "text": own}, **more))
 
+    ours = engine_sentences()
     for run in found.get("skills") or []:
         if cc_commands.short(run) not in HIDDEN:
             short = cc_commands.short(run)
             own = "" if short in KNOWN else first_sentence(descriptions.get(short) or descriptions.get(run) or "")
-            add(run, "skill", own, describe({"name": short, "kind": "skill", "text": own}))
+            engine = {"engine": True} if own and own == ours.get(short) else {}  # (another skill of that name: its own words)
+            add(run, "skill", own, describe(dict({"name": short, "kind": "skill", "text": own}, **engine)), **engine)
     for run in BUILTIN:
         if run in all_names:
             add(run, "builtin", "", describe({"name": run, "kind": "builtin"}))
@@ -71,14 +88,16 @@ def build(found, descriptions, reserved=()):
 
 
 def describe(e):
-    """An entry's description in the bot's language (v0.8.0 C-117 4b): ours for a built-in command and a skill
-    shipped in Claude Code, the skill's own first sentence else (its SKILL.md, in whatever language it is written).
+    """An entry's description in the bot's language (v0.8.0 C-117 4b): ours for a built-in command, a skill
+    shipped in Claude Code and one the engine ships (C-228), the skill's own first sentence else (its SKILL.md, in
+    whatever language it is written).
     An entry cached by an older bot (no "kind") keeps the description it was written with."""
     name = e.get("name") or ""
     if e.get("kind") == "builtin" and name in BUILTIN:
         said = messages.words("slash", "builtin." + name, {})
     elif e.get("kind") == "skill":
-        own = messages.words("slash", "known." + name, {}) if name in KNOWN else e.get("text") or \
+        own = messages.words("slash", "known." + name, {}) if name in KNOWN else \
+            messages.words("slash", "engine." + name, {}) if e.get("engine") else e.get("text") or \
             messages.words("slash", "skill_builtin", {})
         said = messages.words("slash", "skill", {"text": own})
     else:

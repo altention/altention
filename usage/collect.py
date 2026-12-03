@@ -41,14 +41,18 @@ SAMPLES = os.path.expanduser("~/.local/share/usage/samples.jsonl")
 WORDS = []  # the plugin's own table of words (usage/locale/<language>.json; C-117 1c), read once
 
 
-def t(key, **fields):
-    """Words of the boards and the cron log in the installation's language."""
+def _words():
     if not WORDS:
         if HOME_REPO not in sys.path:  # run by cron as a script: the engine is not on the path before load_settings()
             sys.path.insert(0, HOME_REPO)
         from altention import text as alt_text
         WORDS.append(alt_text.for_plugin("usage", HERE))
-    return WORDS[0].t(key, **fields)
+    return WORDS[0]
+
+
+def t(key, **fields):
+    """Words of the boards and the cron log in the installation's language."""
+    return _words().t(key, **fields)
 
 
 SWITCH = "usage.subscription_limits"  # true: the subscription's limits are read, by one request an hour (read_limits)
@@ -255,6 +259,10 @@ def machine_usage(name, m, days=31):
         if alias != "local" and r.returncode == 255:
             whys.append(t("usage.unreachable", via=via, detail=t("usage.colon") + last if last else ""))
         else:
+            if last.startswith("ALT-ERROR "):
+                last = _words().lookup("usage." + last[len("ALT-ERROR "):]) or last
+            elif last == "沒有 ccusage：先跑 usage/install-node.sh":  # i18n: keep (older remote.py)
+                last = t("usage.no_ccusage")
             whys.append(t("usage.remote_failed", via=via, returncode=r.returncode, detail=t("usage.colon") + last if last else ""))
     return {"machine": name, "error": t("usage.whys_sep").join(whys) or t("usage.no_alias")}
 

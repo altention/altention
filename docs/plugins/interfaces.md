@@ -90,6 +90,22 @@ skill 也一樣：插件的 skill 叫 Claude 做事時，也只叫上面能用�
   - skill 的 Markdown 叫 Claude 跑引擎的 `dcbot/` 或 `ops/` 的檔。
 - 不是文字的檔（字型、圖片）跳過。
 
+## 第三方檔：`privacy.json` 的 `third_party`（C-237）
+
+發佈前的個資掃描會掃整棵樹。插件裡有些檔不能改、又是別人的（別人的授權檔、鎖定檔、vendor 進來的函式庫），裡面作者的
+email 和 GitHub 帳號不是你的個資。在**插件自己 repo 根目錄**的 `privacy.json` 列出來，`check-plugin` 和 `publish-plugin` 就把
+這些檔的通用樣式（Discord ID、IP、email、家目錄、GitHub 帳號）放過：
+
+```json
+{"third_party": ["package-lock.json", "licenses/*.LICENSE*", "vendor/pdf/**"]}
+```
+
+- 只能寫**精確路徑**，或**先寫出資料夾、再用 glob**：`*` 只在一個資料夾裡，`**` 只能放最後（`vendor/lib/**`）。`*`、`**`、
+  `*.txt`、`**/x` 這種整包放行，和不認得的寫法（`[ ]`、`{ }`），掃描直接拒絕。
+- 這份清單跟插件一起進審查（它在要發佈的那一版裡）；引擎自己的發佈不讀它。
+- 被放過的檔**仍然比對本安裝自己的個資**（機器名、帳號、私人 repo、作者、實例 `privacy.json` 的 terms）。
+- 掃描報告列出放過了哪些檔、各幾筆，和沒對到任何檔的樣式（多半是打錯）。
+
 ## 已知限制：檢查抓不到的
 
 `check-plugin` 只讀寫出來的字，不執行插件。下面這些寫法它看不出來，請自己照上面的規則：

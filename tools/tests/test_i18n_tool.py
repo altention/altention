@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 loader = importlib.machinery.SourceFileLoader("i18n_tool", os.path.join(os.path.dirname(HERE), "i18n"))
@@ -68,6 +69,32 @@ class Tool(unittest.TestCase):
         self.assertEqual([(line, m) for line, m, _ in found["a/m.py"]], [(5, False), (7, True), (9, True), (11, False)])
         self.assertEqual([line for line, _, _ in found["a/run.sh"]], [3])
         self.assertEqual(i18n.tally(found)["a/m.py"], {"text": 4, "match": 2})
+
+    def test_check_fails_on_a_copy_of_the_language_lookup_not_listed(self):
+        """C-245: a file that finds the installation's language or reads the tables itself is listed in tools/i18n
+        (altention/tests/test_language_copies.py tests each listed one), else check fails and names it."""
+        self.write("a/m.py", 'say("一")\n')
+        self.assertEqual(self.run_("init")[0], 0)
+        self.assertEqual(self.run_("check")[0], 0)
+        for body in ('    return json.load(f).get("core", {}).get("language")\n',
+                     '    return json.load(f)["core"]["language"]\n',
+                     '    return config.setting("core.language")\n',
+                     '# --- words reader v1: the same in every copy\n'):
+            self.write("a/own.py", "import json\n\n\ndef lang(f):\n" + body)
+            code, out = self.run_("check")
+            self.assertEqual(code, 1, body)
+            self.assertIn("a/own.py", out)
+            self.assertIn("LANGUAGE_COPIES or WORDS_COPIES", out)
+        for body in ('    return d.get("language")\n',  # (a plugin.json's own language, not the installation's)
+                     '    return {"key": "core.language"}\n',  # (the setting's name)
+                     '    # core["language"] in a comment\n    return None\n'):
+            self.write("a/own.py", "def lang(d):\n" + body)
+            self.assertEqual(self.run_("check")[0], 0, body)
+        self.write("a/own.py", 'def lang(d):\n    return d["core"]["language"]\n')
+        with mock.patch.object(i18n, "NOT_COPIES", {"a/own.py": "says what is set"}):
+            self.assertEqual(self.run_("check")[0], 0, "listed as no copy")
+        with mock.patch.object(i18n, "LANGUAGE_COPIES", (("a/own.py", "lang", "zh-TW"),)):
+            self.assertEqual(self.run_("check")[0], 0, "listed as a copy")
 
     def test_check_fails_on_more_and_says_how(self):
         self.write("a/m.py", 'say("一")\n')

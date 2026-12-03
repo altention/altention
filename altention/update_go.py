@@ -23,6 +23,9 @@
                                           on each other machine; update.py's rounds do it through plugins-round)
   altention update card <vX.Y.Z>          the 🆕 card for that release with its buttons (update.py calls it on the bot's
                                           machine; exit 3 elsewhere, and update.py posts its notice in words)
+  altention update settle <vX.Y.Z>        this machine now runs that release (update.py, after an update nobody pressed a
+                                          card for): the 🆕 card of that release or an older one loses its 更新 button and
+                                          says so (C-230); exit 3 when the bot runs elsewhere, nothing when no card stands
 
 The check (check()) tries the update aside and moves nothing: the newest release this machine does not have yet,
 then what this machine has of its own. Nothing of its own, or commits that go on top of the release cleanly
@@ -904,7 +907,7 @@ def new_card(tag, if_new=False):
     if engine_new:
         f = check(fetch=False)  # update.py fetched just now
         versions = update.releases_between(rnd, update.vtuple(now) if now else None, tag)
-        text = text_.t("update_go.card_new", tag=tag) + (text_.t("update_go.card_new_now", now=now) if now else text_.t("update_go.period"))
+        text = update.unchosen_lines(tag) + text_.t("update_go.card_new", tag=tag) + (text_.t("update_go.card_new_now", now=now) if now else text_.t("update_go.period"))
         text += update.notes_of(rnd, tag, versions)
         text += "\n\n" + (text_.t(PINNED_GOES) if f["kind"] == "detached" and goes else plain_words(f["kind"]))
         engine_goes = f["kind"] not in ("archive", "none")
@@ -979,6 +982,35 @@ def close_older(card_id, tag, base=None, words=None):
         except cards.CardError as e:
             print(text_.t("update_go.old_card_left", old=old, error=e))
     write_card_state(dict({"id": card_id, "at": time.time()}, **({"base": base} if base != card_id else {})))
+
+
+CARD_TAG = re.compile(r"^update-(v\d+\.\d+\.\d+)(?:-|$)")
+
+
+def settle(now):
+    """This machine runs `now` and the 🆕 card posted last (update-card) offers that release or an older one: it is
+    closed with a plain line, its 更新 button gone (C-230: update.py --release in a terminal left it saying the old
+    version, with a button that would do nothing). A card for a newer release stays; so does none. The record of the
+    card is dropped once it is closed. 0 done or nothing to do, 3 the bot runs elsewhere."""
+    if bot_elsewhere():
+        print(text_.t("update_go.card_not_bot_machine"))
+        return NOT_THE_BOT_MACHINE
+    if not bot_machine_here():
+        return 0
+    old = last_card()
+    m = CARD_TAG.match(old or "")
+    if not m or update.vtuple(m.group(1)) > update.vtuple(now):
+        return 0
+    try:
+        cards.close(old, text_.t("update_go.card_updated_elsewhere", now=now))
+    except cards.CardError as e:
+        print(text_.t("update_go.old_card_left", old=old, error=e))
+        return 1
+    try:
+        os.remove(os.path.join(state_dir(), "update-card"))
+    except OSError:
+        pass
+    return 0
 
 
 def mark_stuck(card_id):
@@ -1783,6 +1815,8 @@ def main(argv):
         return 0 if f["kind"] in GO_KINDS + ("none",) else 1
     if argv[:1] == ["card"] and len(argv) == 2 and update.RELEASE_TAG.match(argv[1]):
         return new_card(argv[1])
+    if argv[:1] == ["settle"] and len(argv) == 2 and update.RELEASE_TAG.match(argv[1]):
+        return settle(argv[1])
     if argv[:1] == ["aside"] and len(argv) == 2 and update.RELEASE_TAG.match(argv[1]):
         return aside(argv[1])
     if argv[:1] == ["save"] and len(argv) == 2 and update.RELEASE_TAG.match(argv[1]):

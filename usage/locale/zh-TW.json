@@ -26,6 +26,7 @@
  "usage.remote_unreadable": "remote.py 的輸出讀不懂{via}",
  "usage.unreachable": "連不上{via}{detail}",
  "usage.remote_failed": "remote.py 失敗{via}（結束碼 {returncode:d}{detail}）",
+ "usage.no_ccusage": "沒有 ccusage：先跑 usage/install-node.sh",
  "usage.whys_sep": "；",
  "usage.no_alias": "機器清單裡沒有連得過去的別名",
  "usage.request_failed": "請求失敗：{failed}",

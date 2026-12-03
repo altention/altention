@@ -945,6 +945,9 @@ class UpdatedNotice(Rig):
 
     def setUp(self):
         super().setUp()
+        chosen = mock.patch.object(update, "chosen", lambda: True)  # (C-224's lines while none is chosen: their own test)
+        chosen.start()
+        self.addCleanup(chosen.stop)
         self.inst = os.path.join(self.tmp, "實例 instance")
         os.makedirs(self.inst)
         self.env = mock.patch.dict(os.environ, {"ALT_INSTANCE": self.inst})

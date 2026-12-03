@@ -19,5 +19,8 @@
  "update_cards.handed": "已經交給 <#{channel_id:d}> 的 Claude，請到那裡跟它一起處理。",
  "update_cards.give_file": "把附檔交給任一頻道的 Claude（例如說「請讀這個檔，照 update skill 處理」），它會帶你處理。",
  "update_cards.setup_no_claude": "#{channel} 頻道還沒有可以交給的 Claude：要交給 Claude 的內容貼在下面的附檔。",
- "update_cards.setup_missing": "還沒有 #{channel} 頻道：要交給 Claude 的內容貼在下面的附檔。"
+ "update_cards.setup_missing": "還沒有 #{channel} 頻道：要交給 Claude 的內容貼在下面的附檔。",
+ "update_cards.language_failed": "語言沒有換成：{said}",
+ "update_cards.language_still_drawing": "語言已經換了；看板還在重畫，幾分鐘內會換過來。",
+ "update_cards.language_timeout": "換語言超過 {n} 秒，設定還沒換；再按一次，或在 #chat 跟 Claude 說。"
 }

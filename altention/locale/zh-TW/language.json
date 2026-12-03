@@ -23,5 +23,7 @@
  "language.board_later": "{name} 的看板下一輪（{when}）才換語言：畫它的排程會花用量或寫資料，換語言時不跑",
  "language.not_repo": "實例 {path} 不是 git repo，沒有改",
  "language.locked": "實例正在同步，60 秒內拿不到它的鎖；等一下再試",
- "language.global_failed": "全域說明（~/.claude/CLAUDE.md）沒有重組（{why}）：下一次同步會再組"
+ "language.global_failed": "全域說明（~/.claude/CLAUDE.md）沒有重組（{why}）：下一次同步會再組",
+ "language.ask_question": "🌐 這個安裝還沒選過語言，所以機器人、看板和 Claude 現在用{now}。你的訊息看起來是{mine}：要用哪一種語言？（只問這一次；之後也可以用 `altention language set` 改）",
+ "language.ask_audit": "[language] 還沒選過語言，使用者最近的訊息是 {mine}（安裝是 {now}）：已在 #chat 問一次要用哪一種語言"
 }

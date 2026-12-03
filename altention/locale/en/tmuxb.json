@@ -90,6 +90,7 @@
  "tmuxb.lap_none_slow": "(no part over 0.2 s)",
  "tmuxb.job_foot": "({v1})",
  "tmuxb.retry_how": "\n-# \"Try again\" asks Claude to go on from where it broke off",
+ "tmuxb.login_retry_how": "\n-# Trying again does not help while the login has lapsed. {how}, then send your message again",
  "tmuxb.with_reply": " (with a reply)",
  "tmuxb.and": " and ",
  "tmuxb.tmux_lost_kept": "The conversation is kept: open a window in tmux, run `{v2}` in `{v1}`, then pick it with `/attach` and it comes back to this channel.",

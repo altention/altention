@@ -23,5 +23,7 @@
  "language.board_later": "ボード {name} は次の実行（{when}）で言語が切り替わります：それを描くスケジュールは使用量を消費するかデータを書き込むので、切り替え時には実行しません",
  "language.not_repo": "インスタンス {path} は git リポジトリではありません。何も変えていません",
  "language.locked": "インスタンスが同期中で、60 秒以内にロックが空きませんでした。少ししてからもう一度試してください",
- "language.global_failed": "グローバルの説明（~/.claude/CLAUDE.md）を作り直せませんでした（{why}）：次の同期で作り直されます"
+ "language.global_failed": "グローバルの説明（~/.claude/CLAUDE.md）を作り直せませんでした（{why}）：次の同期で作り直されます",
+ "language.ask_question": "🌐 このインストールではまだ言語が選ばれていないため、ボット、ボード、Claude は{now}を使っています。メッセージは{mine}のようです。どの言語にしますか？（聞くのはこの一回だけです。あとからでも `altention language set` で変えられます）",
+ "language.ask_audit": "[language] 言語が選ばれておらず、オーナーの最近のメッセージが {mine}（インストールは {now}）なので、どの言語にするか #chat で一度だけ聞きました"
 }

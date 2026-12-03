@@ -100,6 +100,7 @@
  "update_go.card_stuck_still": "Update was pressed last time and did not go through; the cause is still there ({cause}): not posted again",
  "update_go.card_not_posted": "Not posted: {error}",
  "update_go.card_older_version": "This card's version is no longer the newest: there is a new version {tag}. See the new card below.",
+ "update_go.card_updated_elsewhere": "This card is no longer needed: this machine now runs {now} (not updated from this card). If anything is still left to update, a new card will be posted.",
  "update_go.card_older_set": "This card is no longer the newest: what there is to update has changed. See the new card below.",
  "update_go.old_card_left": "The old card {old} was not closed: {error}",
  "update_go.check_error": "the check went wrong: {name}: {error}",

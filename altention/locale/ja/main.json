@@ -69,6 +69,7 @@
  "main.recap_none": "このチャンネルにはまだ会話がありません。",
  "main.recap": "📜 **最近の {n:d} ターン**\n\n{turns}",
  "main.recap_unreadable": "この会話の内容を読めません。",
+ "main.recap_elsewhere": "この会話は{machine}にあり、/recapはまだ別のマシンの記録を読めません（このマシンの別の会話を代わりに表示することはありません）。あるターンの全文を見るには、その返信の📋を押してください。",
  "main.detach_nothing": "このチャンネルはあなたの tmux に接続されていないので、外すものはありません（会話を終えるには `/reset`）。",
  "main.window_in": "tmux `{session}` のウィンドウ",
  "main.detached_not_archived": "外しましたが、チャンネルはアーカイブに移せませんでした（{e}）。会話はまだあります：{where}",

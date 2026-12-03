@@ -14,6 +14,74 @@ Each version has these sections:
   move, a step to run, something to check afterwards), or `None`. A planned `/update` command (not in this version
   yet) will read it, tell you what it says before doing anything, and never carry it out on its own.
 
+## v0.8.1 — 2026-12-04
+
+### For people
+
+- **An installation that never chose a language now asks once.** After updating, if your recent messages are in another
+  language than the installation's, #chat asks with buttons whether to switch (answered once, never asked again); the
+  update notice says it in all three languages, and Claude reminds you once that you can switch.
+- **#guide and the engine's skill descriptions now come in your installation's language.** The full guide (usage.md)
+  is still in Chinese only, and `altention language set` does not post #guide again: it changes at the next update.
+- **Words that were still in Chinese in English and Japanese installations are translated.** The usage board without
+  ccusage, the schedule times of `plugins.py list` and of plugin updates ("every minute", "every hour"), and a
+  backslash that could show up in a menu description.
+- **After a change of language the boards are drawn in the new one at once, and a slow shared folder no longer holds
+  up the bot when it starts.**
+- **Updating from a terminal now takes #update's card away.** After `update.py --release` (or any update nobody pressed
+  the card for) the 🆕 card of that release used to stay, still saying the old version with its 更新 button; it now
+  says it is done and loses the button.
+- **A message another channel sent while a dialog was open now goes by itself once the box is back.** It waited for
+  something to happen in that channel (a Claude just started may do nothing), sometimes minutes, until the next
+  message; the bot now looks at the screen again a few times in the first four minutes. A message still held after
+  15 minutes is said, once, in the channel it came from.
+- **A conversation the bot opened on another machine, detached with `!detach` and then taken back, has its replies
+  posted again right away.** Before, they only came back at the bot's next check, and never while an old channel's
+  record still pointed at the same window.
+- **A turn broken off by a lost login no longer offers "Try again".** Trying again cannot fix a login, and pressing
+  it only failed the same way; the card now says how to log in again on that machine, then to send the message again.
+- **`/recap` in a channel whose conversation runs on another machine now says which machine it is on.** Before, it
+  could show a different conversation of the bot's own machine, one that happened to sit in a pane with the same
+  number.
+
+### For people (zh-TW)
+
+- **從沒選過語言的安裝會問一次。**更新後，如果你最近的訊息跟安裝的語言不同，#chat 會用按鈕問要不要切換（答過就不再問）；更新通知三種語言各說一句，Claude 也會提醒一次可以切換。
+- **#guide、技能說明照安裝的語言，英文、日文安裝裡剩的中文也翻好了。**完整說明（usage.md）還是只有中文；`altention language set` 不會重貼 #guide，下次更新時才換。
+- **換語言後看板馬上用新語言畫，共用資料夾慢的時候也不再拖住機器人啟動。**
+- **從終端機更新後，#update 的舊更新卡會收掉。**以前用 `update.py --release` 更新，那張卡還寫舊版本、留著「更新」鈕；現在會說已更新並拿掉按鈕。
+- **對話框開著時別的頻道傳來的訊息，框關掉後會自己送進去。**以前要等那個頻道有動靜，有時要好幾分鐘；現在機器人前四分鐘會再看幾次畫面，超過 15 分鐘還壓著會在寄件頻道說一次。
+- **別台機器上的對話和登入失效的幾個修正。**用 `!detach` 卸下再接回後回覆馬上照常貼出；`/recap` 會說對話在哪台機器上；登入失效中斷的那一輪不再給「再試一次」，改說怎麼在那台重新登入。
+
+### For agents
+
+1. The first line of `~/.claude/CLAUDE.md` (the one that tells sync the file is its own) is now written in English
+   (`<!-- altention: made from …`). Sync and doctor still know the older Chinese line as ours, and the next sync
+   rewrites it. A machine rolled back to v0.8.0 keeps it up to date, but its doctor says the file is the owner's
+   own (global-guide): ignore that, nothing needs deleting. One rolled back to v0.7.x takes the new file for the
+   owner's and leaves it alone until it is updated again.
+2. A plugin repository can say which files are somebody else's. `privacy.json` at its root takes
+   `{"third_party": ["package-lock.json", "licenses/*.LICENSE*", "vendor/lib/**"]}`: only exact paths, or a folder
+   written out with a glob under it (`*` within one folder, `**` last); `*`, `**` and `**/x` are refused. For those
+   files `release.py check-plugin` and `publish-plugin` skip the general patterns of the privacy scan (other people's
+   e-mail addresses, GitHub accounts), still compare this installation's own words, and list what was skipped. See
+   docs/plugins/interfaces.md.
+3. `altention dc post <channel> --file x` with no text no longer waits on stdin for ever (where stdin was an open pipe
+   with nothing on it, such as a Claude's Bash tool, it hung and posted nothing). With a file, text piped in still goes
+   along as the caption, but stdin that gives nothing at all for 3 seconds means there is none (said on stderr).
+   Without a file, stdin that gives nothing at all for 120 seconds (`ALT_POST_STDIN_WAIT` changes it) is an error that
+   says nothing was sent; give the text as an argument, or close stdin (`< /dev/null`). Once the first byte has come
+   the text is read to the end however slow the command is.
+4. `altention dc post --detach/--archive/--unarchive` that times out while the bot runs now says the bot is still at it
+   (Discord's limit on editing one channel), that #audit records the result, and not to resend; it used to read as if
+   the bot had not got to it.
+5. `altention dc read <channel> --claude` for a channel whose conversation runs on another machine now says which
+   machine and points to `altention dc post <channel> --history`, instead of reading an unrelated conversation of the
+   bot's machine.
+6. `altention dc post <channel> --reset` that ends up back in the old conversation (the new one closed and the channel's
+   Claude went back) now says so, in that channel, in #audit and to the channel that asked, instead of passing for a
+   new conversation; `--reset` again if needed.
+
 ## v0.8.0 — 2026-12-01
 
 ### For people

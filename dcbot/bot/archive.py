@@ -545,7 +545,11 @@ class Archive(object):
             st["session_id"] = rec["session_id"]
         if alive:
             where_mod.put(st, getattr(ch, "name", None), pane=pane, pane_session=rec.get("pane_session"), home=rec.get("home"))
-            if not rec.get("home"):
+            if not rec.get("home") or (pane or {}).get("host"):
+                # (a window the bot opened on another machine reports by that machine's route table, as an attached
+                # pane does, and !detach let go of its route: bound again here, or every event of it was lost until
+                # a look bound it, and none at all while a look could not: C-240, a reply after a new /login never
+                # posted. One on this machine reports by its own hooks, with no route.)
                 await routes.bind_any(pane, ch.id)
             self.bot.save()
             await self.unarchive(ch, rec, st["cwd"])

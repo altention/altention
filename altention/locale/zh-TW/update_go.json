@@ -100,6 +100,7 @@
  "update_go.card_stuck_still": "上次按了「更新」沒換成，原因還在（{cause}），不重貼",
  "update_go.card_not_posted": "沒貼成：{error}",
  "update_go.card_older_version": "這張卡的版本已經不是最新的了：有新版本 {tag}，請看下面那張新卡。",
+ "update_go.card_updated_elsewhere": "這張卡已經用不到了：這台現在已經是 {now}（不是從這張卡更新的）。還有要更新的會另貼一張新卡。",
  "update_go.card_older_set": "這張卡已經不是最新的了：要更新的內容變了，請看下面那張新卡。",
  "update_go.old_card_left": "舊的卡片 {old} 沒收掉：{error}",
  "update_go.check_error": "檢查出錯：{name}: {error}",

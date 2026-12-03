@@ -17,6 +17,7 @@ What people read (the table, the list of problems) is made from these same recor
 a machine (that plugin is not placed on it) makes no record. With no machine list there is this machine only: nothing
 about versions agreeing or about SSH is checked.
 """
+import fcntl
 import json
 import os
 import re
@@ -198,7 +199,8 @@ try:  # a link to the engine's (no instance), or the file the sync composes from
     elif not os.path.exists(_g):
         o["global_md_state"] = "missing"
     else:
-        o["global_md_state"] = "composed" if open(_g, encoding="utf-8").readline().startswith("<!-- altention：") else "own"
+        _first = open(_g, encoding="utf-8").readline()  # (sync's GLOBAL_MARK, or the one v0.8.0 and older wrote: C-217)
+        o["global_md_state"] = "composed" if _first.startswith(("<!-- altention:", "<!-- altention：")) else "own"  # i18n: keep
     o["global_md"] = o["global_md_state"] in ("link", "composed")
 except OSError:
     o["global_md"], o["global_md_state"] = False, "missing"
@@ -2565,6 +2567,36 @@ def _watch(records, whole=True):
     return 1 if bad else 0
 
 
+WATCH_LOCK = "cron-watch.log"  # C-221: the file --watch locks (the cron line's log: there already, and the tests' RUNTIME)
+WATCH_WAIT = 300  # seconds a --watch waits for a round already running (language.RECORDS_RUN_SECS: one round at most)
+WATCH_POLL = 1
+
+
+def watch_lock():
+    """C-221: one --watch round at a time on this machine. `altention language set` runs a round by hand, which
+    could meet the cron line's (:08 :23 :38 :53): both would write doctor-records.json.tmp and could tell the same
+    thing twice. A round waits for the one running (up to WATCH_WAIT) rather than skip it, so a round asked for
+    by hand still runs after the change it was asked for; past that it gives up (a round stuck elsewhere must not
+    pile up the cron's). Returns the file holding the lock (kept open for the round), True when the lock cannot be
+    made (run as before), or None when it gave up."""
+    path = os.path.join(os.path.expanduser("~/.local/state/altention"), WATCH_LOCK)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        f = open(path, "a")
+    except OSError:
+        return True
+    end = time.monotonic() + WATCH_WAIT
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except OSError:
+            if time.monotonic() >= end:
+                f.close()
+                return None
+            time.sleep(WATCH_POLL)
+
+
 def watch_elsewhere():
     """C-185: the core's watch line is on the bot's machine and on standbys, and a round runs only on the machine that
     is the bot now (config.bot_machine(): bot-host, which the bot writes on every machine at each takeover and
@@ -2593,9 +2625,18 @@ def main(argv):
             print(alt_text.t("doctor.not_bot_now", at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), other=other),
                   flush=True)
             return 0
-    records = collect([a for a in argv if not a.startswith("--")], watch="--watch" in flags)
     if "--watch" in flags:
-        return watch(records, whole=not [a for a in argv if not a.startswith("--")])
+        held = watch_lock()
+        if held is None:
+            print(alt_text.t("doctor.watch_busy", at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), secs=WATCH_WAIT), flush=True)
+            return 0
+        try:
+            return watch(collect([a for a in argv if not a.startswith("--")], watch=True),
+                         whole=not [a for a in argv if not a.startswith("--")])
+        finally:
+            if held is not True:
+                held.close()  # the lock goes with it
+    records = collect([a for a in argv if not a.startswith("--")], watch="--watch" in flags)
     print(json.dumps(records, ensure_ascii=False, indent=1) if "--json" in flags else render(records, "--fix" in flags))
     return 1 if any(r["status"] == "fail" for r in records) else 0
 

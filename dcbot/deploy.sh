@@ -83,6 +83,48 @@ sync_guide() {  # 說明頻道跟不上不該擋住部署
   echo "== 同步說明頻道"
   if [ -n "$NOTE" ]; then tools/dcctl guide --note "$NOTE"; else tools/dcctl guide; fi || echo "（說明頻道同步失敗，可以之後手動跑 tools/dcctl guide）"
 }
+# heavy-tests-lock: begin（測試讀這一段）
+# 全套測試在這台同時只跑一份：Activity 的 tools/check、各開發頻道手動跑的全套也拿同一把（manager 12-01，記憶體不夠疊）。
+# 等的時候說誰拿著（/proc/locks 照鎖檔的 inode 找 pid），最多等 HEAVY_TESTS_WAIT 秒，等不到就停止部署。
+# 拿著的是部署自己的上層行程（`flock <鎖> ./deploy.sh`）就不等，直接跑。
+HEAVY_TESTS_LOCK="${HEAVY_TESTS_LOCK:-/var/tmp/heavy-tests.lock}"
+HEAVY_TESTS_WAIT="${HEAVY_TESTS_WAIT:-2400}"
+heavy_pids() {  # 拿著鎖的 pid，一行一個
+  local ino
+  ino="$(stat -c %i "$HEAVY_TESTS_LOCK" 2>/dev/null)" || return 0
+  awk -v ino="$ino" '$2 == "FLOCK" { n = split($6, d, ":"); if (d[n] == ino) print $5 }' /proc/locks 2>/dev/null | sort -u
+}
+heavy_holder() {  # 拿著鎖的行程，一行一個（找不到就沒有輸出；指令照字元截，中文不會截半個字）
+  heavy_pids | while read -r p; do
+    ps -o pid=,args= -p "$p" 2>/dev/null | python3 -c 'import sys; [print(l.rstrip("\n")[:160]) for l in sys.stdin]' || true
+  done
+}
+heavy_by_parent() {  # 拿著鎖的是部署自己的上層行程（有人照規則把 deploy.sh 包在 flock 裡）：等它就是等自己
+  local held p=$$ n=0
+  held=" $(heavy_pids | tr '\n' ' ') "
+  while [ -n "$p" ] && [ "$p" -gt 1 ] && [ $n -lt 64 ]; do
+    case "$held" in *" $p "*) return 0 ;; esac
+    p="$(awk '$1 == "PPid:" { print $2 }' /proc/"$p"/status 2>/dev/null)"; n=$((n + 1))
+  done
+  return 1
+}
+heavy_lock() {  # 拿到鎖 fd 7（呼叫的人跑完測試要 exec 7>&-）；開不了鎖檔就照舊跑，等不到回 1
+  { exec 7>>"$HEAVY_TESTS_LOCK"; } 2>/dev/null || { echo "（開不了測試鎖 $HEAVY_TESTS_LOCK，不排隊直接跑）"; return 0; }
+  chmod 666 "$HEAVY_TESTS_LOCK" 2>/dev/null || true  # 別的帳號跑的全套測試也開得了、排得到同一個隊
+  flock -n 7 && return 0
+  if heavy_by_parent; then
+    exec 7>&-
+    echo "（上層已經拿著測試鎖，直接跑）"
+    return 0
+  fi
+  echo "== 等測試鎖 $HEAVY_TESTS_LOCK（最多 $HEAVY_TESTS_WAIT 秒），現在拿著的："
+  heavy_holder | sed 's/^/   /'
+  flock -w "$HEAVY_TESTS_WAIT" 7 && { echo "（輪到了）"; return 0; }
+  exec 7>&-
+  echo "✗ 等了 $HEAVY_TESTS_WAIT 秒還沒輪到全套測試，停止部署：等上面那個跑完再部署"
+  return 1
+}
+# heavy-tests-lock: end
 PY="$LIVE/.venv/bin/python"  # 正式的 .venv：候選的 worktree 裡沒有（不進 git）
 verify() {  # 在目前的資料夾（某棵樹的 dcbot/）跑所有檢查；不寫那棵樹以外的東西
 
@@ -105,26 +147,29 @@ verify() {  # 在目前的資料夾（某棵樹的 dcbot/）跑所有檢查；�
   GOLDEN_CHANGED="$(/usr/bin/python3 ../tools/golden changed "${DEPLOY_SINCE:-@{u\}}" HEAD 2>/dev/null | paste -sd, - | sed 's/,/、/g' || true)"
   [ -z "$GOLDEN_CHANGED" ] || echo "這次改了的 golden（固定介面）：$GOLDEN_CHANGED"
   echo "== 測試"
+  heavy_lock || return 1
+  # 7>&-：測試的子行程不繼承測試鎖（留下來的行程會讓別人一直等）
   # 各組測試同時跑（各自用暫存資料夾，互不相干），全部跑完才看結果：部署時間取最慢的那組，不是加總
   TL="$(mktemp -d)"
   PIDS=()
   # test_supervisor 約 20 秒（真的起行程、等真的秒數）：只在 supervisor.py 或它的測試有改時跑，平常的部署不用等它
-  DCBOT_SUPERVISOR_TESTS=skip $PY -m unittest discover -s tests -q >"$TL/dcbot" 2>&1 & PIDS+=("$!:dcbot")
+  DCBOT_SUPERVISOR_TESTS=skip $PY -m unittest discover -s tests -q >"$TL/dcbot" 2>&1 7>&- & PIDS+=("$!:dcbot")
   if ! git diff --quiet "${DEPLOY_SINCE:-@{u\}}" -- supervisor.py tests/test_supervisor.py 2>/dev/null; then  # committed, not pushed, too
-    $PY -m unittest tests.test_supervisor -q >"$TL/supervisor" 2>&1 & PIDS+=("$!:supervisor")
+    $PY -m unittest tests.test_supervisor -q >"$TL/supervisor" 2>&1 7>&- & PIDS+=("$!:supervisor")
     if ! git diff --quiet "${DEPLOY_SINCE:-@{u\}}" -- supervisor.py 2>/dev/null; then
       echo "⚠⚠⚠ 這次動到 supervisor.py：上線後要換 supervisor 行程（SUPERVISOR-RESCUE.md「換上新的」，先 --check-engine），RESCUE 第 2 步會指到這個 commit"
     fi
   fi
-  for t in altention chatlog bin ops tools progress; do  # 引擎共用的程式：用各機器實際會跑的系統 Python 測
+  for t in altention chatlog bin ops tools progress; do  # 引擎共用的程式：用各機器實際會跑的系統 Python 測（tools/suites 的 SUITES 跟著改）
     if [ -f "../$t/__init__.py" ]; then top=(-t .); else top=(); fi  # a package is imported from the engine's root
     [ -d "../$t/tests" ] || continue
-    (cd .. && /usr/bin/python3 -m unittest discover -q -s "$t/tests" "${top[@]}") >"$TL/$t" 2>&1 & PIDS+=("$!:$t")
+    (cd .. && /usr/bin/python3 -m unittest discover -q -s "$t/tests" "${top[@]}") >"$TL/$t" 2>&1 7>&- & PIDS+=("$!:$t")
   done
   FAILED_TESTS=""
   for p in "${PIDS[@]}"; do
     wait "${p%%:*}" || FAILED_TESTS="$FAILED_TESTS ${p#*:}"
   done
+  exec 7>&-  # 測試跑完就放鎖，後面的步驟不佔
   if [ -n "$FAILED_TESTS" ]; then  # kept first: whatever the report below runs into, the output is there
     mkdir -p "$KEPT" && cp "$TL"/* "$KEPT"/ || true
     echo "（完整輸出在 $KEPT/）"
@@ -136,6 +181,15 @@ verify() {  # 在目前的資料夾（某棵樹的 dcbot/）跑所有檢查；�
   done
   # the tests' guard let a file a live round rewrote meanwhile pass (altention/testing.py): said, never swallowed
   { grep -h "^✓ 正式程序在測試期間改了" "$TL"/* 2>/dev/null || true; } | sort -u
+  # C-247: each suite's skipped, said and (all passed, --commit) kept as this commit's, for tools/suites to compare with
+  if [ -f ../tools/suites ]; then
+    SKIP_REC=()
+    if [ -n "$REVIEWED" ] && [ -z "$FAILED_TESTS" ]; then
+      GCD="$(git rev-parse --path-format=absolute --git-common-dir)"  # a file it writes, not a lock (test_lock_name)
+      SKIP_REC=(--commit "$(git rev-parse HEAD)" --record "$GCD/altention-deploy-skipped.json")  # not in altention-deploy/: wiped each deploy
+    fi
+    /usr/bin/python3 ../tools/suites summarize "$TL" ${SKIP_REC[@]+"${SKIP_REC[@]}"} || true
+  fi
   rm -rf "$TL"
   [ -z "$FAILED_TESTS" ] || { echo "✗ 測試失敗：$FAILED_TESTS，停止部署"; return 1; }
   if [ -f requirements.txt ] && ! git diff --quiet "${HEAD0:-HEAD}" -- requirements.txt 2>/dev/null; then

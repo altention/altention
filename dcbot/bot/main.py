@@ -31,7 +31,7 @@ from . import activity, archive, attachments, awaiting, calls, catalog, catchup,
 from .claude_bridge import run_text, run_turn
 from .tmux_bridge import NotOpened, TmuxBridge, fence
 from . import models, resets, toclaude
-from . import agentanswer, ask as ask_mod, envfile, frames, framewords, ledger, masking, msgtext, perms, postbox, statewrite, update_cards, util, where as where_mod, reconcile, rename as rename_mod, moving
+from . import agentanswer, ask as ask_mod, envfile, frames, framewords, language_ask, ledger, masking, msgtext, perms, postbox, statewrite, update_cards, util, where as where_mod, reconcile, rename as rename_mod, moving
 from .util import split_message
 from .pauses import clock as clock_shown  # (a time as the owner reads it: the instance's zone)
 from . import deliver as outgoing  # (C-172a P1b; the Bot has a deliver() of its own)
@@ -52,6 +52,7 @@ ROLLBACK_FLAG = os.path.join(STATE, "rollback-requested")
 NOTICE = os.path.join(STATE, "notice.txt")
 EXIT_RESTART = 42
 RESTART_WAIT = 60  # seconds a restart waits for half-done work (posts, events) before going anyway
+WORDS_WAIT = 30  # C-222: seconds on_ready waits for the installation's words before going on without them
 WINDOW_LOCK_SECS = 60  # C-162: how long the first held turn waits for the window's queue (then it goes on in print)
 WINDOW_SAY_SECS = 5  # C-162: a held channel waiting for its window's turn says so after this long
 SELFTEST = "selftest"  # the channel of the made-up event Bot.self_test() sends through the hook
@@ -319,6 +320,7 @@ class Bot(discord.Client):
         self.merging = {}   # channel id -> a future: a comment is being put together with the forwards before it
         self.posts = posts.Posts(self)
         self.cards = update_cards.Cards(self)
+        self.language_ask = language_ask.Asker(self)
         self.perms = perms.Perms(self)  # its own permissions: #audit, the #update card once, doctor (C-191)
         self.renamer = rename_mod.Renamer(self)  # C-201 2b: a rename taken along by all the channel's names
         self.mover = moving.Mover(self)  # C-201 2c1: /move session, /move tmux
@@ -385,8 +387,13 @@ class Bot(discord.Client):
             self.loop.create_task(self.cc_start())  # C-162: a probe left by the last run closed; the grace after a start
             self.start_lease(guild)  # C-163: nothing at all without a standby
             self.loop.create_task(self.settle_settings())  # C-110: the old settings file, in the background
-            await self.tmux.read_words()  # the "/" menu registered in the installation's language the first time: built
-            # in the default one, it was registered so and then again in its own at every start (v0.8.0 ja review A2)
+            try:  # the "/" menu registered in the installation's language the first time: built in the default one,
+                # it was registered so and then again in its own at every start (v0.8.0 ja review A2). Waited for
+                # WORDS_WAIT at most (C-222: a settings file stuck on NFS held up the menu, reconcile and catch-up);
+                # shielded, so the reading goes on and the menu follows when it is done
+                await asyncio.wait_for(asyncio.shield(self.tmux.read_words()), WORDS_WAIT)
+            except asyncio.TimeoutError:
+                print("[words] not read within %ds at start: going on in the default words" % WORDS_WAIT, flush=True)
             await self.sync_menu()
             if catalog.stale(catalog.load()):
                 self.loop.create_task(self.refresh_catalog())
@@ -616,17 +623,28 @@ class Bot(discord.Client):
         guild = self.get_guild(config.GUILD_ID)
         if guild is not None and self.pumping:  # (before on_ready: adopt_archived()'s, at every start)
             await self.rename_categories(guild)
-            try:  # the engine's own topics in it too (v0.8.0 ja review A9); the owner's own left alone
-                n = await layout.topics_in(guild, messages.loaded["lang"])
-            except Exception:
-                traceback.print_exc()
-                n = 0
-            if n:
-                await self.audit(alt_text.t("layout.topics_worded", n=n))
+            was = getattr(self, "topics_task", None)  # (a language changed again: the last one's topics not finished)
+            if was is not None and not was.done():
+                was.cancel()
+            self.topics_task = asyncio.ensure_future(self.word_topics(guild, messages.loaded["lang"]))
         slash.add_catalog(self.tree, catalog.load())
         if self.pumping:  # (on_ready has run: before it, its own sync_menu() registers what is here now)
             await self.sync_menu()
         return True
+
+    async def word_topics(self, guild, lang):
+        """The engine's own topics in `lang` (v0.8.0 ja review A9); the owner's own left alone. A task of its own
+        (C-220): Discord lets a channel's topic change twice in 10 minutes, so a second change of language waited
+        here, and read_words(), which the boards wait for, with it."""
+        try:
+            n = await layout.topics_in(guild, lang)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            traceback.print_exc()
+            n = 0
+        if n:
+            await self.audit(alt_text.t("layout.topics_worded", n=n))
 
     async def refresh_catalog(self):
         """Ask Claude Code which commands and skills it has, and bring Discord's menu in line."""
@@ -2028,6 +2046,7 @@ class Bot(discord.Client):
             text = text[2:].strip()
         elif text.startswith("!"):
             return await self.command(message.channel, text, self.answer_in(message.channel))
+        self.language_ask.typed(text)  # (C-224: an installation that chose no language asks once whether to switch)
         ahead = self.merging.get(message.channel.id)
         if ahead is not None:  # the message before this one is still being put together with a forward: it goes first
             try:
@@ -2768,6 +2787,10 @@ class Bot(discord.Client):
     def recap(self, st, arg):
         """`!recap [n]`: the channel's conversation so far, read from Claude Code's own transcript."""
         n = max(1, min(int(arg), 20)) if arg.isdigit() else 3
+        far = moving.host_of(st)  # v0.8.1: where.host_of() is v0.9.0's; moving's reads the same home/pane host
+        if far:  # C-243: never looked for here by its pane's number (another Claude here may have it: a
+            # channel's pane on another machine read an unrelated conversation here); that machine's record is not read from here yet
+            return alt_text.t("main.recap_elsewhere", machine=far)
         sid, cwd = st.get("session_id"), st["cwd"]
         if st.get("pane"):  # the session in the pane may have changed (/clear, a new claude) since attaching
             rec = cc_sessions.of_pane(st["pane"]["id"], st.get("pane_session"))

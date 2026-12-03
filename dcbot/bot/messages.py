@@ -155,7 +155,7 @@ def general():
 # sentences (setting "dcbot.text": {"<group>.<code>": "…"}, the keys as in GROUPS and "cleared.<how>"). Read by
 # load(), never where a sentence is taken: that is the event loop, and the settings file is read from disk, with
 # waits when it is broken (step 2.4b: a broken settings file is not waited for in the event loop).
-loaded = {"lang": alt_text.DEFAULT, "own": {}, "stamp": False, "talk_limit": None, "small_tables": True,
+loaded = {"lang": alt_text.DEFAULT, "chosen": None, "own": {}, "stamp": False, "talk_limit": None, "small_tables": True,
           "json_mentions": "owner"}
 
 
@@ -177,7 +177,7 @@ def load():
     """Read what the installation says of the words into memory. Off the event loop (the bridge runs it in a
     thread at start and once a minute); the settings file is read again only when it has changed. Settings that
     cannot be read: the default words, one line in the log, nothing raised. True when it read."""
-    stamp, lang, own, talk, tables, pings = None, alt_text.DEFAULT, {}, None, True, "owner"
+    stamp, lang, own, talk, tables, pings, chosen = None, alt_text.DEFAULT, {}, None, True, "owner", None
     try:
         inst = alt_text.config.instance_dir()
         path = os.path.join(inst, "plugins.json") if inst else None
@@ -191,6 +191,7 @@ def load():
             return False
         said = alt_text.config.setting("core.language", alt_text.DEFAULT)
         lang = said if isinstance(said, str) and said else alt_text.DEFAULT
+        chosen = alt_text.chosen()  # (C-224: none chosen, the bot asks once, bot/language_ask.py)
         said = alt_text.config.setting("dcbot.text")
         own = dict((k, v) for k, v in said.items() if isinstance(k, str) and isinstance(v, str) and v) if isinstance(said, dict) else {}
         talk = talk_limit_of(alt_text.config.setting("dcbot.talk_limit"))  # read here too: off the event loop, once per change
@@ -202,7 +203,10 @@ def load():
         print("messages: the installation's settings cannot be read (%s: %s); the default words are used" % (type(e).__name__, e),
               flush=True)
     alt_text.preload(lang, ("dcbot", "text"))  # (the table read here, not in the event loop)
-    loaded.update(lang=lang, own=own, stamp=stamp, talk_limit=talk, small_tables=tables, json_mentions=pings)
+    if not chosen:  # the question of bot/language_ask.py, in every language
+        for one in alt_text.LANGUAGES:
+            alt_text.preload(one, ("language", "plugins"))
+    loaded.update(lang=lang, chosen=chosen, own=own, stamp=stamp, talk_limit=talk, small_tables=tables, json_mentions=pings)
     return True
 
 

@@ -30,6 +30,8 @@ SAY_EN = re.compile(r'Claude(?: in #setup)?,? "([^"]+)"')  # the same sentence i
 SAY_JA = re.compile(r"Claudeに「([^」]+)」")
 CHAT = re.compile(r"到 #chat 跟 Claude 說「([^」]+)」")
 CHAT_EN = re.compile(r'Claude in #chat "([^"]+)"')
+KANA = re.compile(r"[\u3040-\u30ff]")
+HAN = re.compile(r"[\u4e00-\u9fff]")
 
 
 def read(*path):
@@ -93,6 +95,17 @@ class Triggers(unittest.TestCase):
                 self.assertIn("「%s」 = \"%s\" = 「%s」" % (zh, en[0], ja[0]), body, key)
                 seen += 1
         self.assertGreater(seen, 5)
+
+    def test_every_skill_is_brought_up_in_each_language_c228(self):
+        """C-228: one description per skill, in English, with what the person says to bring it up in each language
+        the engine speaks: a "…" in English, a 「…」 in Chinese (no kana) and a 「…」 in Japanese (kana)."""
+        for path in skills():
+            meant = description(path)[1]
+            said = re.findall(r"「([^」]+)」", meant)
+            name = os.path.relpath(path, ENGINE)
+            self.assertTrue(re.search(r'"[A-Za-z/][^"]*"', meant), (name, "en"))
+            self.assertTrue([w for w in said if KANA.search(w)], (name, "ja"))
+            self.assertTrue([w for w in said if HAN.search(w) and not KANA.search(w)], (name, "zh-TW"))
 
     def test_the_pinned_sentence_in_the_global_notes(self):
         """The detached notice sends the person to #chat, where the global notes (CLAUDE.global.md) carry the item."""

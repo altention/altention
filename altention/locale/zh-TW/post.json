@@ -43,6 +43,8 @@
  "post.json_not_json": "altention dc post：--json 不是 JSON（{e}），沒有送出",
  "post.board_json_parts": "altention dc post：--board --json 的陣列要是 1 到 {board_parts:d} 個有內容的 JSON 物件（一則一個），沒有送出",
  "post.json_shape": "altention dc post：--json 要是一個有內容的 JSON 物件（一則訊息的 payload；--board 時也可以是陣列），沒有送出",
+ "post.stdin_silent": "altention dc post：標準輸入 {seconds} 秒都沒有東西（開著，沒有文字也沒有結束）：什麼都沒送。請把文字寫在參數裡；或把標準輸入關掉（< /dev/null）。",
+ "post.stdin_silent_file": "altention dc post：標準輸入 {seconds} 秒內沒有再來東西，文字當作空的，檔案照送。要用管線帶文字，請讓指令先輸出，或把文字寫在參數裡。",
  "post.board_json_flags": "altention dc post：--board --json 不能帶 --edit、--reply-to、--thread-new 或 --mention（看板原地改，不 @ 人）",
  "post.edit_flags": "altention dc post：--edit 只改內容，不能帶 --reply-to、--thread-new 或 --silent",
  "post.edit_needs": "altention dc post：--edit 要給訊息 ID",

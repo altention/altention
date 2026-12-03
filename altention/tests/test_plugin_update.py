@@ -123,6 +123,39 @@ class Notes(Rig):
         self.assertEqual(got, [("v0.2.0", ["**第二版的重點。**", "**另一點。**"], True)])
 
 
+class WhenWords(unittest.TestCase):
+    def _say(self, lang):
+        schedules = [
+            {"every": "15m"},
+            {"every": "1m"},
+            {"every": "1h"},
+            {"at": "08:00", "days": ["mon", "fri"]},
+            {"once": "2099-01-01 08:00"},
+        ]
+        with mock.patch.object(pu.alt_text, "lang", return_value=lang):
+            return [pu._when_words(when) for when in schedules]
+
+    def test_zh_tw(self):
+        self.assertEqual(self._say("zh-TW"), [
+            "每 15 分鐘", "每分鐘", "每小時", "每週一、五 08:00", "2099-01-01 08:00 一次",
+        ])
+
+    def test_en(self):
+        self.assertEqual(self._say("en"), [
+            "every 15 minutes", "every minute", "every hour", "weekly Mon, Fri 08:00", "once at 2099-01-01 08:00",
+        ])
+
+    def test_ja(self):
+        self.assertEqual(self._say("ja"), [
+            "15分ごと", "毎分", "1時間ごと", "毎週月、金 08:00", "2099-01-01 08:00に1回",
+        ])
+
+    def test_other_forms_keep_their_old_format(self):
+        self.assertEqual(pu._when_words("* * * * *"), "* * * * *")
+        self.assertEqual(pu._when_words(None), "None")
+        self.assertEqual(pu._when_words({"custom": "時間"}), '{"custom": "時間"}')
+
+
 class Check(Rig):
     def test_kinds(self):
         hooked = dict(BASE, hooks=[{"event": "Stop", "command": "{python} x.py"}],

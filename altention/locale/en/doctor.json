@@ -531,6 +531,7 @@
  "doctor.watch_log.other": "{at} looked at {n:d} machines: {items}",
  "doctor.unknown_args": "doctor: {args} not known (--json, --fix and --watch can be used)",
  "doctor.not_bot_now": "{at} this machine is not the bot now ({other} is); the system check runs there",
+ "doctor.watch_busy": "{at} another round of the system check was still running after {secs} seconds; this round is skipped",
  "doctor.unreachable_row": "{channel} (since {since}, {events} events lost)",
  "doctor.parked_row": "{channel} (since {since})",
  "doctor.parked_unanswered.one": "; {n:d} of them had no echo after its latest message was typed in ({channels})",

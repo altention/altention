@@ -90,6 +90,7 @@
  "tmuxb.lap_none_slow": "（沒有單一段超過 0.2 秒）",
  "tmuxb.job_foot": "（{v1}）",
  "tmuxb.retry_how": "\n-# 按「再試一次」會請 Claude 從中斷的地方接著做",
+ "tmuxb.login_retry_how": "\n-# 登入失效時按重試沒有用：{how}，登入後再把訊息傳一次",
  "tmuxb.with_reply": "（含回覆）",
  "tmuxb.and": "和",
  "tmuxb.tmux_lost_kept": "對話內容還在：在 tmux 開一個視窗，到 `{v1}` 跑 `{v2}`，再用 `/attach` 選它，會接回這個頻道。",

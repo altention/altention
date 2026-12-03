@@ -646,6 +646,30 @@ class WithoutTheEngine(unittest.TestCase):
         self.assertEqual(self.machine(ssh=())["error"], "機器清單裡沒有連得過去的別名")
         self.assertEqual(self.machine((0, '{"daily": [], "projects": []}', ""))["machine"], "host-a")
 
+    def test_remote_no_ccusage_code_and_locales(self):
+        root = self.lay(None, "engine_no_ccusage")
+        env = {"PATH": "/usr/bin:/bin", "HOME": os.path.join(self.tmp, "empty_home"), "TZ": "UTC"}
+        r = subprocess.run(["/usr/bin/python3", os.path.join(root, "usage", "remote.py"), "2"], cwd="/", env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+        self.assertEqual((r.returncode, r.stderr.strip()), (1, "ALT-ERROR no_ccusage"))
+
+        from altention import text as alt_text
+        self.addCleanup(alt_text.speak, None)
+        for lang, expected in (
+            ("zh-TW", "remote.py 失敗（結束碼 1：沒有 ccusage：先跑 usage/install-node.sh）"),
+            ("en", "remote.py failed (exit code 1: no ccusage: run usage/install-node.sh first)"),
+            ("ja", "remote.pyが失敗しました（終了コード1：ccusageがありません：先にusage/install-node.shを実行してください）"),
+        ):
+            alt_text.speak(lang)
+            got = self.machine((1, "", "ALT-ERROR no_ccusage\n"), ssh=("local",))
+            self.assertEqual(got["error"], expected, lang)
+
+        alt_text.speak("en")
+        got = self.machine((1, "", "沒有 ccusage：先跑 usage/install-node.sh\n"), ssh=("local",))
+        self.assertEqual(got["error"], "remote.py failed (exit code 1: no ccusage: run usage/install-node.sh first)")
+        got = self.machine((1, "", "ALT-ERROR unknown_code\n"), ssh=("local",))
+        self.assertEqual(got["error"], "remote.py failed (exit code 1: ALT-ERROR unknown_code)")
+
     def test_this_machine_runs_this_engines_remote_py_and_pulls_nothing(self):
         """Every install collects this machine (a release-mode engine pulled a tag unchecked every hour through
         home-pull, with no restart flag for the bot: #architecture-review on dfa579c)."""

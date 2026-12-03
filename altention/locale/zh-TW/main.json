@@ -69,6 +69,7 @@
  "main.recap_none": "這個頻道還沒有對話。",
  "main.recap": "📜 **最近 {n:d} 輪**\n\n{turns}",
  "main.recap_unreadable": "讀不到這個對話的內容。",
+ "main.recap_elsewhere": "這段對話在 {machine} 上，/recap 還讀不到別台機器的紀錄（不會拿這台的別段對話代替）。要看某一輪的完整內容，按那則回覆的 📋。",
  "main.detach_nothing": "這個頻道沒有接在你的 tmux 上，沒有東西可以卸下（要結束對話用 `/reset`）。",
  "main.window_in": "tmux `{session}` 裡的視窗",
  "main.detached_not_archived": "已卸下，但頻道沒有移到封存（{e}）。對話還在：{where}",

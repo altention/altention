@@ -469,6 +469,7 @@ def reserved(post):
 
 NO_WAIT = ("attach", "new_claude", "resume", "history", "move_to", "archive", "board", "card", "open_chat", "open_setup")
 WAIT_MAX = 600
+CHANOP_EDITS = ("detach", "archive", "unarchive")  # channel ops that move the channel or change its topic (C-242)
 QUEUED, NOT_SENT = 3, 4  # --wait's exit codes: still in the queue when the time was up; the bot said it was not shown
 
 
@@ -477,6 +478,20 @@ def refusal(lead, why):
     "dcctl edit：沒有改：…"), else after `lead` ("dcctl：沒有送出："); never two of them (C-191)."""
     why = why or alt_text.t("dcctl.why_unknown")
     return why if why.startswith(("dcctl ", "altention dc ")) else lead + why
+
+
+def late_line(post, secs, age):
+    """What --wait says when no receipt came in `secs` (the bot's heartbeat `age` seconds old, None: none). A channel
+    op that moves its channel or changes its topic (CHANOP_EDITS), with the bot running: Discord's limit on editing
+    one channel (about twice in ten minutes: 172 s on 12-03), which discord.py sleeps through, not the bot behind
+    (C-242)."""
+    running = age is not None and age <= 90
+    op = post.get("chanop").get("op") if isinstance(post.get("chanop"), dict) else None
+    if running and op in CHANOP_EDITS:
+        return alt_text.t("dcctl.chanop_still", secs=secs, op=op)
+    why = alt_text.t("dcctl.bot_not_yet") if running else alt_text.t("dcctl.bot_not_running", beat=alt_text.t(
+        "dcctl.no_heartbeat_for", age=age) if age is not None else alt_text.t("dcctl.no_heartbeat"))
+    return alt_text.t("dcctl.wait_queued", secs=secs, why=why)
 
 
 def wait_for(post, secs, moved=None):
@@ -494,10 +509,7 @@ def wait_for(post, secs, moved=None):
         if bot_moving():  # (C-188: a takeover or failback under way, not the bot down)
             print(alt_text.t("dcctl.dc_post") + alt_text.t(MOVING), file=sys.stderr)
             sys.exit(QUEUED)
-        age = postbox.heartbeat_age()
-        why = alt_text.t("dcctl.bot_not_running", beat=alt_text.t("dcctl.no_heartbeat_for", age=age) if age is not None else alt_text.t("dcctl.no_heartbeat")) if age is None or age > 90 \
-            else alt_text.t("dcctl.bot_not_yet")
-        print(alt_text.t("dcctl.wait_queued", secs=secs, why=why), file=sys.stderr)
+        print(late_line(post, secs, postbox.heartbeat_age()), file=sys.stderr)
         sys.exit(QUEUED)
     if "text" in got:  # C-176: a post the bot answers (--waiting, --answer, --talk-continue): its answer, as it is
         print(got["text"], file=sys.stdout if got.get("ok") else sys.stderr)
@@ -882,7 +894,15 @@ def history(channel_id, n, before=None):
     return out[::-1]
 
 
-GUIDE_FILE = os.path.join(ROOT, "GUIDE.md")
+GUIDE_FILE = os.path.join(ROOT, "GUIDE.md")  # zh-TW, what the others are translated from
+
+
+def in_language(path):
+    """C-227: `path` in the installation's language: name.<lang>.md beside it when there is one, else `path` itself
+    (zh-TW, what the guide is written in, and any language it is not yet in)."""
+    base, ext = os.path.splitext(path)
+    mine = "%s.%s%s" % (base, alt_text.lang(), ext)
+    return mine if alt_text.lang() != alt_text.DEFAULT and os.path.isfile(mine) else path
 NOTE_MARK = "🆕 "  # how an update notice starts; every other bot message in the channel is the guide itself
 KEEP_NOTES = 5
 
@@ -928,9 +948,10 @@ def guide_values():
     values["example_machine"] = altconfig.setting("core.guide.example_machine", title(attach[0]) if attach else "")
     includes = {}
     inst = altconfig.instance_dir()
-    for name in ("channels",):
-        mine = os.path.join(inst, "dcbot", "guide", name + ".md") if inst else ""
-        with open(mine if mine and os.path.isfile(mine) else os.path.join(ROOT, "guide", name + ".md"), encoding="utf-8") as f:
+    for name in ("channels",):  # the instance's own (in the language, else as it is), else the engine's in the language
+        mine = in_language(os.path.join(inst, "dcbot", "guide", name + ".md")) if inst else ""
+        with open(mine if mine and os.path.isfile(mine) else in_language(os.path.join(ROOT, "guide", name + ".md")),
+                  encoding="utf-8") as f:
             includes[name] = f.read()
     return values, includes
 
@@ -954,7 +975,7 @@ def check_values(values):
 def guide_text():
     values, includes = guide_values()
     check_values(values)
-    with open(GUIDE_FILE, encoding="utf-8") as f:
+    with open(in_language(GUIDE_FILE), encoding="utf-8") as f:
         text = f.read()
     try:
         return expand(text, values, includes)
@@ -1459,6 +1480,10 @@ def main(argv):
                 st = json.load(f).get(str(cid)) or {}
         except (OSError, ValueError):
             st = {}
+        far = (st.get("home") if isinstance(st.get("home"), dict) else {}).get("host") or \
+            (st.get("pane") if isinstance(st.get("pane"), dict) else {}).get("host")  # v0.8.1: no where.host_of() yet
+        if far:  # C-243: another machine's conversation, never looked for here by its pane's number
+            sys.exit(alt_text.t("dcctl.recap_elsewhere", machine=far, channel=args[0].lstrip("#")))
         sid, cwd = st.get("session_id"), st.get("cwd")
         if st.get("pane"):  # the session in a pane may have changed since attaching (/clear, a new claude)
             rec = cc_sessions.of_pane(st["pane"]["id"], st.get("pane_session"))

@@ -1,6 +1,6 @@
 ---
 name: install
-description: First-time installation of Altention on this machine, for a new user who has just cloned or unpacked the engine and asks to install or set it up ("install Altention", "幫我安裝", "/install"). Not for an installation that already runs (use ops/doctor.py and the repair notes there), not for changing an existing setup, and not for other projects.
+description: "First-time installation of Altention on this machine, for a new user who has just cloned or unpacked the engine and asks to install or set it up (\"install Altention\", 「幫我安裝」, 「Altentionをインストールして」, \"/install\"). Not for an installation that already runs (use ops/doctor.py and the repair notes there), not for changing an existing setup, and not for other projects."
 ---
 
 # Installing Altention

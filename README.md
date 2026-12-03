@@ -326,14 +326,16 @@ Read [SECURITY.md](SECURITY.md) before installing. In short:
   Claude Code version.
 - **One owner.** The bot obeys a single Discord user.
 - **The interface is in English, Traditional Chinese or Japanese**, one per installation (`altention language set`).
-  #guide and the guides (usage.md, GUIDE) are still in Chinese only.
+  #guide is posted in the installation's language; the full guide (dcbot/docs/usage.md) is still in Chinese only.
 - **tmux is required** for the bot's conversations and for `/attach`.
 - **The secret guard is a best-effort string match.** It cannot see a relative path after a `cd` in the same command,
   a search over your whole home folder, or a path put together at run time. A command whose text names a protected
   path in full (`~/…`, `$HOME/…`, an absolute path) is refused in any folder, even when the path is only text to print or post; in a conversation started in your home
   folder, a relative look-alike (a grep pattern, an `echo`) is refused too. Put such text in a file first. The refusal
   says why and tells Claude to ask you.
-  Commands that use a key (`ssh -i`, `ssh-add`, `ssh-keygen -y`) are allowed. See SECURITY.md.
+  Commands that use a key (`ssh -i`, `ssh-add`, `ssh-keygen -y`) are allowed. If the guard itself fails (mid-update,
+  say), a simple built-in list of the bot's token, private SSH keys and the plugins' secrets stands in; it does not know
+  the paths you added in `core.secret_paths`, so protect those with file modes too. See SECURITY.md.
 - **The usage board reads your subscription limits, and that uses your subscription.** It is on by default
   (`"usage": {"subscription_limits": false}` in the instance's `plugins.json` turns it off); the rest of the usage
   board is updated either way.

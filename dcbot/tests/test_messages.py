@@ -36,6 +36,7 @@ class Words(unittest.TestCase):
              "notes.resend.done", "notes.resend.handed", "notes.resend.expired", "notes.resend.still",
              "notes.resend.given_up", "notes.resend.failed", "notes.resend.press_failed",
              "notes.resend.recovered",  # (C-74)
+             "notes.resend.still_held",  # (C-241: a post held long, said once)
              "notes.post.not_entered", "notes.post.refused",  # (C-202)
              "notes.post.held", "notes.post.held_behind", "notes.resend.handed_because", "notes.post.handed",  # (sender told: manager 11-21)
              "notes.claude_code.resume_ended",  # (C-161)

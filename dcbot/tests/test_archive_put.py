@@ -87,7 +87,7 @@ class Tmux(object):
     def __init__(self, bot):
         self.bot, self.closed, self.started = bot, [], []
 
-    async def close(self, ch, kill=True):
+    async def close(self, ch, kill=True, forget=False):
         """As TmuxBridge.close: a window the bot opened (home and pane) is killed, its pane taken off the state."""
         st = self.bot.chan(ch)
         self.closed.append((ch.id, kill))
@@ -430,7 +430,7 @@ class Detach(unittest.TestCase):
         bot.save = lambda: None
         closed = []
 
-        async def close(c, kill=True):
+        async def close(c, kill=True, forget=False):
             closed.append(kill)
         bot.tmux = type("T", (), {"close": staticmethod(close)})()
 
@@ -464,7 +464,7 @@ class Detach(unittest.TestCase):
         bot = botmain.Bot.__new__(botmain.Bot)
         bot.save = lambda: None
 
-        async def close(c, kill=True):
+        async def close(c, kill=True, forget=False):
             pass
         bot.tmux = type("T", (), {"close": staticmethod(close)})()
 

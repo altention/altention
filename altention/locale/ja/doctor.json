@@ -531,6 +531,7 @@
  "doctor.watch_log.other": "{at} に {n:d} 台を確認：{items}",
  "doctor.unknown_args": "doctor：{args} がわかりません（--json、--fix、--watch が使えます）",
  "doctor.not_bot_now": "{at} このマシンは今ボットではありません（{other} がボットです）。システムチェックはそちらで実行します",
+ "doctor.watch_busy": "{at} 別のシステムチェックが {secs} 秒待っても終わらないので、今回は飛ばします",
  "doctor.unreachable_row": "{channel}（{since} から、イベント {events} 個を失いました）",
  "doctor.parked_row": "{channel}（{since} から）",
  "doctor.parked_unanswered.one": "。そのうち {n:d} 個は最近のメッセージを入力した後に反応がありません（{channels}）",

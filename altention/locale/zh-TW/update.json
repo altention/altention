@@ -111,5 +111,6 @@
  "update.installing": "安裝中…",
  "update.lock_busy": "git 鎖被別人拿著",
  "update.not_updated_why": "沒有更新：{why}",
- "update.not_updated": "沒有更新"
+ "update.not_updated": "沒有更新",
+ "update.unchosen_line": "🌐 新版本 {tag} 出了。這個安裝還沒選過語言，所以用繁體中文；要換成英文或日文，跟 Claude 說「把語言換成英文」（或日文）。"
 }

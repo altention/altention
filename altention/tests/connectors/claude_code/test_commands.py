@@ -94,6 +94,23 @@ class Descriptions(unittest.TestCase):
                 else:
                     os.environ["CLAUDE_CONFIG_DIR"] = old
 
+    def test_front_description_scalar_quoting(self):
+        cases = (
+            ("double_quote_escape", '---\nname: a\ndescription: "say \\"hi\\""\n---\n', ("a", 'say "hi"')),
+            ("double_quote_backslash", '---\nname: b\ndescription: "C:\\\\dir"\n---\n', ("b", "C:\\dir")),
+            ("unquoted", '---\nname: c\ndescription: say \\"hi\\" in C:\\\\dir\n---\n', ("c", 'say \\"hi\\" in C:\\\\dir')),
+            ("single_quoted", "---\nname: d\ndescription: 'say \\\"hi\\\" in C:\\\\dir'\n---\n", ("d", 'say \\"hi\\" in C:\\\\dir')),
+            ("double_quote_hex_and_unicode", '---\nname: e\ndescription: "\\x41 \\u00e9"\n---\n', ("e", "A é")),
+            ("double_quote_unknown_escape", '---\nname: f\ndescription: "keep \\q"\n---\n', ("f", "keep \\q")),
+            ("double_quote_surrogate_and_control", '---\nname: g\ndescription: "\\0hi\\uD83D\\uDE00there\\e!"\n---\n', ("g", "hi  there !")),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, content, expected in cases:
+                path = os.path.join(tmp, label + ".md")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(content)
+                self.assertEqual(commands.front_description(path), expected, label)
+
     def test_a_skills_name_without_its_plugin(self):
         self.assertEqual((commands.short("a:b"), commands.short("plain"), commands.short("x:y:z")), ("b", "plain", "z"))
 

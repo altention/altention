@@ -17,10 +17,17 @@ from . import deliver, kinds, messages, sessions, toclaude
 
 
 async def new_conversation(bot, ch, st):
-    """The owner's !reset: the session closed (background work in it ends too), the conversation kept for !resume."""
-    await bot.tmux.close(ch)
+    """The owner's !reset: the session closed (background work in it ends too), the conversation kept for !resume.
+    The id is let go of inside close(), before it awaits anything (a message sent meanwhile opens a new one)."""
+    await bot.tmux.close(ch, forget=True)
     sessions.remember(st, st.pop("session_id", None))
     bot.save()
+
+
+def still_old(st, old):
+    """After a new conversation was opened and given its first words: is the channel back on the old one? (Its
+    session id, set by the receipt's event, is the one that was closed.) The id, or None."""
+    return old if old and st.get("session_id") == old else None
 
 
 def busy_with(bot, ch, st):
@@ -73,7 +80,8 @@ class Resets(object):
             self.bot.save()
             return True, messages.reset("later", channel=ch.name,
                                         then=messages.reset("later_then" if job["then"] else "later_default"))
-        await self.run(ch, job)
+        if not await self.run(ch, job):
+            return False, messages.reset("not_new_sender", channel=ch.name)
         return True, messages.reset("done", channel=ch.name, then=messages.reset("done_then") if job["then"] else "")
 
     def after_turn(self, ch, st, pid=None):
@@ -109,16 +117,25 @@ class Resets(object):
             traceback.print_exc()
 
     async def run(self, ch, job):
+        """The new conversation, then what it is told; said in the channel and #audit once it is known whether the
+        channel really is on a new one: back on the old session it is said, never reported done (#workflow 12-01)."""
         st = self.bot.chan(ch)
+        old = st.get("session_id")
         await new_conversation(self.bot, ch, st)
         why, then = job.get("why") or "", job.get("then") or ""
-        line = messages.reset("channel_own", why=why) if job.get("own") else messages.reset("channel", by=job.get("by"), why=why)
-        await deliver.deliver(ch, line, silent=True, intent="status")
-        await self.bot.audit(messages.reset("audit", by=job.get("by"), channel=ch.name, why=why,
-                                            then=messages.reset("audit_then", then=then) if then else ""))
         if job.get("own"):  # its new conversation carries on: the handover, or what --then says
             from .posts import Origin
             await self.bot.tmux.submit(Origin(ch, auto=True), then or toclaude.NEW_CONVERSATION % why)
         elif then:  # another channel's Claude: as a post from the one that asked (it can answer back)
             fr = self.bot.get_channel(int(job["from_channel"])) if str(job.get("from_channel") or "").isdigit() else None
             await self.posts.give(ch, job.get("by"), fr, then, {"then": then})
+        back = still_old(st, old)
+        if back:
+            await deliver.deliver(ch, messages.reset("not_new", sid=back[:8]), silent=True, intent="status")
+            await self.bot.audit(messages.reset("audit_not_new", by=job.get("by"), channel=ch.name, why=why, sid=back[:8]))
+            return False
+        line = messages.reset("channel_own", why=why) if job.get("own") else messages.reset("channel", by=job.get("by"), why=why)
+        await deliver.deliver(ch, line, silent=True, intent="status")
+        await self.bot.audit(messages.reset("audit", by=job.get("by"), channel=ch.name, why=why,
+                                            then=messages.reset("audit_then", then=then) if then else ""))
+        return True

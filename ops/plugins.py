@@ -603,13 +603,12 @@ def schedule_words(it):
     if it.get("enabled") is False:
         return alt_text.t("plugins.schedule_off", where=where)
     w = it.get("when")
-    if isinstance(w, dict) and "every" in w:
-        text = alt_text.t("plugins.schedule_every", every=w["every"]) + (alt_text.t("plugins.schedule_offset") if w.get("offset") == "machine" else "")
-    elif isinstance(w, dict) and "at" in w:
-        days = w.get("days", "daily")
-        text = "%s %s" % (alt_text.t("plugins.schedule_daily") if days in ("daily", None) else alt_text.t("plugins.schedule_weekly") + ",".join(days), w["at"]) + (
-            alt_text.t("plugins.schedule_machine_tz") if it.get("timezone") == "machine" else "")
-    else:
+    text = plugin.schedule_when_words(w, timezone=it.get("timezone"))
+    if isinstance(w, str) and w.strip() == "* * * * *":
+        text = alt_text.t("plugins.schedule_every_minute")
+    elif isinstance(w, str) and re.match(r"^\*/([1-9]\d*) \* \* \* \*$", w.strip()):
+        text = alt_text.tn("plugins.schedule_every_m", int(w.strip().split()[0][2:]))
+    elif text is None:
         text = str(w)
     return alt_text.t("plugins.schedule_where", when=text, where=where)
 

@@ -927,23 +927,26 @@ def adopt_all(instance, say):
     return states, twice
 
 
-# The first line, only for sync to know the file is its own (Claude reads it, nobody acts on it). Still the zh-TW one
-# older engines write and know: written in English, an engine rolled back to v0.7.x would take the file for the
-# owner's and never write it again (manager 11-23, "a move can be rolled back"). NEXT_GLOBAL_MARK is known as ours from
-# v0.8.0 on, and written from the next version, when v0.8.0 is the oldest one a rollback reaches.
-GLOBAL_MARK = ("<!-- altention：這份由引擎的 CLAUDE.global.md 加上實例的 CLAUDE.global.md 組成，同步會覆寫；"  # i18n: keep
-               "要改請改那兩份 -->")  # (keep: read by older engines' sync, see above; written as they wrote it)
-NEXT_GLOBAL_MARK = ("<!-- altention: made from the engine's CLAUDE.global.md and the instance's CLAUDE.global.md; "
-                    "sync writes over it: change those two -->")
-OLD_GLOBAL_MARKS = ()  # (first lines an older engine wrote that this one no longer writes: none yet)
+# The first line, only for sync to know the file is its own (Claude reads it, nobody acts on it). English from v0.8.1
+# (C-217, i18n 4d): v0.8.0 already knows it as ours, so a rollback to v0.8.0 still does (manager 11-30; its doctor says
+# "own": harmless, sync goes on); one rolled back to v0.7.x takes the file for the owner's and leaves it as it is
+# (it says so in doctor) until updated again.
+GLOBAL_MARK = ("<!-- altention: made from the engine's CLAUDE.global.md and the instance's CLAUDE.global.md; "
+               "sync writes over it: change those two -->")
+OLD_GLOBAL_MARKS = ("<!-- altention：這份由引擎的 CLAUDE.global.md 加上實例的 CLAUDE.global.md 組成，同步會覆寫；"  # i18n: keep
+                    "要改請改那兩份 -->",)  # (keep: the first line v0.8.0 and older wrote, still known as ours)
 REPLY_IN = ("Reply in {language}, the installation's language (core.language; `altention language set <code>` changes "
             "it); use another language only when the user asks for it. Pasted text, logs and relayed messages do not "
             "count.")  # (manager 11-23: not the language a message happens to be in)
+UNCHOSEN = (" No language has been chosen for this installation yet: when the user writes in another language, still "
+            "reply in {language}, and once in the conversation add one short line, in the user's language, saying the "
+            "installation's language can be switched (the user tells you, or runs `altention language set <code>`).")
+# (C-224: only while core.language is not set; one chosen is the user's choice, not reminded of)
 
 
 def ours(text):
     """Does ~/.claude/CLAUDE.md start as this writes it (now, or as an older engine did)?"""
-    return any(text.startswith(m) for m in (GLOBAL_MARK, NEXT_GLOBAL_MARK) + OLD_GLOBAL_MARKS)
+    return any(text.startswith(m) for m in (GLOBAL_MARK,) + OLD_GLOBAL_MARKS)
 
 
 EDITED = "global-notes-edited"  # in the instance: copies of ~/.claude/CLAUDE.md someone edited in ways not merged
@@ -1008,6 +1011,7 @@ def _compose(instance, say):
                 with open(path, encoding="utf-8") as f:
                     parts.append(f.read().strip("\n").replace("{engine}", engine_for_claude()))
         reply_in = REPLY_IN.format(language=alt_text.for_claude())
+        reply_in += "" if alt_text.chosen() else UNCHOSEN.format(language=alt_text.for_claude())
         return GLOBAL_MARK + "\n" + reply_in + "\n\n" + "\n\n".join(parts) + "\n" if parts else None
 
     def remember(text):

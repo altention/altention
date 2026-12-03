@@ -789,6 +789,30 @@ OVERRIDE_KEYS = ("when", "enabled", "timezone")
 DAY_NAMES = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
 
 
+def schedule_when_words(when, timezone=None):
+    """Describe a recurring schedule for the plugin list and update card, or return None for other forms."""
+    if not isinstance(when, dict):
+        return None
+    if "every" in when:
+        interval = when["every"]
+        match = re.match(r"^(\d+)([mh])$", str(interval))
+        if match:
+            key = "plugins.schedule_every_" + match.group(2)
+            words = alt_text.tn(key, int(match.group(1)))
+        else:
+            words = alt_text.t("plugins.schedule_every", every=interval)
+        return words + (alt_text.t("plugins.schedule_offset") if when.get("offset") == "machine" else "")
+    if "at" in when:
+        days = when.get("days", "daily")
+        if days in ("daily", None):
+            words = "%s %s" % (alt_text.t("plugins.schedule_daily"), when["at"])
+        else:
+            names = [alt_text.t("plugins.day_" + d) if d in DAY_NAMES else str(d) for d in days]
+            words = alt_text.t("plugins.schedule_weekly_at", days=alt_text.items(names), at=when["at"])
+        return words + (alt_text.t("plugins.schedule_machine_tz") if timezone == "machine" else "")
+    return None
+
+
 def _span_minutes(text):
     m = re.match(r"^([1-9][0-9]*)([mh])$", text) if isinstance(text, str) else None
     return None if m is None else int(m.group(1)) * (60 if m.group(2) == "h" else 1)

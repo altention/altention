@@ -95,6 +95,34 @@ class Menu(unittest.TestCase):
         self.set("zh-TW")
         self.assertEqual([e["description"] for e in entries], [catalog.describe(e) for e in entries])
 
+    def test_the_engines_own_skills_in_the_language_c228(self):
+        """A skill the engine ships is described in the installation's language (dcbot.slash.engine.<name>), when
+        the skill Claude Code found is the engine's own (its description's first sentence the same); another skill
+        of the same name keeps its own words. Every engine skill has its words in each language."""
+        ours = catalog.engine_sentences()
+        self.assertEqual(sorted(ours), ["council", "install", "report", "setup", "tour", "update"])
+        found = {"slash_commands": sorted(ours), "skills": sorted(ours)}
+        descriptions = dict(ours, report="Writes my own report. And more.")
+        entries = catalog.build(found, descriptions)
+        cat = {"all": sorted(ours), "entries": entries}
+        self.assertEqual(sorted(e["name"] for e in entries if e.get("engine")), ["council", "install", "setup", "tour", "update"])
+        for lang in LANGS:
+            self.set(lang)
+            slash.add_catalog(self.tree, cat)
+            got = dict((n, self.tree.get_command(n, guild=self.tree.guild).description) for n in self.tree.dynamic)
+            self.assertEqual(got["report"], slash.label("skill", text="Writes my own report."), lang)
+            self.assertNotIn("setup", self.tree.dynamic, "(the bot's own /setup comes first)")
+            for name in ("council", "install", "tour", "update"):
+                self.assertTrue(1 <= len(got[name]) <= 100, (lang, got[name]))
+                if lang != alt_text.FAKE:
+                    self.assertEqual(got[name], slash.label("skill", text=messages.words("slash", "engine." + name, {})), lang)
+                    self.assertNotIn(ours[name][:20], got[name], (lang, "not the SKILL.md's English"))
+        for lang in ("zh-TW", "en", "ja"):
+            table = alt_text.table(lang, "dcbot")
+            for name in ours:
+                self.assertIn("dcbot.slash.engine." + name, table, lang)
+        self.set("zh-TW")
+
     def test_the_words_said_while_running(self):
         self.set("en")
         self.assertEqual(slash.label("attach_project", name="p", n=2), "📁 The whole project p (2 conversations)")
@@ -155,6 +183,11 @@ class MenuLanguage(unittest.TestCase):
                 pass
             host = types.SimpleNamespace(tree=object(), pumping=True, get_guild=lambda gid: "guild", tell_language=lambda: 0,
                                          audit=audit, rename_categories=rename_categories, sync_menu=sync_menu)
+            host.word_topics = lambda guild, lang, host=host: main.Bot.word_topics(host, guild, lang)
+
+            async def go(host=host):
+                await main.Bot.menu_language(host)
+                await host.topics_task  # (C-220: a task of its own)
             got = []
 
             async def topics_in(guild, language, got=got, n=n):
@@ -163,7 +196,7 @@ class MenuLanguage(unittest.TestCase):
             with mock.patch.object(slash, "relabel", return_value=True), mock.patch.object(slash, "add_catalog"), \
                     mock.patch.object(catalog, "load", return_value={"entries": []}), \
                     mock.patch.object(layout, "topics_in", topics_in), mock.patch.dict(messages.loaded, {"lang": "ja"}):
-                asyncio.run(main.Bot.menu_language(host))
+                asyncio.run(go())
             self.assertEqual(got, [("guild", "ja")])
             self.assertEqual(len(audits), said)
 
