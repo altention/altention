@@ -14,6 +14,23 @@ Each version has these sections:
   move, a step to run, something to check afterwards), or `None`. A planned `/update` command (not in this version
   yet) will read it, tell you what it says before doing anything, and never carry it out on its own.
 
+## v0.8.2 — 2026-12-04
+
+### For people
+
+- **An out-of-date #update card is now taken away even after updating from a terminal on v0.8.0.** Updating v0.8.0 to
+  v0.8.1 from a terminal left the 🆕 card there with its 更新 button; the bot now takes such a card away at every update
+  round and when it starts. Pressed before that, the button only says the machine is already up to date.
+
+### For people (zh-TW)
+
+- **從 v0.8.0 用終端機更新後留下的舊更新卡，現在也會收掉。**以前從 v0.8.0 用終端機升到 v0.8.1，#update 的舊卡會一直留著「更新」鈕；現在每一輪更新和機器人啟動時都會收。在那之前按那顆鈕，只會說已經是新版，不做事。
+
+### For agents
+
+1. `altention update settle` with no version now settles the 🆕 cards for the version the engine is at (the bot runs it
+   when it starts).
+
 ## v0.8.1 — 2026-12-04
 
 ### For people

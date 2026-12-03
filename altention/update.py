@@ -500,6 +500,43 @@ def settle_card(now):
         SKIPPED.append(alt_text.t("update.card_failed", said=" ".join((r.stdout or "").split())[-160:]))
 
 
+CARD_OF = re.compile(r"^update-(v\d+\.\d+\.\d+)(?:-|$)")  # the 🆕 card's id (update_go.CARD_TAG)
+
+
+def out_of_date(card, now):
+    """The 🆕 card update-card records (`card`: its {id, engine, stuck}) is out of date on a machine that runs `now`:
+    it offers an older release, or this one while posted from an older engine (`engine`, what ran when it was posted;
+    none from a version before C-257: then only an engine card offers the release it runs). A card for the plugins
+    alone, posted on this release, stays; so does one pressed (its go says on it what it did; stuck when it did not
+    update: its 更新 is gone already)."""
+    m = CARD_OF.match(str(card.get("id") or "")) if isinstance(card, dict) and now else None
+    if not m or card.get("stuck") or card.get("pressed"):
+        return False
+    tag, engine = vtuple(m.group(1)), card.get("engine")
+    if tag != vtuple(now):
+        return tag < vtuple(now)
+    return not (isinstance(engine, str) and RELEASE_TAG.match(engine)) or vtuple(engine) < vtuple(now)
+
+
+def stale_card(now):
+    """update-card names a 🆕 card out of date for `now` (out_of_date; C-257)."""
+    try:
+        with open(os.path.join(state_dir(), "update-card")) as f:
+            return out_of_date(json.load(f), now)
+    except (OSError, ValueError):
+        return False
+
+
+def settle_stale(rnd):
+    """Every round, whatever the mode (C-257): a 🆕 card for the release this machine runs or an older one is closed,
+    not only in the round that saw the version change. An update from a terminal done by a version without C-230
+    (v0.8.0's update.py) wrote the new release down and closed nothing, so no later round saw a change. Within an
+    update go the card is its own: settle() leaves it while the go holds its lock (update_go.go_running)."""
+    now = release_in(rnd)[0]
+    if stale_card(now):
+        settle_card(now)
+
+
 def releases_between(rnd, floor, tag):
     """The vX.Y.Z tags above `floor` (a version tuple, None for none) up to `tag`, newest first."""
     top = tuple(map(int, RELEASE_TAG.match(tag).groups()))
@@ -1484,6 +1521,10 @@ def one_round(force_release=False):
                 tell_updated(rnd, start)
             except Exception as e:
                 alert("update", "updated-release", alt_text.t("update.tell_error", name=type(e).__name__, error=e), notify=False)
+        try:
+            settle_stale(rnd)
+        except Exception as e:  # never the round's concern beyond its log
+            print("settle: %s" % type(e).__name__)  # i18n: keep (a log line, not words)
         rnd.lock.close()
 
 

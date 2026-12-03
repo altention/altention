@@ -474,19 +474,21 @@ def under_box(view):
 
 
 SEND_NOW_HINT = "ctrl+x ctrl+s to send now"  # the row Claude Code draws under the messages waiting in its queue
+# 2.1.335 draws it after a mark and a word on the same row: "  ⎿  Queued · ctrl+x ctrl+s to send now" (C-256)
+SEND_NOW_ROW = re.compile(r"(?:⎿\s+Queued\s+·\s+)?" + re.escape(SEND_NOW_HINT))
 
 
 def send_now_shown(view):
     """Is a message waiting in Claude Code's queue, by this raw screen? Its hint, a row of its own, stands in the
     few rows right over the input box's upper rule (the queued messages, the hint, the spinner, the effort mark;
-    seen on 2.1.295). Only there, and only the row that is the hint and nothing else: the conversation further
+    seen on 2.1.295; 2.1.335 writes "⎿  Queued · " in front of it on that row: SEND_NOW_ROW). Only there, and only the row that is the hint and nothing else: the conversation further
     up, and a queued message that happens to say "to send now", are text (manager 2026-10-09)."""
     rows = view.split("\n")
     span = box_span(view, shell=True)
     if span is None:
         return False
     over = [r for r in rows[:span[0] - 1] if r.strip()][-QUEUE_ROWS:]  # blank rows stand between them and do not count
-    return any(r.strip() == SEND_NOW_HINT and not r.startswith("❯") for r in over)
+    return any(SEND_NOW_ROW.fullmatch(r.strip()) and not r.startswith("❯") for r in over)
 
 
 QUEUE_ROWS = 6  # how far over the box's rule the hint is looked for (it was the third row up)

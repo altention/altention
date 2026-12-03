@@ -1,0 +1,24 @@
+
+ ▐▛███▛█   Claude Code v2.1.335
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   /tmp/w
+
+
+❯ first one
+
+❯ AAA queued one
+  ⎿  Queued · ctrl+x ctrl+s to send now
+
+
+
+
+
+
+
+
+* Polishing…
+
+────────────────────────────────────────────────────────────────────────────────
+❯ Press up to edit queued messages
+────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · esc to interrupt

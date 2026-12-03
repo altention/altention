@@ -52,6 +52,7 @@ ROLLBACK_FLAG = os.path.join(STATE, "rollback-requested")
 NOTICE = os.path.join(STATE, "notice.txt")
 EXIT_RESTART = 42
 RESTART_WAIT = 60  # seconds a restart waits for half-done work (posts, events) before going anyway
+SETTLE_SECS = 150  # C-257: altention update settle at start (it posts through the bot's own spool)
 WORDS_WAIT = 30  # C-222: seconds on_ready waits for the installation's words before going on without them
 WINDOW_LOCK_SECS = 60  # C-162: how long the first held turn waits for the window's queue (then it goes on in print)
 WINDOW_SAY_SECS = 5  # C-162: a held channel waiting for its window's turn says so after this long
@@ -387,6 +388,7 @@ class Bot(discord.Client):
             self.loop.create_task(self.cc_start())  # C-162: a probe left by the last run closed; the grace after a start
             self.start_lease(guild)  # C-163: nothing at all without a standby
             self.loop.create_task(self.settle_settings())  # C-110: the old settings file, in the background
+            self.loop.create_task(self.settle_update_card())  # C-257: a 🆕 card the version now running made out of date
             try:  # the "/" menu registered in the installation's language the first time: built in the default one,
                 # it was registered so and then again in its own at every start (v0.8.0 ja review A2). Waited for
                 # WORDS_WAIT at most (C-222: a settings file stuck on NFS held up the menu, reconcile and catch-up);
@@ -1839,6 +1841,26 @@ class Bot(discord.Client):
             await outgoing.deliver(ch, alt_text.t("main.chat_intro", cwd=st["cwd"].replace(os.path.expanduser("~"), "~"), guide_channel=config.GUIDE_CHANNEL), intent="status")
         except discord.HTTPException:
             pass
+
+    async def settle_update_card(self):
+        """C-257: at start, a 🆕 card in #update for the release HEAD has or an older one is closed (altention update
+        settle): an update from a terminal by a version without C-230 (v0.8.0) left it with its 更新 button, and the
+        update rounds only catch it up to 15 minutes later. Its output goes to the log only; it never stops the bot."""
+        script = os.path.join(os.path.dirname(config.ROOT), "bin", "altention")
+        if not os.path.exists(script):
+            return
+        try:
+            proc = await asyncio.create_subprocess_exec(script, "update", "settle", stdin=asyncio.subprocess.DEVNULL,
+                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            out, _ = await asyncio.wait_for(proc.communicate(), SETTLE_SECS)
+        except asyncio.TimeoutError:
+            proc.kill()
+            print("[update-card] settle: not done in %ds" % SETTLE_SECS, flush=True)
+            return
+        except Exception as e:
+            print("[update-card] settle: %s" % type(e).__name__, flush=True)
+            return
+        print("[update-card] settle exit %s: %s" % (proc.returncode, out.decode("utf-8", "replace").strip()[-500:]), flush=True)
 
     async def settle_settings(self):
         """C-110: the bot's old settings file moved (altention/botmove.py) once the bot is on Discord, in a worker

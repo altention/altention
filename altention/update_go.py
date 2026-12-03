@@ -25,7 +25,8 @@
                                           machine; exit 3 elsewhere, and update.py posts its notice in words)
   altention update settle <vX.Y.Z>        this machine now runs that release (update.py, after an update nobody pressed a
                                           card for): the 🆕 card of that release or an older one loses its 更新 button and
-                                          says so (C-230); exit 3 when the bot runs elsewhere, nothing when no card stands
+                                          says so (C-230); exit 3 when the bot runs elsewhere, nothing when no card stands.
+                                          Without the release: the one this machine runs (the bot at its start, C-257)
 
 The check (check()) tries the update aside and moves nothing: the newest release this machine does not have yet,
 then what this machine has of its own. Nothing of its own, or commits that go on top of the release cleanly
@@ -529,6 +530,41 @@ def go(version, card_id=None, after_move=False):
         return go_first(say, version, card_id)
     finally:
         lock.close()
+        if card_id:
+            mark_pressed(card_id, version)
+
+
+def go_running():
+    """An update go holds its lock or left its steps to take up (update-go.json): the card it was pressed on is its
+    own, not to be closed by settle() meanwhile (C-257: the bot, restarted by that go, settles at its start)."""
+    if read_progress():
+        return True
+    if not os.path.isdir(state_dir()):
+        return False
+    try:
+        with open(os.path.join(state_dir(), "update-go.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    return False
+
+
+def mark_pressed(card_id, version):
+    """The 🆕 card pressed is the one update-card names and this machine now runs its release (or a newer one): that
+    card says what its go did, so it is marked (pressed); settle() would otherwise close it as "not updated from this
+    card" at the next round (C-257: it settles at every round now). The card of the next release still closes it."""
+    d = card_state()
+    if card_id != d.get("id") or d.get("stuck") or d.get("pressed"):
+        return
+    try:
+        now = update.release_in(update.Round())[0]
+    except Exception:
+        return
+    if now and update.vtuple(now) >= update.vtuple(version):
+        try:
+            write_card_state(dict(d, pressed=time.time()))
+        except OSError:
+            pass
 
 
 def go_first(say, version, card_id):
@@ -940,7 +976,7 @@ def new_card(tag, if_new=False):
     except cards.CardError as e:
         print(text_.t("update_go.card_not_posted", error=e))
         return 1
-    close_older(card_id, tag, base, words)
+    close_older(card_id, tag, base, words, engine=now)
     return 0
 
 
@@ -970,9 +1006,10 @@ def write_card_state(d):
     os.replace(path + ".tmp", path)
 
 
-def close_older(card_id, tag, base=None, words=None):
+def close_older(card_id, tag, base=None, words=None, engine=None):
     """The card of the release told before (update-card: {id}) loses its buttons and says a newer one is out (or
-    `words`). `base`: the id card_id stands for (card_id_of's), when it differs (posted again)."""
+    `words`). `base`: the id card_id stands for (card_id_of's), when it differs (posted again). `engine`: the release
+    this machine ran when the card was posted (update.out_of_date: a card for the plugins alone is not out of date)."""
     old = last_card()
     base = base or card_id
     if old and old != card_id:
@@ -981,25 +1018,30 @@ def close_older(card_id, tag, base=None, words=None):
                                        if base == "update-%s" % tag else text_.t("update_go.card_older_set")))
         except cards.CardError as e:
             print(text_.t("update_go.old_card_left", old=old, error=e))
-    write_card_state(dict({"id": card_id, "at": time.time()}, **({"base": base} if base != card_id else {})))
+    write_card_state(dict({"id": card_id, "at": time.time()}, **({"base": base} if base != card_id else {}),
+                          **({"engine": engine} if engine else {})))
 
 
 CARD_TAG = re.compile(r"^update-(v\d+\.\d+\.\d+)(?:-|$)")
 
 
-def settle(now):
+def settle(now=None):
     """This machine runs `now` and the 🆕 card posted last (update-card) offers that release or an older one: it is
     closed with a plain line, its 更新 button gone (C-230: update.py --release in a terminal left it saying the old
     version, with a button that would do nothing). A card for a newer release stays; so does none. The record of the
-    card is dropped once it is closed. 0 done or nothing to do, 3 the bot runs elsewhere."""
+    card is dropped once it is closed. `now` None: the release HEAD has (the bot at its start, C-257: an update from a
+    terminal done by a version without C-230 wrote nothing for it). 0 done or nothing to do, 3 the bot runs elsewhere."""
     if bot_elsewhere():
         print(text_.t("update_go.card_not_bot_machine"))
         return NOT_THE_BOT_MACHINE
     if not bot_machine_here():
         return 0
+    if go_running():
+        return 0  # (a press's go owns its card: mark_pressed marks it when it is through)
     old = last_card()
-    m = CARD_TAG.match(old or "")
-    if not m or update.vtuple(m.group(1)) > update.vtuple(now):
+    if old and now is None:
+        now = update.release_in(update.Round())[0]
+    if not old or not update.out_of_date(card_state(), now):
         return 0
     try:
         cards.close(old, text_.t("update_go.card_updated_elsewhere", now=now))
@@ -1817,6 +1859,8 @@ def main(argv):
         return new_card(argv[1])
     if argv[:1] == ["settle"] and len(argv) == 2 and update.RELEASE_TAG.match(argv[1]):
         return settle(argv[1])
+    if argv == ["settle"]:
+        return settle()
     if argv[:1] == ["aside"] and len(argv) == 2 and update.RELEASE_TAG.match(argv[1]):
         return aside(argv[1])
     if argv[:1] == ["save"] and len(argv) == 2 and update.RELEASE_TAG.match(argv[1]):

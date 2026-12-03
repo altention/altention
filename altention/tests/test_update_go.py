@@ -6,6 +6,7 @@ import sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))))
 from altention import testing as _testing  # noqa: E402
 _testing.guard_home()  # tests never touch the real home (altention/testing.py)
+import fcntl
 import io
 import json
 import os
@@ -1202,6 +1203,99 @@ class NewCard(GoRig):
         self.assertEqual([c[0] for c in self.closed], ["update-v0.1.0-ab12cd34"])
         self.assertIsNone(update_go.last_card())
 
+    def test_a_terminal_update_by_a_version_without_c230_is_settled_at_the_next_round_c257(self):
+        """v0.8.1 C5 real test: update.py --release of v0.8.0 (no settle of its own) wrote v0.8.1 down and closed
+        nothing; v0.8.1's rounds saw no change, so the card stayed with its 更新 button. Now every round settles a
+        card for the release this machine runs or an older one, and the 更新 left on it does nothing meanwhile."""
+        self.start()
+        self.round()
+        self.release("0.2.0", ("Two.",))
+        self.round()
+        self.assertEqual(update_go.last_card(), "update-v0.2.0")
+        with mock.patch.object(update, "settle_card", lambda now: None), mock.patch.object(update, "settle_stale", lambda rnd: None), \
+                self.notify, redirect_stdout(io.StringIO()):
+            update.main(["--release"])  # (as the old version's update.py did it)
+        self.assertEqual(git(self.engine, "describe", "--tags", "--exact-match", "HEAD").stdout.strip(), "v0.2.0")
+        self.assertEqual(self.closed, [])
+        self.round()
+        self.assertEqual([c[0] for c in self.closed], ["update-v0.2.0"], "closed at the next round, mode notify")
+        self.assertIn("不是從這張卡更新的", self.closed[0][1])
+        self.assertIsNone(update_go.last_card())
+        self.round()
+        self.assertEqual(len(self.closed), 1, "once")
+        head = git(self.engine, "rev-parse", "HEAD").stdout
+        self.assertEqual(self.go("v0.2.0", "--card", "update-v0.2.0"), 0, self.out)  # its 更新, pressed before it closed
+        self.assertEqual(self.cards[-1][1], "✅ 這台已經是 v0.2.0 了，不用再更新。")
+        self.assertEqual(self.cards[-1][2], [], "no button left")
+        self.assertEqual(git(self.engine, "rev-parse", "HEAD").stdout, head, "it did nothing")
+        self.assertNotIn("update", self.ran)
+
+    def test_the_old_card_pressed_before_any_round_does_nothing_and_is_not_closed_again_c257(self):
+        self.start()
+        self.round()
+        self.release("0.2.0", ("Two.",))
+        self.round()
+        with mock.patch.object(update, "settle_card", lambda now: None), mock.patch.object(update, "settle_stale", lambda rnd: None), \
+                self.notify, redirect_stdout(io.StringIO()):
+            update.main(["--release"])
+        head = git(self.engine, "rev-parse", "HEAD").stdout
+        self.assertEqual(self.go("v0.2.0", "--card", "update-v0.2.0"), 0, self.out)
+        self.assertEqual(self.cards[-1][1], "✅ 這台已經是 v0.2.0 了，不用再更新。")
+        self.assertEqual(git(self.engine, "rev-parse", "HEAD").stdout, head, "it did nothing")
+        self.assertNotIn("update", self.ran)
+        self.assertTrue(update_go.card_state().get("pressed"), "the press said it on the card: marked")
+        self.round()
+        self.assertEqual(self.closed, [], "its ✅ is not written over")
+
+    def test_which_cards_are_out_of_date_c257(self):
+        """A card for the plugins alone posted on this release stays at every round; a card posted by a version
+        before C-257 (no engine written) for the release this machine runs is the engine's, out of date."""
+        ood = update.out_of_date
+        self.assertTrue(ood({"id": "update-v0.1.0"}, "v0.2.0"))
+        self.assertTrue(ood({"id": "update-v0.2.0"}, "v0.2.0"), "no engine: posted by an older version, the engine's card")
+        self.assertTrue(ood({"id": "update-v0.2.0-ab12cd34", "engine": "v0.1.0"}, "v0.2.0"))
+        self.assertFalse(ood({"id": "update-v0.2.0-ab12cd34", "engine": "v0.2.0"}, "v0.2.0"), "the plugins alone, posted here")
+        self.assertFalse(ood({"id": "update-v0.3.0", "engine": "v0.2.0"}, "v0.2.0"), "a newer release")
+        self.assertFalse(ood({"id": "update-v0.2.0", "stuck": 1}, "v0.2.0"))
+        self.assertFalse(ood({"id": "update-v0.2.0", "pressed": 1}, "v0.2.0"))
+        self.assertFalse(ood({"id": "update-v0.2.0"}, None))
+        self.assertFalse(ood({"id": "files-x"}, "v0.2.0"))
+        self.assertFalse(ood({}, "v0.2.0"))
+        update_go.write_card_state({"id": "update-v0.2.0-ab12cd34", "engine": "v0.2.0"})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(update_go.settle("v0.2.0"), 0)
+        self.assertEqual(self.closed, [])
+        self.assertEqual(update_go.last_card(), "update-v0.2.0-ab12cd34")
+
+    def test_a_pressed_card_is_not_settled_after_its_go_c257(self):
+        """The card 更新 was pressed on says what its go did: no round (nor the bot's start) closes it afterwards as
+        "not updated from this card"; neither while a go is running."""
+        self.start()
+        self.round()
+        self.release("0.2.0", ("Two.",))
+        self.round()
+        self.assertEqual(self.go("v0.2.0", "--card", "update-v0.2.0"), 0, self.out)
+        self.assertEqual(git(self.engine, "describe", "--tags", "--exact-match", "HEAD").stdout.strip(), "v0.2.0")
+        self.assertTrue(update_go.card_state().get("pressed"), "the pressed card marked by its go")
+        self.round()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(update_go.settle(), 0)
+        self.assertEqual(self.closed, [])
+        update_go.write_card_state({"id": "update-v0.2.0"})  # (not pressed) a go of another press still at work
+        update_go.write_progress({"version": "v0.2.0", "card": "update-v0.2.1"})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(update_go.settle(), 0)
+        self.assertEqual(self.closed, [], "a go at work owns its card")
+        os.remove(update_go.progress_path())
+        with open(os.path.join(update_go.state_dir(), "update-go.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(update_go.settle(), 0)
+        self.assertEqual(self.closed, [], "nor while its lock is held")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(update_go.settle(), 0)  # no release given: the one HEAD has (the bot at its start)
+        self.assertEqual([c[0] for c in self.closed], ["update-v0.2.0"])
+
     def new_card(self, tag):
         git(self.engine, "fetch", "-q", "--tags")  # (as update.py's round has just done)
         with redirect_stdout(io.StringIO()) as out:
@@ -1438,6 +1532,9 @@ class Plugins(GoRig):
         card_id, text, ids, buttons, _ = self.cards[-1]
         self.assertTrue(text.startswith("🆕 有插件的新版本可以更新（引擎已經是最新的 v0.1.0）。"), text)
         self.assertEqual((ids[0], buttons[0]["arg"]), ("go", "v0.1.0"), "the bot's update_go takes a version: this one")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(update_go.settle(), 0)  # (as every round and the bot's start do, C-257)
+        self.assertEqual(self.closed, [], "a card for the plugins alone on this release is not out of date")
         self.assertEqual(self.go("v0.1.0", "--card", card_id), 0, self.out)
         self.assertEqual(self.ran, ["reconcile", "doctor"], "no engine step")
         self.assertNotIn("換到新版", "\n".join(c[1] for c in self.cards if c[1].startswith("⏳ 正在更新插件")))

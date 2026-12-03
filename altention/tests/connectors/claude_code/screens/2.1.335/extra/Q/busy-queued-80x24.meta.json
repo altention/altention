@@ -1,0 +1,18 @@
+{
+ "claude_code": "2.1.335 (Claude Code)",
+ "colour": true,
+ "TERM": "xterm-256color",
+ "claude_args": "--permission-mode default",
+ "how": "'first one' sent (its turn kept busy for 40 s by the stand-in API), then 'AAA queued one' + Enter: queued",
+ "captured": "2026-12-04",
+ "by": "C-256: scratch HOME, its own tmux server (-S), the folder path in the banner replaced by /tmp/w",
+ "files": {
+  "plain": "tmux capture-pane -p",
+  "esc": "tmux capture-pane -p -e"
+ },
+ "api": "a stand-in on 127.0.0.1 (no real model); scratch HOME, theme dark",
+ "pane": [
+  80,
+  24
+ ]
+}
