@@ -23,6 +23,8 @@ from unittest import mock
 import bot  # noqa: F401  (first: it puts the engine's folder on the path; the connectors lie beside dcbot/)
 from altention.connectors.claude_code import screen
 from altention.connectors.claude_code import typist as cc_typing  # noqa: E402
+from altention.tests.connectors.claude_code import samples  # noqa: E402  (real screens, C-258)
+from altention import text as alt_text  # noqa: E402
 from bot import tmux_bridge, tmuxio
 from tests import fakepane
 from tests.fakepane import RULE, Screens, box
@@ -1449,9 +1451,92 @@ class SendNowKnown(unittest.TestCase):
         self.assertTrue(screen.send_now_shown(self.WORDS), "the screen alone cannot tell this one")
         self.assertEqual(self.pressed(self.WORDS, was_busy=False), [], "idle when it was sent: nothing of the bot's waits")
         self.assertEqual(self.pressed(self.QUEUED, was_busy=False), [])
-        self.assertEqual(self.pressed(self.QUEUED, was_busy=True, got=True), [], "its receipt came: taken already")
         self.assertEqual(self.pressed(self.QUEUED, was_busy=True), [("C-x", "C-s")])
         self.assertEqual(self.pressed(box("❯ "), was_busy=True), [], "the bot has one waiting, the screen shows no hint yet")
+        self.assertEqual(self.pressed(box("❯ "), was_busy=True, got=True), [], "its receipt came and no hint: taken")
+
+    def test_the_receipt_does_not_say_it_left_the_queue_c258(self):
+        """C-258: Claude Code sends UserPromptSubmit when the message goes into its queue (2.1.335, the rig's B10:
+        👀 at once, no ⚡, the message read only when the 205 s tool call ended), so the receipt that has come must
+        not keep the keys from a hint the screen still shows; with no hint it still stops the looks at once."""
+        self.assertEqual(self.pressed(self.QUEUED, was_busy=True, got=True), [("C-x", "C-s")], "receipt come, hint shown")
+        real = samples.extra("Q", "busy-queued-120x40", version="2.1.335")  # (a real 2.1.335 screen, C-256)
+        self.assertEqual(self.pressed(real, was_busy=True, got=True), [("C-x", "C-s")], "the real 2.1.335 screen")
+        self.assertEqual(self.pressed(real, was_busy=False, got=True), [], "idle when it was sent: still nothing")
+        typed = samples.extra("Q", "busy-queued-typed-120x40", version="2.1.335")  # "BBB half typed" in the box
+        self.assertEqual(self.pressed(typed, was_busy=True, got=True), [], "words in the box would be sent along")
+        self.assertEqual(self.pressed(typed, was_busy=True), [], "the same before its receipt")
+        looks = []
+
+        async def raw_screen(t):
+            looks.append(t)
+            return box("❯ ")
+        p = mock.Mock()
+        p.got.is_set.return_value = True
+        bridge = tmux_bridge.TmuxBridge(Host(Ch()))
+        with fakepane.replace("raw_screen", raw_screen), fakepane.replace("keys", mock.AsyncMock()), \
+                mock.patch.object(tmux_bridge.asyncio, "sleep", mock.AsyncMock()):
+            self.assertFalse(asyncio.run(bridge.send_now(mock.AsyncMock(), "s", p, True)))
+        self.assertEqual(len(looks), 1, "receipt come and no hint: one look, not ten")
+
+    def test_words_in_the_box_are_said_in_the_channel_c258(self):
+        """Not pressed for words typed in the box: the channel is told in main's words for its ⚡ (marks.now_failed
+        with marks.why_box, agreed with support-2's C-259), once; no ⚡, nothing in #audit."""
+        typed = samples.extra("Q", "busy-queued-typed-120x40", version="2.1.335")
+        ch = Ch()
+        bridge = tmux_bridge.TmuxBridge(Host(ch))
+        msg = mock.AsyncMock()
+        msg.channel = ch
+        p = mock.Mock()
+        p.got.is_set.return_value = True
+        keys = []
+
+        async def raw_screen(t):
+            return typed
+
+        async def press(t, *names):
+            keys.append(names)
+        with fakepane.replace("raw_screen", raw_screen), fakepane.replace("keys", press), \
+                mock.patch.object(tmux_bridge.asyncio, "sleep", mock.AsyncMock()), \
+                mock.patch.object(bridge.host, "audit", mock.AsyncMock()) as audit:
+            self.assertFalse(asyncio.run(bridge.send_now(msg, "s", p, True)))
+        said = [m.content for m in ch.sent]
+        want = alt_text.t("marks.now_failed", why=alt_text.t("marks.why_box", agent="Claude Code"))
+        self.assertEqual((keys, said), ([], [want]))
+        self.assertNotIn("marks.", want, "both words found")
+        msg.add_reaction.assert_not_called()
+        audit.assert_not_called()
+
+    def test_a_box_in_shell_mode_is_words_in_the_box_c258(self):
+        """The owner typed "!" (Claude Code's shell mode): send_now_shown finds that box (box_span(shell=True)) and
+        its hint, input_text finds no "❯" box and says None. Not pressed (the "! ls" would be sent along) and said as
+        words in the box, which they are: with the hint shown the box is there, so None is shell mode, never a
+        panel over it (#code-review-2 on c5fdaa19)."""
+        want = alt_text.t("marks.now_failed", why=alt_text.t("marks.why_box", agent="Claude Code"))
+        for size in ("120x40", "80x24"):
+            rows = samples.extra("Q", "busy-queued-" + size, version="2.1.335").split("\n")
+            last = max(i for i, r in enumerate(rows) if r.startswith("❯"))
+            shell = "\n".join(rows[:last] + ["! ls"] + rows[last + 1:])
+            self.assertTrue(screen.send_now_shown(shell), size)
+            self.assertIsNone(screen.input_text(shell), size)
+            ch = Ch()
+            bridge = tmux_bridge.TmuxBridge(Host(ch))
+            msg = mock.AsyncMock()
+            msg.channel = ch
+            p = mock.Mock()
+            p.got.is_set.return_value = True
+            keys = []
+
+            async def raw_screen(t, view=shell):
+                return view
+
+            async def press(t, *names, pressed=keys):
+                pressed.append(names)
+            with fakepane.replace("raw_screen", raw_screen), fakepane.replace("keys", press), \
+                    mock.patch.object(tmux_bridge.asyncio, "sleep", mock.AsyncMock()):
+                self.assertFalse(asyncio.run(bridge.send_now(msg, "s", p, True)), size)
+            self.assertEqual((keys, [m.content for m in ch.sent]), ([], [want]), size)
+            msg.add_reaction.assert_not_called()
 
     def test_submit_tells_send_now_whether_a_turn_ran(self):
         for busy in (True, False):

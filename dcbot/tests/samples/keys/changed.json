@@ -30,5 +30,6 @@
  "tests.test_put_away.Window.test_with_a_standby_the_footer_names_the_machine_claude_runs_on": "C-180: new test (the footer's machine with a standby); the existing tests' keys are unchanged",
  "tests.test_whole_turn.AnotherMachine.test_with_a_standby_the_footer_names_the_machine_claude_runs_on": "C-180: new test (the footer's machine with a standby); the existing tests' keys are unchanged",
  "tests.test_whole_turn.ThisMachine.test_with_a_standby_the_footer_names_the_machine_claude_runs_on": "C-180: new test (the footer's machine with a standby); the existing tests' keys are unchanged",
- "tests.test_btw_guard.BtwGuard.test_a_proper_btw_line_is_sent_and_a_missing_answer_said_as_it_is": "C-117 3c' D: the /btw follow-up frame Claude is handed is in English now (toclaude.BTW_THREAD, manager 11-30); the keys are otherwise the same"
+ "tests.test_btw_guard.BtwGuard.test_a_proper_btw_line_is_sent_and_a_missing_answer_said_as_it_is": "C-117 3c' D: the /btw follow-up frame Claude is handed is in English now (toclaude.BTW_THREAD, manager 11-30); the keys are otherwise the same",
+ "tests.test_safety.SendNowKnown.test_the_receipt_does_not_say_it_left_the_queue_c258": "C-258: new test (send-now pressed while the hint shows though the receipt has come; not with words in the box); the existing tests' keys are unchanged"
 }

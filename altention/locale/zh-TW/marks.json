@@ -1,0 +1,4 @@
+{
+ "marks.now_failed": "⚡ 現在沒辦法立刻送：{why}",
+ "marks.why_box": "{agent} 的輸入框裡有字，現在送會連那些字一起送出"
+}

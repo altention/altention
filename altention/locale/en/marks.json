@@ -1,0 +1,4 @@
+{
+ "marks.now_failed": "⚡ Cannot send it right now: {why}",
+ "marks.why_box": "{agent}'s input box has text in it, which would be sent along with this"
+}

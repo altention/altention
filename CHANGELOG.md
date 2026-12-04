@@ -14,6 +14,24 @@ Each version has these sections:
   move, a step to run, something to check afterwards), or `None`. A planned `/update` command (not in this version
   yet) will read it, tell you what it says before doing anything, and never carry it out on its own.
 
+## v0.8.3 — 2026-12-04
+
+### For people
+
+- **`!!` and `--now` send a queued message at once again on Claude Code 2.1.335.** That version says it has a message
+  as soon as it queues it, and writes its send-now hint in a new way ("⎿ Queued · ctrl+x ctrl+s to send now"), so the
+  bot never pressed send-now and the message just waited its turn. The bot now presses it while the hint is on the
+  screen. When someone has typed something in the input box in the terminal, it does not press it, since that would
+  send those words too: the message then waits its turn, and a line in the channel says why.
+
+### For people (zh-TW)
+
+- **Claude Code 2.1.335 上，`!!` 和 `--now` 又能立刻送出排隊的訊息了。**那一版一排進佇列就說收到了，「立刻送出」的提示也改了寫法，機器人就一直沒按，訊息只能等輪到；現在畫面上有提示就按。終端機的輸入框裡有人打到一半的字時不按（會連那些字一起送出），訊息照順序等，頻道裡會說一句原因。
+
+### For agents
+
+None.
+
 ## v0.8.2 — 2026-12-04
 
 ### For people

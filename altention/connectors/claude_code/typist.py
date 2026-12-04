@@ -424,15 +424,21 @@ async def clear_leftover(pane, memory, r, policy, view=None):
 async def send_now(pane, taken):
     """Press send-now (Ctrl+X Ctrl+S) for a message that waits in Claude Code's queue, only when the screen shows
     Claude Code's own hint where it draws it (screen.send_now_shown): with nothing queued the keys send off whatever
-    stands in the input box (seen on 2.1.295). `taken()`: the message's receipt has come meanwhile (nothing waits any
-    more). Whether one was queued at all is the caller's to know before it asks. True when pressed."""
+    stands in the input box (seen on 2.1.295). The screen is read first: the hint there is pressed whatever `taken()`
+    says, since 2.1.335 sends the message's receipt (UserPromptSubmit) when it goes into the queue, not when it leaves
+    it (C-258). `taken()`, the receipt come meanwhile, stops the looks only with no hint on the screen. Whether one was
+    queued at all is the caller's to know before it asks. Words typed in the input box on the same screen: not pressed,
+    they would go along (None). True when pressed."""
     import asyncio
     from . import screen
     for _ in range(SEND_NOW_LOOKS):
         await asyncio.sleep(SEND_NOW_PAUSE)
-        if taken():
-            return False  # taken meanwhile: nothing waits any more
-        if screen.send_now_shown(await pane.raw_screen()):
+        view = await pane.raw_screen()
+        if screen.send_now_shown(view):
+            if screen.input_text(view) != "":
+                return None  # words typed in the box would be sent along (seen on 2.1.335, C-258): left in the queue
             await pane.keys("C-x", "C-s")
             return True
+        if taken():
+            return False  # taken, and no hint: nothing waits any more
     return False

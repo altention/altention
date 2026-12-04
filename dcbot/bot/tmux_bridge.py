@@ -58,6 +58,9 @@ NOW_OWNER = "tmuxb.now_owner"  # (C-176; words #release; i18n 3b': the key of it
 NOW_CLAUDE = "tmuxb.now_claude"  # (where=, who=)
 
 
+NOW_AGENT = "Claude Code"  # the {agent} of marks.why_box: the only agent v0.8.x drives (main: drivers.agent_word)
+
+
 def now_said(message):
     """The #audit line for a send-now pressed (C-176): the owner's !!, or a Claude's `altention dc post --now` (a
     post's stand-in message says who sent it: "#st-1" is "#st-1 的 Claude", a name off a channel is said as it is)."""
@@ -1251,13 +1254,23 @@ class TmuxBridge(object):
     async def send_now(self, message, name, p=None, was_busy=True):
         """Press send-now (Ctrl+X Ctrl+S) for a message of the bot's that waits in Claude Code's queue. Two things
         must both hold (manager 2026-10-09): the bot knows it has one waiting there (`was_busy`: a turn ran when
-        it was sent; `p`: its receipt has not come), and the screen shows Claude Code's own hint where it draws it
-        (screen.send_now_shown). With nothing queued the keys send off whatever stands in the input box (seen on
+        it was sent), and the screen shows Claude Code's own hint where it draws it (screen.send_now_shown). Its
+        receipt (`p`) does not say it left the queue: 2.1.335 sends it when the message goes in (C-258); it only
+        stops the looks while no hint is shown. With nothing queued the keys send off whatever stands in the input box (seen on
         2.1.295): a reply that ended in the hint's very words had the owner's half-typed text sent. Nothing queued
         within a few seconds: Claude was idle and took it."""
         if not was_busy:
             return False
-        if not await cc_typing.send_now(tmuxio.pane(name), lambda: p is not None and p.got.is_set()):
+        pressed = await cc_typing.send_now(tmuxio.pane(name), lambda: p is not None and p.got.is_set())
+        if pressed is None:  # words typed in the input box would go along: not pressed, said in the channel (C-258;
+            ch = getattr(message, "channel", None)  # the words main's ⚡ says, marks.now_failed + marks.why_box)
+            if ch is not None:
+                try:
+                    await deliver.deliver(ch, alt_text.t("marks.now_failed", why=alt_text.t(
+                        "marks.why_box", agent=NOW_AGENT)), intent="status")
+                except Exception:
+                    traceback.print_exc()
+        if not pressed:
             return False
         try:
             await (getattr(message, "card", None) or message).add_reaction("⚡")  # a post's ⚡ on its card (C-176)
