@@ -130,9 +130,8 @@ class Main(Home):
                     "metadata": {"lastActivity": "2026-10-22T01:00:00.000Z"}}]
 
         def ccusage(*args, zone=None):
-            if args == ("daily",):  # every day there is: the first one is where the cumulative starts
-                return {"daily": [{"period": "2026-08-03"}, {"period": "2026-07-22"}]}
-            return {"daily": []} if args[0] == "daily" else {"session": session}
+            every = [{"period": "2026-08-03"}, {"period": "2026-07-22"}]  # the first one: where the cumulative starts
+            return {"daily": every, "session": session}
         out = io.StringIO()
         zone = mock.Mock(zone=lambda: (Zone(), None, None))
         with mock.patch.object(remote, "ccusage", ccusage), mock.patch.object(remote.time, "time", lambda: now), \

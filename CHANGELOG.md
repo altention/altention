@@ -14,6 +14,23 @@ Each version has these sections:
   move, a step to run, something to check afterwards), or `None`. A planned `/update` command (not in this version
   yet) will read it, tell you what it says before doing anything, and never carry it out on its own.
 
+## v0.8.4 — 2026-12-14
+
+### For people
+
+- **Collecting usage no longer takes the machine over.** ccusage now loads the logs once per round instead of three
+  times, one file at a time, at the lowest priority and without huge pages (on a machine with fragmented memory they
+  cost many cores of kernel time), and a run that times out is ended whole instead of being left running. The numbers
+  are the same.
+
+### For people (zh-TW)
+
+- **收集用量不再把機器吃滿。**每一輪只讀一次紀錄（以前三次）、一次一個檔、最低優先權、不用大型分頁；逾時整組收掉，不再留下在背景跑的 ccusage。數字不變。
+
+### For agents
+
+- After updating, look for ccusage processes the older version left running (`ps -u "$USER" -o pid,ppid,etime,args | grep '[c]cusage'`). End only those that belong to your own account, have parent process 1 and are older than an hour; leave anyone else's alone. This version ends its own runs, not ones already orphaned.
+
 ## v0.8.3 — 2026-12-04
 
 ### For people

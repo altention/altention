@@ -395,14 +395,14 @@ class ThisMachinesTimeZone(unittest.TestCase):
         remote = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(remote)
         seen = []
+        run = lambda argv, env, left: seen.append(argv) or ("{}", "", 0)  # noqa: E731
         with mock.patch.object(remote.glob, "glob", lambda p: ["/opt/node-x/bin"]), \
-                mock.patch.object(remote.subprocess, "run", lambda argv, **kw: seen.append(argv) or mock.Mock(stdout="{}")):
+                mock.patch.object(remote, "run", run):
             remote.ccusage("daily", "--since", "20261001")
-        self.assertEqual(seen, [["ccusage", "daily", "--since", "20261001", "--json"]], "none: the machine's own")
-        with mock.patch.object(remote.glob, "glob", lambda p: ["/opt/node-x/bin"]), \
-                mock.patch.object(remote.subprocess, "run", lambda argv, **kw: seen.append(argv) or mock.Mock(stdout="{}")):
+            self.assertEqual(seen, [["ccusage", "daily", "--since", "20261001", "--json", "--single-thread"]],
+                             "none: the machine's own")
             remote.ccusage("daily", zone="Asia/Tokyo")
-        self.assertEqual(seen[-1], ["ccusage", "daily", "--json", "-z", "Asia/Tokyo"], "the setting's")
+        self.assertEqual(seen[-1], ["ccusage", "daily", "--json", "-z", "Asia/Tokyo", "--single-thread"], "the setting's")
 
 
 class TheInstancesTimeZone(unittest.TestCase):

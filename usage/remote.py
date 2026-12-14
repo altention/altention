@@ -20,10 +20,14 @@ is split over the days by what its transcripts used each day (tokens weighted as
 written 1.25 or 2 for an hour, cache read 0.1), then each day is scaled to ccusage's own total for that day. A
 conversation with no usage rows (Codex, a workflow's folder) counts on the day it was last active.
 """
+import ctypes
 import datetime
 import glob
 import json
 import os
+import re
+import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -33,15 +37,87 @@ import time
 NO_CCUSAGE = "ALT-ERROR no_ccusage"
 
 
+SINGLE = "--single-thread"
+LIMIT = 840  # seconds for all of ccusage in one run: under collect.py's 900 for this script, which kills only this
+DEADLINE = []  # when this run's LIMIT ends (set by the first call)
+
+
+class Unsupported(Exception):
+    """This ccusage does not know an option it was given."""
+
+
+def no_huge_pages():
+    """Linux: no transparent huge pages for ccusage (kept across exec). On a fragmented host its allocator's huge-page
+    faults spent minutes of kernel time compacting memory, many cores' worth, while parsing took seconds (C-335)."""
+    try:
+        ctypes.CDLL(None).prctl(41, 1, 0, 0, 0)  # PR_SET_THP_DISABLE
+    except (OSError, AttributeError):
+        pass
+
+
+def run(argv, env, left):
+    """(stdout, stderr, returncode) of argv in a process group of its own, the whole group killed when `left` seconds
+    pass or this script is stopped: killing only the node wrapper left the native ccusage running (C-335)."""
+    wrap = []
+    if shutil.which("timeout"):  # should this script be killed outright: the group still ends by itself
+        wrap += ["timeout", "-s", "KILL", str(int(left) + 30)]
+    if shutil.which("nice"):
+        wrap += ["nice", "-n", "19"]
+    p = subprocess.Popen(wrap + argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, universal_newlines=True,
+                         start_new_session=True, preexec_fn=no_huge_pages if sys.platform == "linux" else None)
+    try:
+        out, err = p.communicate(timeout=left)
+    except BaseException:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.wait()
+        raise
+    return out, err, p.returncode
+
+
 def ccusage(*args, zone=None):
     bins = sorted(glob.glob(os.path.expanduser("~/.local/opt/node-*/bin")))
     if not bins:
         raise SystemExit(NO_CCUSAGE)
     env = dict(os.environ, PATH=bins[-1] + os.pathsep + os.environ.get("PATH", ""))
     # the setting's zone, else no -z: ccusage then takes this machine's (measured); collect.py's today goes the same way
-    out = subprocess.run(["ccusage"] + list(args) + ["--json"] + (["-z", zone] if zone else []), stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, env=env, universal_newlines=True, timeout=600).stdout
-    return json.loads(out or "{}")
+    argv = ["ccusage"] + list(args) + ["--json"] + (["-z", zone] if zone else [])
+    if not DEADLINE:
+        DEADLINE.append(time.monotonic() + LIMIT)
+    for extra in ([SINGLE], []):  # one JSONL file at a time (not in --help; 20.0.26 has it), without it where unknown
+        left = max(DEADLINE[0] - time.monotonic(), 1)
+        out, err, code = run(argv + extra, env, left)
+        if code and re.search(r"Unknown (\w+ )?option", err):  # "Unknown session option '--sections'" (20.0.26)
+            if extra and SINGLE in err:
+                continue
+            raise Unsupported(err)
+        try:
+            data = json.loads(out)
+        except ValueError:
+            if not code and not out.strip():
+                return {}
+            data = None
+        if code and not data:  # failed with nothing to show for it: a failure, never "no usage"
+            raise subprocess.CalledProcessError(code, argv)
+        if data is None:
+            raise ValueError("ccusage did not answer in JSON")
+        return data
+
+
+def reports(since, zone):
+    """(ccusage's daily rows by agent since `since` (YYYY-MM-DD), its sessions: every one, its first day of usage),
+    from one load of the logs; a ccusage without --sections: the three it takes."""
+    try:
+        out = ccusage("session", "--sections", "daily,session", "--by-agent", zone=zone)
+        every, rows = out.get("daily", []), out.get("session", [])
+        daily = [r for r in every if str(r.get("period") or "") >= since]
+    except Unsupported:
+        daily = ccusage("daily", "--since", since.replace("-", ""), "--by-agent", zone=zone).get("daily", [])
+        rows = ccusage("session", zone=zone).get("session", [])
+        every = ccusage("daily", zone=zone).get("daily", [])
+    return daily, rows, min((r.get("period") for r in every if r.get("period")), default=None)
 
 
 def claude_files():
@@ -206,9 +282,10 @@ def main(days):
     import usage_zone
     z, zname, _ = usage_zone.zone()  # a setting that cannot be used: this machine's (collect.py says it in the cron log)
     today = z.local(time.time()).date()
-    since = (today - datetime.timedelta(days=days - 1)).strftime("%Y%m%d")
+    first = today - datetime.timedelta(days=days - 1)
+    by_day_rows, rows, since = reports(first.isoformat(), zname)  # rows: every session, for the cumulative
     daily = []
-    for row in ccusage("daily", "--since", since, "--by-agent", zone=zname).get("daily", []):
+    for row in by_day_rows:
         parts = row.get("agents") or row.get("agentBreakdowns") or None
         if isinstance(parts, list) and parts:
             for a in parts:
@@ -220,9 +297,6 @@ def main(days):
                               "tokens": row.get("totalTokens", 0)})
                 break
     files, codex, names = claude_files(), codex_projects(), {}
-    first = today - datetime.timedelta(days=days - 1)
-    rows = ccusage("session", zone=zname).get("session", [])  # every one, for the cumulative
-    since = min((r.get("period") for r in ccusage("daily", zone=zname).get("daily", []) if r.get("period")), default=None)
     start = time.mktime(first.timetuple()) - 86400  # a day early: the zone's midnight may come before this one's
     costs = split(rows, claude_days(z, start), daily, z)
     week, month = (today - datetime.timedelta(days=6)).isoformat(), (today - datetime.timedelta(days=29)).isoformat()
@@ -254,4 +328,6 @@ def main(days):
 
 
 if __name__ == "__main__":
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # ccusage is in a group of its own: stopped with this script
+        signal.signal(sig, lambda n, frame: sys.exit(128 + n))
     main(int(sys.argv[1]) if len(sys.argv) > 1 else 8)
